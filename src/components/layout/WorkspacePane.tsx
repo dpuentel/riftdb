@@ -27,6 +27,7 @@ import {
 } from "@/components/modals";
 import {
   buildMqlFromQuickBar,
+  RedisInspector,
   ResultsPane,
   StructureView,
 } from "@/components/results";
@@ -40,6 +41,7 @@ import {
   describeObject,
   executeQuery,
   fetchTablePage,
+  redisInspectKey,
   RiftIpcError,
 } from "@/lib/tauri";
 import {
@@ -60,6 +62,7 @@ export function WorkspacePane() {
   const updateTabQuery = useTabsStore((s) => s.updateTabQuery);
   const setTabExecutionState = useTabsStore((s) => s.setTabExecutionState);
   const setTabTableState = useTabsStore((s) => s.setTabTableState);
+  const setTabRedisState = useTabsStore((s) => s.setTabRedisState);
 
   const connections = useWorkspaceStore((s) => s.connections);
   const schemaNodesByKey = useWorkspaceStore((s) => s.schemaNodesByKey);
@@ -84,6 +87,7 @@ export function WorkspacePane() {
   const stageMongoUpdate = useStagingStore((s) => s.stageMongoUpdate);
   const stageMongoInsert = useStagingStore((s) => s.stageMongoInsert);
   const stageMongoDelete = useStagingStore((s) => s.stageMongoDelete);
+  const stageRedisCommand = useStagingStore((s) => s.stageRedisCommand);
   const discardEntry = useStagingStore((s) => s.discardEntry);
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -104,6 +108,7 @@ export function WorkspacePane() {
 
   const isTableTab =
     activeTab?.kind === "table" || activeTab?.kind === "structure";
+  const isRedisKeyTab = activeTab?.kind === "redis_key";
 
   const sqlCatalog = useMemo(
     () =>
@@ -203,6 +208,57 @@ export function WorkspacePane() {
     activeTab?.tableFilter,
   ]);
 
+  const loadRedisKeyContent = useCallback(async () => {
+    if (
+      !activeTab ||
+      !isRedisKeyTab ||
+      !activeTab.connectionId ||
+      !activeTab.redisKey
+    ) {
+      return;
+    }
+
+    setTabRedisState(activeTab.id, { running: true, lastError: null });
+    try {
+      const inspection = await redisInspectKey(
+        activeTab.connectionId,
+        activeTab.redisDb,
+        activeTab.redisKey,
+        defaultEditorLimit,
+      );
+      setTabRedisState(activeTab.id, {
+        running: false,
+        redisInspection: inspection,
+        lastError: null,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof RiftIpcError
+          ? err.payload.message
+          : err instanceof Error
+            ? err.message
+            : String(err);
+      setTabRedisState(activeTab.id, { running: false, lastError: msg });
+      pushToast({
+        variant: "error",
+        title: "Failed inspecting Redis key",
+        description: msg,
+      });
+    }
+  }, [
+    activeTab,
+    defaultEditorLimit,
+    isRedisKeyTab,
+    pushToast,
+    setTabRedisState,
+  ]);
+
+  useEffect(() => {
+    if (!activeTab || !isRedisKeyTab) return;
+    void loadRedisKeyContent();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab?.id, activeTab?.redisDb, activeTab?.redisKey]);
+
   if (!activeTab) {
     return (
       <main className="flex min-w-0 flex-1 flex-col items-center justify-center bg-[var(--bg-surface)] p-6 text-center">
@@ -221,6 +277,36 @@ export function WorkspacePane() {
           <Plus className="h-3.5 w-3.5" />
           New Query Tab
         </Button>
+      </main>
+    );
+  }
+
+  if (isRedisKeyTab) {
+    const stagedCount = (entriesByTab[activeTab.id] ?? EMPTY_STAGED).length;
+    return (
+      <main className="flex min-w-0 flex-1 overflow-hidden bg-[var(--bg-surface)]">
+        <RedisInspector
+          tabId={activeTab.id}
+          inspection={activeTab.redisInspection}
+          loading={activeTab.running}
+          error={activeTab.lastError}
+          readOnly={activeConnection?.read_only ?? false}
+          stagedCount={stagedCount}
+          onRefresh={() => void loadRedisKeyContent()}
+          onOpenStaging={() => setDrawerOpen(!drawerOpen)}
+          onStageCommand={(input) => stageRedisCommand(activeTab.id, input)}
+        />
+        {drawerOpen && (
+          <StagingDrawer
+            tabId={activeTab.id}
+            connectionId={activeTab.connectionId}
+            engine={activeTab.engine}
+            environment={activeTab.environment}
+            readOnly={activeConnection?.read_only ?? false}
+            onClose={() => setDrawerOpen(false)}
+            onApplied={() => void loadRedisKeyContent()}
+          />
+        )}
       </main>
     );
   }

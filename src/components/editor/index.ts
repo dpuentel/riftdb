@@ -13,6 +13,12 @@ export {
   type QueryEditorProps,
 } from "./QueryEditor";
 export {
+  createRedisAutocompleteSource,
+  getRedisCompletionsAt,
+  REDIS_COMMANDS,
+  type RedisCommandMeta,
+} from "./redisAutocomplete";
+export {
   buildSchemaCatalogFromNodes,
   createSqlAutocompleteSource,
   extractStatementAtCursor,

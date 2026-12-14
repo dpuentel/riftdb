@@ -18,6 +18,7 @@ import { forwardRef, useRef } from "react";
 import { EngineBadge, EnvBadge } from "@/components/ui/Badges";
 import { Input } from "@/components/ui/Input";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { RedisKeyTree } from "@/components/sidebar/RedisKeyTree";
 import {
   schemaCacheKey,
   useSettingsStore,
@@ -331,13 +332,16 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
                     </Tooltip>
                   </div>
 
-                  {isExpanded && (
-                    <SchemaTreeBranch
-                      connection={conn}
-                      parentId={null}
-                      depth={1}
-                    />
-                  )}
+                  {isExpanded &&
+                    (conn.engine === "redis" ? (
+                      <RedisKeyTree connection={conn} />
+                    ) : (
+                      <SchemaTreeBranch
+                        connection={conn}
+                        parentId={null}
+                        depth={1}
+                      />
+                    ))}
                 </div>
               );
             })}

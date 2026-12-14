@@ -242,6 +242,7 @@ export type StagingOperation =
       kind: "redis_command";
       command: string;
       args: string[];
+      db?: number | null;
     };
 
 export interface Workspace {
@@ -377,4 +378,113 @@ export interface WorkspaceImportSummary {
   folders_imported: number;
   connections_imported: number;
   saved_queries_imported: number;
+}
+
+export type RedisKeyType =
+  | "string"
+  | "hash"
+  | "list"
+  | "set"
+  | "zset"
+  | "stream"
+  | "none"
+  | "unknown";
+
+export interface RedisScanRequest {
+  connection_id: string;
+  db: number;
+  cursor: number;
+  pattern?: string | null;
+  count?: number | null;
+  delimiter?: string | null;
+}
+
+export interface RedisScannedKey {
+  key: string;
+  key_type: RedisKeyType;
+  ttl_ms: number;
+}
+
+export interface RedisScanResponse {
+  db: number;
+  cursor: number;
+  finished: boolean;
+  keys: RedisScannedKey[];
+}
+
+export interface RedisHashEntry {
+  field: string;
+  value: string;
+}
+
+export interface RedisZSetEntry {
+  member: string;
+  score: number;
+}
+
+export interface RedisStreamEntry {
+  id: string;
+  fields: RedisHashEntry[];
+}
+
+export type RedisKeyValue =
+  | {
+      kind: "string";
+      value: {
+        text: string;
+        hex_preview: string;
+        byte_len: number;
+        is_utf8: boolean;
+      };
+    }
+  | {
+      kind: "hash";
+      value: {
+        entries: RedisHashEntry[];
+        total_len: number;
+        truncated: boolean;
+      };
+    }
+  | {
+      kind: "list";
+      value: {
+        items: string[];
+        total_len: number;
+        truncated: boolean;
+      };
+    }
+  | {
+      kind: "set";
+      value: {
+        members: string[];
+        total_len: number;
+        truncated: boolean;
+      };
+    }
+  | {
+      kind: "zset";
+      value: {
+        entries: RedisZSetEntry[];
+        total_len: number;
+        truncated: boolean;
+      };
+    }
+  | {
+      kind: "stream";
+      value: {
+        entries: RedisStreamEntry[];
+        total_len: number;
+        truncated: boolean;
+      };
+    }
+  | { kind: "empty" };
+
+export interface RedisKeyInspection {
+  db: number;
+  key: string;
+  key_type: RedisKeyType;
+  ttl_ms: number;
+  memory_bytes: number | null;
+  encoding: string | null;
+  value: RedisKeyValue;
 }

@@ -5,6 +5,7 @@ import type {
   EnvironmentTag,
   QueryExecutionResponse,
   QueryResult,
+  RedisKeyInspection,
   SavedQuery,
   SortDirection,
   TableStructure,
@@ -37,6 +38,9 @@ export interface WorkspaceTab {
   tableResult: QueryResult | null;
   tableStructure: TableStructure | null;
   tableViewMode: "data" | "structure";
+  redisDb: number;
+  redisKey: string | null;
+  redisInspection: RedisKeyInspection | null;
 }
 
 interface TabsState {
@@ -54,6 +58,11 @@ interface TabsState {
     objectName: string,
     initialMode?: "data" | "structure",
     defaultPageSize?: number,
+  ) => WorkspaceTab;
+  openRedisKeyTab: (
+    connection: ConnectionProfile,
+    db: number,
+    key: string,
   ) => WorkspaceTab;
   closeTab: (id: string) => void;
   setActiveTab: (id: string) => void;
@@ -91,6 +100,15 @@ interface TabsState {
         | "tableViewMode"
         | "running"
         | "lastError"
+      >
+    >,
+  ) => void;
+  setTabRedisState: (
+    id: string,
+    patch: Partial<
+      Pick<
+        WorkspaceTab,
+        "redisDb" | "redisKey" | "redisInspection" | "running" | "lastError"
       >
     >,
   ) => void;
@@ -144,6 +162,9 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       tableResult: null,
       tableStructure: null,
       tableViewMode: "data",
+      redisDb: 0,
+      redisKey: null,
+      redisInspection: null,
     };
     set((state) => ({
       tabs: [...state.tabs, tab],
@@ -179,6 +200,9 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       tableResult: null,
       tableStructure: null,
       tableViewMode: "data",
+      redisDb: 0,
+      redisKey: null,
+      redisInspection: null,
     };
     set((state) => ({
       tabs: [...state.tabs, tab],
@@ -236,6 +260,59 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       tableResult: null,
       tableStructure: null,
       tableViewMode: initialMode,
+      redisDb: 0,
+      redisKey: null,
+      redisInspection: null,
+    };
+    set((state) => ({
+      tabs: [...state.tabs, tab],
+      activeTabId: tab.id,
+    }));
+    return tab;
+  },
+
+  openRedisKeyTab: (connection, db, key) => {
+    const existing = get().tabs.find(
+      (t) =>
+        t.kind === "redis_key" &&
+        t.connectionId === connection.id &&
+        t.redisDb === db &&
+        t.redisKey === key,
+    );
+    if (existing) {
+      set({ activeTabId: existing.id });
+      return existing;
+    }
+
+    const id = `tab-${++tabSeq}`;
+    const tab: WorkspaceTab = {
+      id,
+      title: key,
+      kind: "redis_key",
+      connectionId: connection.id,
+      engine: connection.engine,
+      environment: connection.environment,
+      database: `db${db}`,
+      query: "",
+      dirty: false,
+      stagedCount: 0,
+      running: false,
+      activeQueryId: null,
+      lastResponse: null,
+      lastError: null,
+      activeResultIndex: 0,
+      objectId: `key:${db}:${key}`,
+      tablePage: 0,
+      tablePageSize: 500,
+      tableSortColumn: null,
+      tableSortDirection: null,
+      tableFilter: null,
+      tableResult: null,
+      tableStructure: null,
+      tableViewMode: "data",
+      redisDb: db,
+      redisKey: key,
+      redisInspection: null,
     };
     set((state) => ({
       tabs: [...state.tabs, tab],
@@ -314,6 +391,12 @@ export const useTabsStore = create<TabsState>((set, get) => ({
   },
 
   setTabTableState: (id, patch) => {
+    set((state) => ({
+      tabs: state.tabs.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+    }));
+  },
+
+  setTabRedisState: (id, patch) => {
     set((state) => ({
       tabs: state.tabs.map((t) => (t.id === id ? { ...t, ...patch } : t)),
     }));

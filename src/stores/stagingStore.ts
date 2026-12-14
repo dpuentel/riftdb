@@ -46,6 +46,14 @@ export interface StageMongoDeleteInput {
   rowIndex?: number;
 }
 
+export interface StageRedisCommandInput {
+  command: string;
+  args: string[];
+  db?: number;
+  kind?: StagedEntryKind;
+  column?: string;
+}
+
 interface StagingState {
   entriesByTab: Record<string, StagedEntry[]>;
   drawerOpen: boolean;
@@ -71,6 +79,7 @@ interface StagingState {
     documentEjson: string,
   ) => string;
   stageMongoDelete: (tabId: string, input: StageMongoDeleteInput) => void;
+  stageRedisCommand: (tabId: string, input: StageRedisCommandInput) => string;
   discardEntry: (tabId: string, entryId: string) => void;
   discardAll: (tabId: string) => void;
   setDrawerOpen: (open: boolean) => void;
@@ -424,6 +433,48 @@ export const useStagingStore = create<StagingState>((set, get) => ({
       entriesByTab: { ...state.entriesByTab, [tabId]: next },
     }));
     syncTabStagedCount(tabId, next.length);
+  },
+
+  stageRedisCommand: (tabId, input) => {
+    const id = `stg-${++stageSeq}`;
+    const cmdUpper = input.command.trim().toUpperCase();
+    const inferredKind: StagedEntryKind =
+      input.kind ??
+      (cmdUpper === "DEL" ||
+      cmdUpper === "UNLINK" ||
+      cmdUpper === "HDEL" ||
+      cmdUpper === "SREM" ||
+      cmdUpper === "ZREM" ||
+      cmdUpper === "LREM" ||
+      cmdUpper === "XDEL"
+        ? "delete"
+        : cmdUpper === "RPUSH" ||
+            cmdUpper === "LPUSH" ||
+            cmdUpper === "SADD" ||
+            cmdUpper === "XADD"
+          ? "insert"
+          : "update");
+
+    const entry: StagedEntry = {
+      id,
+      tabId,
+      kind: inferredKind,
+      rowKey: `redis:${input.db ?? 0}:${input.args[0] ?? id}`,
+      column: input.column,
+      operation: {
+        kind: "redis_command",
+        command: cmdUpper,
+        args: input.args,
+        db: input.db ?? null,
+      },
+    };
+    const current = get().entriesByTab[tabId] ?? [];
+    const next = [...current, entry];
+    set((state) => ({
+      entriesByTab: { ...state.entriesByTab, [tabId]: next },
+    }));
+    syncTabStagedCount(tabId, next.length);
+    return id;
   },
 
   discardEntry: (tabId, entryId) => {

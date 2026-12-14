@@ -20,6 +20,11 @@ export {
   queryResultToMongoDocs,
 } from "./mongoUtils";
 export {
+  formatRedisTtlLabel,
+  RedisInspector,
+  type RedisInspectorProps,
+} from "./RedisInspector";
+export {
   ResultsPane,
   type ResultsPaneProps,
   type TablePaginationState,

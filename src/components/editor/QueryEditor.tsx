@@ -36,6 +36,7 @@ import {
   createMongoAutocompleteSource,
   type MongoSchemaCatalog,
 } from "./mongoAutocomplete";
+import { createRedisAutocompleteSource } from "./redisAutocomplete";
 import {
   createSqlAutocompleteSource,
   extractStatementAtCursor,
@@ -224,7 +225,11 @@ export const QueryEditor = forwardRef<QueryEditorHandle, QueryEditorProps>(
           ];
         }
         if (targetEngine === "redis") {
-          return [];
+          return [
+            EditorState.languageData.of(() => [
+              { autocomplete: createRedisAutocompleteSource() },
+            ]),
+          ];
         }
         const lang = sql({ dialect: getSqlDialect(targetEngine) });
         const customOverride = lang.language.data.of({

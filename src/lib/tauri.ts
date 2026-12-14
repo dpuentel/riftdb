@@ -14,6 +14,10 @@ import type {
   QueryExecutionResponse,
   QueryHistoryEntry,
   QueryResult,
+  RedisKeyInspection,
+  RedisScanRequest,
+  RedisScanResponse,
+  RedisScannedKey,
   RiftErrorPayload,
   SaveConnectionPayload,
   SavedQuery,
@@ -94,11 +98,203 @@ interface MockState {
   preferences: Record<string, unknown>;
   cancelledQueryIds: Set<string>;
   cancelledExportIds: Set<string>;
+  redisKeysByDb: Record<number, Record<string, RedisKeyInspection>>;
   vault: {
     backend: "os_keychain" | "encrypted_vault";
     exists: boolean;
     unlocked: boolean;
     passphrase: string | null;
+  };
+}
+
+function makeHexPreview(text: string): string {
+  const bytes = Array.from(new TextEncoder().encode(text));
+  return bytes
+    .slice(0, 64)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join(" ");
+}
+
+function createInitialRedisDb(): Record<number, Record<string, RedisKeyInspection>> {
+  const sessionJson = JSON.stringify({ userId: 1001, role: "admin", active: true });
+  return {
+    0: {
+      "user:1001:session": {
+        db: 0,
+        key: "user:1001:session",
+        key_type: "string",
+        ttl_ms: 3540000,
+        memory_bytes: 128,
+        encoding: "embstr",
+        value: {
+          kind: "string",
+          value: {
+            text: sessionJson,
+            hex_preview: makeHexPreview(sessionJson),
+            byte_len: sessionJson.length,
+            is_utf8: true,
+          },
+        },
+      },
+      "user:1001:profile": {
+        db: 0,
+        key: "user:1001:profile",
+        key_type: "hash",
+        ttl_ms: -1,
+        memory_bytes: 256,
+        encoding: "listpack",
+        value: {
+          kind: "hash",
+          value: {
+            entries: [
+              { field: "email", value: "alice@riftdb.dev" },
+              { field: "plan", value: "enterprise" },
+              { field: "region", value: "eu-west-1" },
+            ],
+            total_len: 3,
+            truncated: false,
+          },
+        },
+      },
+      "user:1002:profile": {
+        db: 0,
+        key: "user:1002:profile",
+        key_type: "hash",
+        ttl_ms: 7200000,
+        memory_bytes: 192,
+        encoding: "listpack",
+        value: {
+          kind: "hash",
+          value: {
+            entries: [
+              { field: "email", value: "bob@riftdb.dev" },
+              { field: "plan", value: "pro" },
+            ],
+            total_len: 2,
+            truncated: false,
+          },
+        },
+      },
+      "queue:emails": {
+        db: 0,
+        key: "queue:emails",
+        key_type: "list",
+        ttl_ms: -1,
+        memory_bytes: 312,
+        encoding: "quicklist",
+        value: {
+          kind: "list",
+          value: {
+            items: ["welcome:1001", "invoice:9001", "digest:weekly"],
+            total_len: 3,
+            truncated: false,
+          },
+        },
+      },
+      "tags:featured": {
+        db: 0,
+        key: "tags:featured",
+        key_type: "set",
+        ttl_ms: 86400000,
+        memory_bytes: 160,
+        encoding: "listpack",
+        value: {
+          kind: "set",
+          value: {
+            members: ["rust", "tauri", "postgres", "redis"],
+            total_len: 4,
+            truncated: false,
+          },
+        },
+      },
+      "leaderboard:daily": {
+        db: 0,
+        key: "leaderboard:daily",
+        key_type: "zset",
+        ttl_ms: 43200000,
+        memory_bytes: 240,
+        encoding: "listpack",
+        value: {
+          kind: "zset",
+          value: {
+            entries: [
+              { member: "alice", score: 1520 },
+              { member: "carol", score: 1380.5 },
+              { member: "bob", score: 940 },
+            ],
+            total_len: 3,
+            truncated: false,
+          },
+        },
+      },
+      "events:audit": {
+        db: 0,
+        key: "events:audit",
+        key_type: "stream",
+        ttl_ms: -1,
+        memory_bytes: 512,
+        encoding: "stream",
+        value: {
+          kind: "stream",
+          value: {
+            entries: [
+              {
+                id: "1734200000000-0",
+                fields: [
+                  { field: "action", value: "login" },
+                  { field: "actor", value: "alice" },
+                ],
+              },
+              {
+                id: "1734200005000-0",
+                fields: [
+                  { field: "action", value: "rotate_key" },
+                  { field: "actor", value: "system" },
+                ],
+              },
+            ],
+            total_len: 2,
+            truncated: false,
+          },
+        },
+      },
+      healthcheck: {
+        db: 0,
+        key: "healthcheck",
+        key_type: "string",
+        ttl_ms: 60000,
+        memory_bytes: 64,
+        encoding: "embstr",
+        value: {
+          kind: "string",
+          value: {
+            text: "ok",
+            hex_preview: makeHexPreview("ok"),
+            byte_len: 2,
+            is_utf8: true,
+          },
+        },
+      },
+    },
+    1: {
+      "cache:home": {
+        db: 1,
+        key: "cache:home",
+        key_type: "string",
+        ttl_ms: 300000,
+        memory_bytes: 96,
+        encoding: "embstr",
+        value: {
+          kind: "string",
+          value: {
+            text: "cached-landing-v2",
+            hex_preview: makeHexPreview("cached-landing-v2"),
+            byte_len: 17,
+            is_utf8: true,
+          },
+        },
+      },
+    },
   };
 }
 
@@ -300,6 +496,7 @@ function createInitialMockState(): MockState {
     preferences: {},
     cancelledQueryIds: new Set<string>(),
     cancelledExportIds: new Set<string>(),
+    redisKeysByDb: createInitialRedisDb(),
     vault: {
       backend: "os_keychain",
       exists: false,
@@ -335,7 +532,7 @@ function mockEngineVersion(engine: EngineKind): string {
 function mockIsMutating(query: string, engine: EngineKind): boolean {
   const upper = query.trim().toUpperCase();
   if (engine === "redis") {
-    return /^(SET|HSET|LPUSH|RPUSH|ZADD|DEL|EXPIRE|FLUSHDB|FLUSHALL)\b/.test(
+    return /^(SET|MSET|HSET|HMSET|HDEL|LPUSH|RPUSH|LSET|LREM|SADD|SREM|ZADD|ZREM|XADD|XDEL|DEL|UNLINK|EXPIRE|PEXPIRE|PERSIST|RENAME|FLUSHDB|FLUSHALL|SWAPDB|CONFIG\s+SET|SCRIPT\s+FLUSH|KEYS)\b/.test(
       upper,
     );
   }
@@ -352,7 +549,9 @@ function mockIsMutating(query: string, engine: EngineKind): boolean {
 function mockIsDestructive(query: string, engine: EngineKind): boolean {
   const upper = query.trim().toUpperCase();
   if (engine === "redis") {
-    return /^(FLUSHDB|FLUSHALL)\b/.test(upper);
+    return /^(FLUSHDB|FLUSHALL|SWAPDB|SHUTDOWN|KEYS|CONFIG\s+SET|SCRIPT\s+FLUSH)\b/.test(
+      upper,
+    );
   }
   if (engine === "mongo") {
     return /\.(drop|dropDatabase|deleteMany)\s*\(/i.test(query);
@@ -1361,6 +1560,19 @@ function mockBuildStagingPreview(
         const idLit = formatMockMongoId(op.document_id);
         return `${target}.deleteOne({ "_id": ${idLit} });`;
       }
+      case "redis_command": {
+        const cmdUpper = op.command.trim().toUpperCase();
+        const quotedArgs = op.args.map((arg) =>
+          arg.length > 0 && /^[A-Za-z0-9:.\-_*/]+$/.test(arg)
+            ? arg
+            : JSON.stringify(arg),
+        );
+        const body =
+          quotedArgs.length > 0 ? `${cmdUpper} ${quotedArgs.join(" ")}` : cmdUpper;
+        return op.db !== undefined && op.db !== null
+          ? `SELECT ${op.db} && ${body}`
+          : body;
+      }
       default:
         return JSON.stringify(op);
     }
@@ -1431,7 +1643,11 @@ export async function applyStagedChanges(
 
   const preview = mockBuildStagingPreview(conn.engine, operations);
   const hasDelete = operations.some(
-    (op) => op.kind === "sql_delete" || op.kind === "mongo_delete",
+    (op) =>
+      op.kind === "sql_delete" ||
+      op.kind === "mongo_delete" ||
+      (op.kind === "redis_command" &&
+        /^(DEL|UNLINK|FLUSHDB|FLUSHALL|SWAPDB)$/i.test(op.command.trim())),
   );
   if (
     hasDelete &&
@@ -1446,6 +1662,12 @@ export async function applyStagedChanges(
         retryable: true,
         statement_hash: hash,
       });
+    }
+  }
+
+  for (const op of operations) {
+    if (op.kind === "redis_command") {
+      applyMockRedisOp(op.db ?? 0, op.command, op.args);
     }
   }
 
@@ -1673,6 +1895,54 @@ export async function executeQuery(
           ],
           affected_rows: null,
           duration_ms: 11,
+          truncated: false,
+          notices: [],
+        },
+      ],
+      safety: {
+        classification: destructive
+          ? "destructive"
+          : mutating
+            ? "write"
+            : "read_only",
+        requires_confirmation: false,
+        statement_hash: null,
+        reason: null,
+        matched_statements: [],
+      },
+    };
+  }
+
+  if (conn.engine === "redis") {
+    const trimmed = request.query.trim();
+    const parts = trimmed.split(/\s+/);
+    const cmd = (parts[0] ?? "PING").toUpperCase();
+    const replyText =
+      cmd === "PING"
+        ? "PONG"
+        : cmd === "INFO"
+          ? "# Server\nredis_version:7.4.1\nconnected_clients:1"
+          : cmd === "DBSIZE"
+            ? String(Object.keys(mockState.redisKeysByDb[0] ?? {}).length)
+            : "OK";
+    return {
+      query_id: queryId,
+      results: [
+        {
+          statement_index: 0,
+          columns: [
+            {
+              name: "result",
+              data_type: "resp",
+              nullable: false,
+              is_primary_key: false,
+              is_foreign_key: false,
+              default_value: null,
+            },
+          ],
+          rows: [[{ kind: "string", value: replyText }]],
+          affected_rows: null,
+          duration_ms: 4,
           truncated: false,
           notices: [],
         },
@@ -2413,4 +2683,267 @@ export async function importWorkspaceBundle(params: {
     connections_imported: connectionsImported,
     saved_queries_imported: savedQueriesImported,
   };
+}
+
+function mockGlobMatch(pattern: string, input: string): boolean {
+  const escaped = pattern
+    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*/g, ".*")
+    .replace(/\?/g, ".");
+  return new RegExp(`^${escaped}$`, "i").test(input);
+}
+
+function applyMockRedisOp(db: number, command: string, args: string[]): void {
+  const bucket = (mockState.redisKeysByDb[db] ??= {});
+  const cmd = command.trim().toUpperCase();
+  const key = args[0];
+  if (cmd === "FLUSHDB") {
+    mockState.redisKeysByDb[db] = {};
+    return;
+  }
+  if (cmd === "FLUSHALL") {
+    mockState.redisKeysByDb = {};
+    return;
+  }
+  if (!key) return;
+  if (cmd === "DEL" || cmd === "UNLINK") {
+    for (const k of args) delete bucket[k];
+    return;
+  }
+  if (cmd === "EXPIRE" || cmd === "PEXPIRE") {
+    const entry = bucket[key];
+    const amount = Number(args[1] ?? "-1");
+    if (entry && Number.isFinite(amount)) {
+      entry.ttl_ms = cmd === "EXPIRE" ? amount * 1000 : amount;
+    }
+    return;
+  }
+  if (cmd === "PERSIST") {
+    const entry = bucket[key];
+    if (entry) entry.ttl_ms = -1;
+    return;
+  }
+  if (cmd === "SET") {
+    const text = args[1] ?? "";
+    bucket[key] = {
+      db,
+      key,
+      key_type: "string",
+      ttl_ms: bucket[key]?.ttl_ms ?? -1,
+      memory_bytes: Math.max(48, text.length + 32),
+      encoding: "embstr",
+      value: {
+        kind: "string",
+        value: {
+          text,
+          hex_preview: makeHexPreview(text),
+          byte_len: text.length,
+          is_utf8: true,
+        },
+      },
+    };
+    return;
+  }
+  const existing = bucket[key];
+  if (cmd === "HSET" && args.length >= 3) {
+    const field = args[1]!;
+    const value = args[2]!;
+    const entries =
+      existing?.value.kind === "hash" ? [...existing.value.value.entries] : [];
+    const idx = entries.findIndex((e) => e.field === field);
+    if (idx >= 0) entries[idx] = { field, value };
+    else entries.push({ field, value });
+    bucket[key] = {
+      db,
+      key,
+      key_type: "hash",
+      ttl_ms: existing?.ttl_ms ?? -1,
+      memory_bytes: existing?.memory_bytes ?? 192,
+      encoding: "listpack",
+      value: { kind: "hash", value: { entries, total_len: entries.length, truncated: false } },
+    };
+  } else if (cmd === "HDEL" && args.length >= 2 && existing?.value.kind === "hash") {
+    const removeSet = new Set(args.slice(1));
+    const entries = existing.value.value.entries.filter((e) => !removeSet.has(e.field));
+    existing.value = {
+      kind: "hash",
+      value: { entries, total_len: entries.length, truncated: false },
+    };
+  } else if ((cmd === "RPUSH" || cmd === "LPUSH") && args.length >= 2) {
+    const items = existing?.value.kind === "list" ? [...existing.value.value.items] : [];
+    if (cmd === "RPUSH") items.push(...args.slice(1));
+    else items.unshift(...args.slice(1).reverse());
+    bucket[key] = {
+      db,
+      key,
+      key_type: "list",
+      ttl_ms: existing?.ttl_ms ?? -1,
+      memory_bytes: existing?.memory_bytes ?? 192,
+      encoding: "quicklist",
+      value: { kind: "list", value: { items, total_len: items.length, truncated: false } },
+    };
+  } else if (cmd === "LSET" && args.length >= 3 && existing?.value.kind === "list") {
+    const idx = Number(args[1]);
+    const items = [...existing.value.value.items];
+    if (Number.isInteger(idx) && idx >= 0 && idx < items.length) {
+      items[idx] = args[2]!;
+      existing.value = {
+        kind: "list",
+        value: { items, total_len: items.length, truncated: false },
+      };
+    }
+  } else if (cmd === "LREM" && args.length >= 3 && existing?.value.kind === "list") {
+    const targetVal = args[2]!;
+    const idx = existing.value.value.items.indexOf(targetVal);
+    if (idx >= 0) {
+      const items = existing.value.value.items.filter((_, i) => i !== idx);
+      existing.value = {
+        kind: "list",
+        value: { items, total_len: items.length, truncated: false },
+      };
+    }
+  } else if (cmd === "SADD" && args.length >= 2) {
+    const set = new Set(existing?.value.kind === "set" ? existing.value.value.members : []);
+    for (const m of args.slice(1)) set.add(m);
+    const members = Array.from(set);
+    bucket[key] = {
+      db,
+      key,
+      key_type: "set",
+      ttl_ms: existing?.ttl_ms ?? -1,
+      memory_bytes: existing?.memory_bytes ?? 128,
+      encoding: "listpack",
+      value: { kind: "set", value: { members, total_len: members.length, truncated: false } },
+    };
+  } else if (cmd === "SREM" && args.length >= 2 && existing?.value.kind === "set") {
+    const rm = new Set(args.slice(1));
+    const members = existing.value.value.members.filter((m) => !rm.has(m));
+    existing.value = {
+      kind: "set",
+      value: { members, total_len: members.length, truncated: false },
+    };
+  } else if (cmd === "ZADD" && args.length >= 3) {
+    const score = Number(args[1]);
+    const member = args[2]!;
+    const entries = existing?.value.kind === "zset" ? [...existing.value.value.entries] : [];
+    const idx = entries.findIndex((e) => e.member === member);
+    if (idx >= 0) entries[idx] = { member, score: Number.isFinite(score) ? score : 0 };
+    else entries.push({ member, score: Number.isFinite(score) ? score : 0 });
+    entries.sort((a, b) => a.score - b.score || a.member.localeCompare(b.member));
+    bucket[key] = {
+      db,
+      key,
+      key_type: "zset",
+      ttl_ms: existing?.ttl_ms ?? -1,
+      memory_bytes: existing?.memory_bytes ?? 192,
+      encoding: "listpack",
+      value: { kind: "zset", value: { entries, total_len: entries.length, truncated: false } },
+    };
+  } else if (cmd === "ZREM" && args.length >= 2 && existing?.value.kind === "zset") {
+    const rm = new Set(args.slice(1));
+    const entries = existing.value.value.entries.filter((e) => !rm.has(e.member));
+    existing.value = {
+      kind: "zset",
+      value: { entries, total_len: entries.length, truncated: false },
+    };
+  } else if (cmd === "XADD" && args.length >= 4) {
+    const id = args[1] === "*" ? `${Date.now()}-0` : args[1]!;
+    const fields: Array<{ field: string; value: string }> = [];
+    for (let i = 2; i + 1 < args.length; i += 2) {
+      fields.push({ field: args[i]!, value: args[i + 1]! });
+    }
+    const entries = existing?.value.kind === "stream" ? [...existing.value.value.entries] : [];
+    entries.push({ id, fields });
+    bucket[key] = {
+      db,
+      key,
+      key_type: "stream",
+      ttl_ms: existing?.ttl_ms ?? -1,
+      memory_bytes: existing?.memory_bytes ?? 256,
+      encoding: "stream",
+      value: { kind: "stream", value: { entries, total_len: entries.length, truncated: false } },
+    };
+  } else if (cmd === "XDEL" && args.length >= 2 && existing?.value.kind === "stream") {
+    const rm = new Set(args.slice(1));
+    const entries = existing.value.value.entries.filter((e) => !rm.has(e.id));
+    existing.value = {
+      kind: "stream",
+      value: { entries, total_len: entries.length, truncated: false },
+    };
+  }
+}
+
+export async function redisScanKeys(
+  request: RedisScanRequest,
+): Promise<RedisScanResponse> {
+  if (isTauriRuntime()) {
+    return callTauri<RedisScanResponse>("redis_scan_keys", { request });
+  }
+  const conn = mockState.connections.find((c) => c.id === request.connection_id);
+  if (!conn) {
+    throw new RiftIpcError({
+      code: "NOT_FOUND",
+      message: `Connection '${request.connection_id}' not found.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  const bucket = mockState.redisKeysByDb[request.db] ?? {};
+  const pattern = request.pattern?.trim() || "*";
+  const batchSize = Math.max(1, Math.min(1000, request.count ?? 100));
+  const matched = Object.values(bucket)
+    .filter((entry) => mockGlobMatch(pattern, entry.key))
+    .sort((a, b) => a.key.localeCompare(b.key));
+  const start = Math.max(0, request.cursor);
+  const page = matched.slice(start, start + batchSize);
+  const nextCursor = start + page.length < matched.length ? start + page.length : 0;
+  const keys: RedisScannedKey[] = page.map((item) => ({
+    key: item.key,
+    key_type: item.key_type,
+    ttl_ms: item.ttl_ms,
+  }));
+  return {
+    db: request.db,
+    cursor: nextCursor,
+    finished: nextCursor === 0,
+    keys,
+  };
+}
+
+export async function redisInspectKey(
+  connectionId: string,
+  db: number,
+  key: string,
+  maxItems = 500,
+): Promise<RedisKeyInspection> {
+  if (isTauriRuntime()) {
+    return callTauri<RedisKeyInspection>("redis_inspect_key", {
+      connection_id: connectionId,
+      db,
+      key,
+      max_items: maxItems,
+    });
+  }
+  const conn = mockState.connections.find((c) => c.id === connectionId);
+  if (!conn) {
+    throw new RiftIpcError({
+      code: "NOT_FOUND",
+      message: `Connection '${connectionId}' not found.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  const item = mockState.redisKeysByDb[db]?.[key];
+  if (!item) {
+    return {
+      db,
+      key,
+      key_type: "none",
+      ttl_ms: -2,
+      memory_bytes: null,
+      encoding: null,
+      value: { kind: "empty" },
+    };
+  }
+  return structuredClone(item);
 }

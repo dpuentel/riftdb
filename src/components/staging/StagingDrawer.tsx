@@ -78,6 +78,23 @@ function summarizeEntry(entry: StagedEntry): {
           "border-[var(--status-danger)] bg-[var(--status-danger-soft)] text-[var(--status-danger)]",
         detail: `${op.collection} · _id=${formatCellValue(op.document_id)}`,
       };
+    case "redis_command": {
+      const cmdUpper = op.command.trim().toUpperCase();
+      const isDestructive = /^(DEL|UNLINK|FLUSHDB|FLUSHALL|SWAPDB|HDEL|LREM|SREM|ZREM|XDEL)$/.test(
+        cmdUpper,
+      );
+      const isInsert = /^(RPUSH|LPUSH|SADD|XADD)$/.test(cmdUpper);
+      const badgeClass = isDestructive
+        ? "border-[var(--status-danger)] bg-[var(--status-danger-soft)] text-[var(--status-danger)]"
+        : isInsert
+          ? "border-[var(--status-success)] bg-[var(--status-success-soft)] text-[var(--status-success)]"
+          : "border-[var(--status-warning)] bg-[var(--status-warning-soft)] text-[var(--status-warning)]";
+      return {
+        badge: cmdUpper,
+        badgeClass,
+        detail: op.args.length > 0 ? op.args.join(" ") : cmdUpper,
+      };
+    }
     default:
       return {
         badge: "OP",
@@ -177,7 +194,9 @@ export function StagingDrawer({
         title: "Staged changes committed",
         description: isSql
           ? `${affected.toLocaleString()} row(s) updated inside transaction.`
-          : `${affected.toLocaleString()} document(s) modified.`,
+          : engine === "redis"
+            ? `${affected.toLocaleString()} Redis command(s) executed.`
+            : `${affected.toLocaleString()} document(s) modified.`,
       });
       void refreshHistory();
       onApplied?.();
@@ -339,7 +358,9 @@ export function StagingDrawer({
             <h3 className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
               {engine === "mongo"
                 ? "MQL Mutation Preview"
-                : "Transactional SQL Preview"}
+                : engine === "redis"
+                  ? "Redis Command Preview"
+                  : "Transactional SQL Preview"}
             </h3>
             {previewError ? (
               <div className="rounded-[var(--radius-sm)] border border-[var(--status-danger)] bg-[var(--status-danger-soft)] p-2 font-mono text-[11px] text-[var(--status-danger)]">
