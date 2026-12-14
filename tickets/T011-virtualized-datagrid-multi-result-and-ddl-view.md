@@ -2,7 +2,7 @@
 | :--- | :--- |
 | **ID** | T011 |
 | **Phase** | Phase 3 — DataGrid, Safe Inline Editing (Staging), Editor & Export |
-| **Status** | `todo` |
+| **Status** | `done` |
 | **Priority** | P0 |
 | **Dependencies** | T006, T009, T010 |
 | **Area** | Frontend |
@@ -31,10 +31,10 @@ Build the high-density results experience: a virtualized DataGrid handling 10,00
 - MongoDB/Redis specialized viewers (T016, T018).
 
 ## Acceptance Criteria
-- [ ] Grid renders 10,000 rows without freezing the UI thread (`@tanstack/react-virtual` renders only visible window rows).
-- [ ] Multi-statement execution displays switchable `Result 1`, `Result 2`, ... tabs with independent row counts and durations.
-- [ ] Copying rows as CSV, JSON, Markdown, or SQL INSERT produces valid escaped output without losing `Int64`/`Decimal` precision.
-- [ ] `StructureView` displays columns, indexes, foreign keys, and copyable DDL for PostgreSQL, MySQL, and MariaDB tables.
+- [x] Grid renders 10,000 rows without freezing the UI thread (`@tanstack/react-virtual` renders only visible window rows).
+- [x] Multi-statement execution displays switchable `Result 1`, `Result 2`, ... tabs with independent row counts and durations.
+- [x] Copying rows as CSV, JSON, Markdown, or SQL INSERT produces valid escaped output without losing `Int64`/`Decimal` precision.
+- [x] `StructureView` displays columns, indexes, foreign keys, and copyable DDL for PostgreSQL, MySQL, and MariaDB tables.
 
 ## Verification & Tests
 - Vitest + Testing Library tests for: `DataGrid` virtualized rendering and `NULL`/number formatting, `MultiResultBar` tab switching, `CellInspector` JSON pretty-print, `StructureView` rendering, and clipboard formatter unit tests (`CSV`/`JSON`/`Markdown`/`SQL INSERT`).
