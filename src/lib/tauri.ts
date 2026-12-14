@@ -12,6 +12,7 @@ import type {
   SaveConnectionPayload,
   SavedQuery,
   SchemaNode,
+  SecretStoreStatus,
   ServerInfo,
   Workspace,
 } from "@/types";
@@ -81,6 +82,12 @@ interface MockState {
   history: QueryHistoryEntry[];
   preferences: Record<string, unknown>;
   cancelledQueryIds: Set<string>;
+  vault: {
+    backend: "os_keychain" | "encrypted_vault";
+    exists: boolean;
+    unlocked: boolean;
+    passphrase: string | null;
+  };
 }
 
 const NOW = "2026-12-14T18:00:00Z";
@@ -280,6 +287,12 @@ function createInitialMockState(): MockState {
     history: [],
     preferences: {},
     cancelledQueryIds: new Set<string>(),
+    vault: {
+      backend: "os_keychain",
+      exists: false,
+      unlocked: false,
+      passphrase: null,
+    },
   };
 }
 
@@ -970,6 +983,79 @@ export async function setPreference(key: string, value: unknown): Promise<void> 
     });
   }
   mockState.preferences[trimmed] = structuredClone(value);
+}
+
+export async function getSecretStoreStatus(): Promise<SecretStoreStatus> {
+  if (isTauriRuntime()) {
+    return callTauri<SecretStoreStatus>("get_secret_store_status");
+  }
+  return {
+    backend: mockState.vault.backend,
+    vault_exists: mockState.vault.exists,
+    vault_unlocked: mockState.vault.unlocked,
+  };
+}
+
+export async function enableEncryptedVault(
+  passphrase: string,
+): Promise<SecretStoreStatus> {
+  if (isTauriRuntime()) {
+    return callTauri<SecretStoreStatus>("enable_encrypted_vault", {
+      passphrase,
+    });
+  }
+  if (passphrase.length < 8) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "Master passphrase must be at least 8 characters.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  mockState.vault = {
+    backend: "encrypted_vault",
+    exists: true,
+    unlocked: true,
+    passphrase,
+  };
+  return getSecretStoreStatus();
+}
+
+export async function unlockEncryptedVault(
+  passphrase: string,
+): Promise<SecretStoreStatus> {
+  if (isTauriRuntime()) {
+    return callTauri<SecretStoreStatus>("unlock_encrypted_vault", {
+      passphrase,
+    });
+  }
+  if (!mockState.vault.exists) {
+    throw new RiftIpcError({
+      code: "NOT_FOUND",
+      message: "Encrypted local vault has not been initialized.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  if (mockState.vault.passphrase !== passphrase) {
+    throw new RiftIpcError({
+      code: "AUTHENTICATION_FAILED",
+      message: "Invalid master passphrase or tampered vault.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  mockState.vault.backend = "encrypted_vault";
+  mockState.vault.unlocked = true;
+  return getSecretStoreStatus();
+}
+
+export async function lockEncryptedVault(): Promise<SecretStoreStatus> {
+  if (isTauriRuntime()) {
+    return callTauri<SecretStoreStatus>("lock_encrypted_vault");
+  }
+  mockState.vault.unlocked = false;
+  return getSecretStoreStatus();
 }
 
 export async function listenToEvent<T>(

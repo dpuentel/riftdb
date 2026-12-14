@@ -253,3 +253,11 @@ export interface RiftErrorPayload {
   retryable: boolean;
   statement_hash: string | null;
 }
+
+export type SecretBackendKind = "os_keychain" | "encrypted_vault";
+
+export interface SecretStoreStatus {
+  backend: SecretBackendKind;
+  vault_exists: boolean;
+  vault_unlocked: boolean;
+}

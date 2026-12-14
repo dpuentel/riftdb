@@ -1,3 +1,4 @@
+pub mod secrets;
 pub mod storage;
 
 use serde::Serialize;

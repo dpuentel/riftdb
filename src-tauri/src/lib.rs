@@ -13,7 +13,8 @@ pub fn run() {
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let store = storage::SqliteStore::open(&data_dir.join("riftdb.sqlite"))?;
-            app.manage(state::AppState::new(store));
+            let secret_manager = secrets::SecretManager::new(data_dir.join("vault.enc"));
+            app.manage(state::AppState::new(store, secret_manager));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -35,6 +36,10 @@ pub fn run() {
             commands::storage::clear_query_history,
             commands::storage::get_preferences,
             commands::storage::set_preference,
+            commands::secrets::get_secret_store_status,
+            commands::secrets::enable_encrypted_vault,
+            commands::secrets::unlock_encrypted_vault,
+            commands::secrets::lock_encrypted_vault,
         ])
         .run(tauri::generate_context!())
         .expect("error while running RiftDB Tauri application");

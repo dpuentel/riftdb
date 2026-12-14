@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use secrecy::SecretString;
 use serde::Deserialize;
 use tauri::State;
 
@@ -7,11 +8,22 @@ use crate::error::RiftResult;
 use crate::models::{
     ConnectionFolder, ConnectionProfile, QueryHistoryEntry, SavedQuery, Workspace,
 };
+use crate::secrets::SecretBundle;
 use crate::state::AppState;
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct SaveConnectionPayload {
     pub profile: ConnectionProfile,
+    #[serde(default)]
+    pub password: Option<SecretString>,
+    #[serde(default)]
+    pub ssh_password: Option<SecretString>,
+    #[serde(default)]
+    pub ssh_passphrase: Option<SecretString>,
+    #[serde(default)]
+    pub ssh_private_key: Option<SecretString>,
+    #[serde(default)]
+    pub tls_client_key: Option<SecretString>,
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -72,13 +84,19 @@ pub fn save_connection(
     state: State<'_, AppState>,
     payload: SaveConnectionPayload,
 ) -> RiftResult<ConnectionProfile> {
-    state.store.save_connection(&payload.profile)
+    let incoming = SecretBundle {
+        db_password: payload.password,
+        ssh_password: payload.ssh_password,
+        ssh_passphrase: payload.ssh_passphrase,
+        ssh_private_key: payload.ssh_private_key,
+        tls_client_key: payload.tls_client_key,
+    };
+    state.save_connection_with_secrets(payload.profile, incoming)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn delete_connection(state: State<'_, AppState>, connection_id: String) -> RiftResult<()> {
-    let _secret_ref = state.store.delete_connection(&connection_id)?;
-    Ok(())
+    state.delete_connection_with_secrets(&connection_id)
 }
 
 #[tauri::command(rename_all = "snake_case")]

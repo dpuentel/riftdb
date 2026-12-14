@@ -8,8 +8,10 @@ import {
   deleteFolder,
   deleteSavedQuery,
   deleteWorkspace,
+  enableEncryptedVault,
   executeQuery,
   getPreferences,
+  getSecretStoreStatus,
   healthCheck,
   isTauriRuntime,
   listConnections,
@@ -18,6 +20,7 @@ import {
   listSavedQueries,
   listSchemaNodes,
   listWorkspaces,
+  lockEncryptedVault,
   renameWorkspace,
   RiftIpcError,
   saveConnection,
@@ -25,6 +28,7 @@ import {
   saveQuery,
   setPreference,
   testConnection,
+  unlockEncryptedVault,
 } from "./tauri";
 
 describe("tauri centralized IPC bridge (offline fallback)", () => {
@@ -236,5 +240,34 @@ describe("tauri centralized IPC bridge (offline fallback)", () => {
     await expect(deleteWorkspace("ws-default")).rejects.toMatchObject({
       payload: { code: "VALIDATION_ERROR" },
     });
+  });
+
+  it("manages encrypted fallback vault status, lock, and unlock", async () => {
+    expect(await getSecretStoreStatus()).toEqual({
+      backend: "os_keychain",
+      vault_exists: false,
+      vault_unlocked: false,
+    });
+
+    await expect(enableEncryptedVault("short")).rejects.toMatchObject({
+      payload: { code: "VALIDATION_ERROR" },
+    });
+
+    const enabled = await enableEncryptedVault("correct-horse-staple");
+    expect(enabled).toEqual({
+      backend: "encrypted_vault",
+      vault_exists: true,
+      vault_unlocked: true,
+    });
+
+    const locked = await lockEncryptedVault();
+    expect(locked.vault_unlocked).toBe(false);
+
+    await expect(unlockEncryptedVault("wrong-passphrase")).rejects.toMatchObject({
+      payload: { code: "AUTHENTICATION_FAILED" },
+    });
+
+    const unlocked = await unlockEncryptedVault("correct-horse-staple");
+    expect(unlocked.vault_unlocked).toBe(true);
   });
 });
