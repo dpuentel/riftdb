@@ -1,85 +1,124 @@
-const ENGINES = [
-  { code: "PG", name: "PostgreSQL", colorVar: "var(--engine-postgres)" },
-  { code: "MY", name: "MySQL", colorVar: "var(--engine-mysql)" },
-  { code: "MA", name: "MariaDB", colorVar: "var(--engine-mariadb)" },
-  { code: "MG", name: "MongoDB", colorVar: "var(--engine-mongo)" },
-  { code: "RD", name: "Redis", colorVar: "var(--engine-redis)" },
-] as const;
+import { useEffect, useRef, useState } from "react";
+import {
+  Sidebar,
+  StatusBar,
+  TopBar,
+  WorkspacePane,
+} from "@/components/layout";
+import { CommandPalette, SettingsModal } from "@/components/modals";
+import { ToastContainer, TooltipProvider } from "@/components/ui";
+import { matchesChord } from "@/lib/shortcuts";
+import {
+  useSettingsStore,
+  useTabsStore,
+  useToastStore,
+  useWorkspaceStore,
+} from "@/stores";
 
 export function App() {
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const sidebarFilterRef = useRef<HTMLInputElement>(null);
+
+  const hydrateSettings = useSettingsStore((s) => s.hydrateSettings);
+  const applyDomTokens = useSettingsStore((s) => s.applyDomTokens);
+  const toggleSidebar = useSettingsStore((s) => s.toggleSidebar);
+  const setSidebarVisible = useSettingsStore((s) => s.setSidebarVisible);
+  const shortcuts = useSettingsStore((s) => s.shortcuts);
+
+  const hydrateWorkspace = useWorkspaceStore((s) => s.hydrateWorkspace);
+  const connections = useWorkspaceStore((s) => s.connections);
+
+  const tabs = useTabsStore((s) => s.tabs);
+  const activeTabId = useTabsStore((s) => s.activeTabId);
+  const openNewQueryTab = useTabsStore((s) => s.openNewQueryTab);
+  const closeTab = useTabsStore((s) => s.closeTab);
+
+  const pushToast = useToastStore((s) => s.pushToast);
+
+  useEffect(() => {
+    applyDomTokens();
+    void (async () => {
+      try {
+        await Promise.all([hydrateSettings(), hydrateWorkspace()]);
+      } catch (err) {
+        pushToast({
+          variant: "error",
+          title: "Initialization failed",
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+    })();
+  }, [applyDomTokens, hydrateSettings, hydrateWorkspace, pushToast]);
+
+  useEffect(() => {
+    if (tabs.length === 0 && connections.length > 0) {
+      openNewQueryTab(connections[0] ?? null);
+    }
+  }, [tabs.length, connections, openNewQueryTab]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (matchesChord(e, shortcuts["palette.open"])) {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      } else if (matchesChord(e, shortcuts["settings.open"])) {
+        e.preventDefault();
+        setSettingsOpen(true);
+      } else if (matchesChord(e, shortcuts["sidebar.toggle"])) {
+        e.preventDefault();
+        toggleSidebar();
+      } else if (matchesChord(e, shortcuts["sidebar.filter"])) {
+        e.preventDefault();
+        setSidebarVisible(true);
+        requestAnimationFrame(() => sidebarFilterRef.current?.focus());
+      } else if (matchesChord(e, shortcuts["tab.new"])) {
+        e.preventDefault();
+        openNewQueryTab(connections[0] ?? null);
+      } else if (matchesChord(e, shortcuts["tab.close"])) {
+        if (activeTabId) {
+          e.preventDefault();
+          closeTab(activeTabId);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    shortcuts,
+    connections,
+    activeTabId,
+    toggleSidebar,
+    setSidebarVisible,
+    openNewQueryTab,
+    closeTab,
+  ]);
+
   return (
-    <main
-      className="flex min-h-screen flex-col items-center justify-center p-6"
-      style={{
-        backgroundColor: "var(--bg-base)",
-        color: "var(--text-primary)",
-      }}
-    >
-      <div
-        className="w-full max-w-md rounded-lg border p-6"
-        style={{
-          backgroundColor: "var(--bg-surface)",
-          borderColor: "var(--border-subtle)",
-        }}
-      >
-        <div className="flex items-center gap-3">
-          <img
-            src="/riftdb.svg"
-            alt="RiftDB monogram"
-            className="h-8 w-8 shrink-0"
-          />
-          <div className="flex flex-col">
-            <div className="flex items-center gap-2">
-              <h1 className="text-sm font-semibold tracking-tight">RiftDB</h1>
-              <span
-                className="tabular-nums rounded border px-1.5 py-0.5 font-mono text-[11px]"
-                style={{
-                  borderColor: "var(--border-subtle)",
-                  color: "var(--accent)",
-                  backgroundColor: "var(--accent-soft)",
-                }}
-              >
-                v0.1.0
-              </span>
-            </div>
-            <p
-              className="text-xs"
-              style={{ color: "var(--text-secondary)" }}
-            >
-              Local-first database workbench · Quiet Chrome, Loud Data
-            </p>
-          </div>
+    <TooltipProvider delayDuration={300}>
+      <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-base)] text-[var(--text-primary)]">
+        <TopBar
+          onOpenCommandPalette={() => setPaletteOpen(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
+        />
+
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <Sidebar ref={sidebarFilterRef} />
+          <WorkspacePane />
         </div>
 
-        <div
-          className="mt-5 grid grid-cols-5 gap-1.5 border-t pt-4"
-          style={{ borderColor: "var(--border-subtle)" }}
-        >
-          {ENGINES.map((engine) => (
-            <div
-              key={engine.code}
-              className="flex flex-col items-center gap-1 rounded border py-2"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                borderColor: "var(--border-subtle)",
-              }}
-            >
-              <span
-                className="font-mono text-[11px] font-semibold"
-                style={{ color: engine.colorVar }}
-              >
-                {engine.code}
-              </span>
-              <span
-                className="text-[11px]"
-                style={{ color: "var(--text-secondary)" }}
-              >
-                {engine.name}
-              </span>
-            </div>
-          ))}
-        </div>
+        <StatusBar />
+
+        <CommandPalette
+          open={paletteOpen}
+          onOpenChange={setPaletteOpen}
+          onOpenSettings={() => setSettingsOpen(true)}
+        />
+        <SettingsModal open={settingsOpen} onOpenChange={setSettingsOpen} />
+        <ToastContainer />
       </div>
-    </main>
+    </TooltipProvider>
   );
 }

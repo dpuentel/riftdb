@@ -1,0 +1,352 @@
+import {
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Database,
+  FileCode2,
+  Folder,
+  Key,
+  Layers,
+  Lock,
+  Search,
+  Table2,
+} from "lucide-react";
+import { forwardRef, useRef } from "react";
+import { EngineBadge, EnvBadge } from "@/components/ui/Badges";
+import { Input } from "@/components/ui/Input";
+import {
+  schemaCacheKey,
+  useSettingsStore,
+  useTabsStore,
+  useToastStore,
+  useWorkspaceStore,
+} from "@/stores";
+import type { ConnectionProfile, SchemaNode } from "@/types";
+
+function SchemaNodeIcon({ kind }: { kind: SchemaNode["kind"] }) {
+  switch (kind) {
+    case "database":
+    case "schema":
+      return <Database className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />;
+    case "table":
+    case "view":
+    case "materialized_view":
+      return <Table2 className="h-3 w-3 shrink-0 text-[var(--accent)]" />;
+    case "collection":
+      return <Layers className="h-3 w-3 shrink-0 text-[var(--engine-mongo)]" />;
+    case "key_prefix":
+      return <Folder className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />;
+    case "key":
+      return <Key className="h-3 w-3 shrink-0 text-[var(--engine-redis)]" />;
+    default:
+      return <FileCode2 className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />;
+  }
+}
+
+function SchemaTreeBranch({
+  connection,
+  parentId,
+  depth,
+}: {
+  connection: ConnectionProfile;
+  parentId: string | null;
+  depth: number;
+}) {
+  const cacheKey = schemaCacheKey(connection.id, parentId);
+  const nodes = useWorkspaceStore((s) => s.schemaNodesByKey[cacheKey]);
+  const expandedNodeKeys = useWorkspaceStore((s) => s.expandedNodeKeys);
+  const toggleNodeExpanded = useWorkspaceStore((s) => s.toggleNodeExpanded);
+  const openNewQueryTab = useTabsStore((s) => s.openNewQueryTab);
+  const updateTabQuery = useTabsStore((s) => s.updateTabQuery);
+
+  if (!nodes || nodes.length === 0) return null;
+
+  return (
+    <div className="flex flex-col">
+      {nodes.map((node) => {
+        const nodeKey = `${connection.id}:node:${node.id}`;
+        const isExpanded = Boolean(expandedNodeKeys[nodeKey]);
+        return (
+          <div key={node.id}>
+            <button
+              type="button"
+              onClick={() => {
+                if (node.has_children) {
+                  void toggleNodeExpanded(nodeKey, connection.id, node.id);
+                } else if (node.kind === "table" || node.kind === "collection") {
+                  const tab = openNewQueryTab(connection);
+                  const preview =
+                    connection.engine === "mongo"
+                      ? `db.${node.name}.find({}).limit(50)`
+                      : `SELECT * FROM ${node.name} LIMIT 100;`;
+                  updateTabQuery(tab.id, preview);
+                }
+              }}
+              style={{ paddingLeft: `${depth * 12 + 8}px` }}
+              className="flex h-6 w-full items-center gap-1.5 rounded-[var(--radius-sm)] pr-2 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              {node.has_children ? (
+                isExpanded ? (
+                  <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                ) : (
+                  <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                )
+              ) : (
+                <span className="w-3 shrink-0" />
+              )}
+              <SchemaNodeIcon kind={node.kind} />
+              <span className="truncate">{node.name}</span>
+              {node.detail && (
+                <span className="ml-auto shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+                  {node.detail}
+                </span>
+              )}
+            </button>
+            {node.has_children && isExpanded && (
+              <SchemaTreeBranch
+                connection={connection}
+                parentId={node.id}
+                depth={depth + 1}
+              />
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export const Sidebar = forwardRef<HTMLInputElement>(function Sidebar(_props, ref) {
+  const sidebarVisible = useSettingsStore((s) => s.sidebarVisible);
+  const sidebarWidth = useSettingsStore((s) => s.sidebarWidth);
+  const setSidebarWidth = useSettingsStore((s) => s.setSidebarWidth);
+
+  const connections = useWorkspaceStore((s) => s.connections);
+  const savedQueries = useWorkspaceStore((s) => s.savedQueries);
+  const history = useWorkspaceStore((s) => s.history);
+  const sidebarFilter = useWorkspaceStore((s) => s.sidebarFilter);
+  const setSidebarFilter = useWorkspaceStore((s) => s.setSidebarFilter);
+  const expandedNodeKeys = useWorkspaceStore((s) => s.expandedNodeKeys);
+  const toggleNodeExpanded = useWorkspaceStore((s) => s.toggleNodeExpanded);
+
+  const openNewQueryTab = useTabsStore((s) => s.openNewQueryTab);
+  const openSavedQueryTab = useTabsStore((s) => s.openSavedQueryTab);
+  const updateTabQuery = useTabsStore((s) => s.updateTabQuery);
+  const pushToast = useToastStore((s) => s.pushToast);
+
+  const widthRef = useRef(sidebarWidth);
+  widthRef.current = sidebarWidth;
+
+  if (!sidebarVisible) return null;
+
+  const queryFilter = sidebarFilter.trim().toLowerCase();
+  const filteredConnections = connections.filter((c) => {
+    if (!queryFilter) return true;
+    return (
+      c.name.toLowerCase().includes(queryFilter) ||
+      c.engine.toLowerCase().includes(queryFilter) ||
+      (c.database_name?.toLowerCase().includes(queryFilter) ?? false)
+    );
+  });
+
+  const filteredSaved = savedQueries.filter((q) => {
+    if (!queryFilter) return true;
+    return (
+      q.title.toLowerCase().includes(queryFilter) ||
+      q.body.toLowerCase().includes(queryFilter)
+    );
+  });
+
+  const startResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = widthRef.current;
+
+    const onMove = (ev: PointerEvent) => {
+      setSidebarWidth(startWidth + (ev.clientX - startX));
+    };
+
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  return (
+    <aside
+      aria-label="Database explorer sidebar"
+      style={{ width: `${sidebarWidth}px` }}
+      className="relative flex h-full shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-base)] select-none"
+    >
+      {/* Filter */}
+      <div className="border-b border-[var(--border-subtle)] p-2">
+        <div className="relative flex items-center">
+          <Search className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-[var(--text-muted)]" />
+          <Input
+            ref={ref}
+            data-testid="sidebar-filter"
+            aria-label="Filter connections and queries"
+            value={sidebarFilter}
+            onChange={(e) => setSidebarFilter(e.target.value)}
+            placeholder="Filter connections, queries..."
+            className="pl-7"
+          />
+        </div>
+      </div>
+
+      {/* Scrollable tree */}
+      <div className="min-h-0 flex-1 overflow-y-auto px-1.5 py-2 space-y-4">
+        {/* Connections */}
+        <section>
+          <div className="mb-1 flex items-center justify-between px-1.5 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+            <span>Connections</span>
+            <span className="tabular-nums font-mono">
+              {filteredConnections.length}
+            </span>
+          </div>
+          <div className="flex flex-col gap-0.5">
+            {filteredConnections.map((conn) => {
+              const rootKey = `${conn.id}:root`;
+              const isExpanded = Boolean(expandedNodeKeys[rootKey]);
+              return (
+                <div key={conn.id}>
+                  <div className="flex h-7 items-center gap-1 rounded-[var(--radius-sm)] px-1 hover:bg-[var(--bg-elevated)]">
+                    <button
+                      type="button"
+                      aria-label={`Expand ${conn.name}`}
+                      onClick={() => {
+                        void toggleNodeExpanded(rootKey, conn.id, null).catch(
+                          (err: unknown) => {
+                            pushToast({
+                              variant: "error",
+                              title: `Failed loading schema for ${conn.name}`,
+                              description:
+                                err instanceof Error
+                                  ? err.message
+                                  : String(err),
+                            });
+                          },
+                        );
+                      }}
+                      className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                    >
+                      {isExpanded ? (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openNewQueryTab(conn)}
+                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-xs text-[var(--text-primary)] cursor-pointer"
+                    >
+                      <EngineBadge engine={conn.engine} />
+                      <span className="truncate">{conn.name}</span>
+                      {conn.read_only && (
+                        <Lock className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                      )}
+                      <span className="ml-auto shrink-0">
+                        <EnvBadge environment={conn.environment} />
+                      </span>
+                    </button>
+                  </div>
+
+                  {isExpanded && (
+                    <SchemaTreeBranch
+                      connection={conn}
+                      parentId={null}
+                      depth={1}
+                    />
+                  )}
+                </div>
+              );
+            })}
+            {filteredConnections.length === 0 && (
+              <p className="px-2 py-1 text-xs text-[var(--text-muted)]">
+                No matching connections.
+              </p>
+            )}
+          </div>
+        </section>
+
+        {/* Saved Queries */}
+        <section>
+          <div className="mb-1 flex items-center justify-between px-1.5 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+            <span>Saved Queries</span>
+            <span className="tabular-nums font-mono">
+              {filteredSaved.length}
+            </span>
+          </div>
+          <div className="flex flex-col gap-0.5">
+            {filteredSaved.map((sq) => {
+              const conn =
+                connections.find((c) => c.id === sq.connection_id) ?? null;
+              return (
+                <button
+                  key={sq.id}
+                  type="button"
+                  onClick={() => openSavedQueryTab(sq, conn)}
+                  className="flex h-7 w-full items-center gap-1.5 rounded-[var(--radius-sm)] px-2 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                  <span className="truncate">{sq.title}</span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Recent History */}
+        <section>
+          <div className="mb-1 flex items-center justify-between px-1.5 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+            <span>History</span>
+            <span className="tabular-nums font-mono">{history.length}</span>
+          </div>
+          <div className="flex flex-col gap-0.5">
+            {history.slice(0, 12).map((entry) => {
+              const conn =
+                connections.find((c) => c.id === entry.connection_id) ?? null;
+              return (
+                <button
+                  key={entry.id}
+                  type="button"
+                  onClick={() => {
+                    const tab = openNewQueryTab(conn);
+                    updateTabQuery(tab.id, entry.body);
+                  }}
+                  className="flex h-7 w-full items-center gap-1.5 rounded-[var(--radius-sm)] px-2 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <Clock className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                  <span className="truncate font-mono text-[11px]">
+                    {entry.body}
+                  </span>
+                  <span className="ml-auto shrink-0 tabular-nums font-mono text-[10px] text-[var(--text-muted)]">
+                    {entry.duration_ms}ms
+                  </span>
+                </button>
+              );
+            })}
+            {history.length === 0 && (
+              <p className="px-2 py-1 text-xs text-[var(--text-muted)]">
+                No executed queries yet.
+              </p>
+            )}
+          </div>
+        </section>
+      </div>
+
+      {/* Right resize handle */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize sidebar"
+        onPointerDown={startResize}
+        className="absolute top-0 right-0 bottom-0 w-1 cursor-ew-resize hover:bg-[var(--accent)]"
+      />
+    </aside>
+  );
+});

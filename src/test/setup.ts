@@ -27,3 +27,11 @@ if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
 if (typeof Element !== "undefined" && !Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = () => {};
 }
+
+if (
+  typeof window !== "undefined" &&
+  typeof window.PointerEvent === "undefined"
+) {
+  (window as unknown as { PointerEvent: typeof MouseEvent }).PointerEvent =
+    window.MouseEvent;
+}
