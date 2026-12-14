@@ -2,7 +2,7 @@
 | :--- | :--- |
 | **ID** | T004 |
 | **Phase** | Phase 1 — Core Desktop Shell, Persistence & Security |
-| **Status** | `todo` |
+| **Status** | `done` |
 | **Priority** | P0 |
 | **Dependencies** | T003 |
 | **Area** | Rust |
@@ -30,10 +30,10 @@ Implement local-first persistence in SQLite (`rusqlite` with `bundled` feature) 
 - Git Sync (V2-01).
 
 ## Acceptance Criteria
-- [ ] Migrations run idempotently on fresh and already-migrated databases.
-- [ ] Full CRUD works for workspaces, folders, connections, saved queries, history (with search & capped retention), and preferences.
-- [ ] Deleting a workspace or folder cascades cleanly without orphan rows.
-- [ ] Schema contains zero columns capable of holding raw database passwords or private keys.
+- [x] Migrations run idempotently on fresh and already-migrated databases.
+- [x] Full CRUD works for workspaces, folders, connections, saved queries, history (with search & capped retention), and preferences.
+- [x] Deleting a workspace or folder cascades cleanly without orphan rows.
+- [x] Schema contains zero columns capable of holding raw database passwords or private keys.
 
 ## Verification & Tests
 - Offline Rust tests using `:memory:` and temporary file SQLite instances verifying migrations, CRUD operations, history search/pagination, cascade deletes, and preference persistence.
