@@ -2,7 +2,7 @@
 | :--- | :--- |
 | **ID** | T010 |
 | **Phase** | Phase 2 — Secure Networking (TLS/SSH) & SQL Engines |
-| **Status** | `todo` |
+| **Status** | `done` |
 | **Priority** | P0 |
 | **Dependencies** | T008 |
 | **Area** | Rust |
@@ -24,10 +24,10 @@ Implement the `EngineDriver` for both **MySQL** and **MariaDB** using `mysql_asy
 - SQL staging UI/commit flow (T012) and DataGrid frontend (T011).
 
 ## Acceptance Criteria
-- [ ] Both MySQL and MariaDB profiles connect, introspect schemas/tables/columns/indexes/DDL, and execute queries via one shared parameterized module (zero duplicated driver logic).
-- [ ] `BIGINT UNSIGNED` and `DECIMAL` values preserve exact string representation in `CellValue`.
-- [ ] Backtick identifier quoting prevents injection in table explorer pagination and sorting.
-- [ ] Cancellation targets the exact `connection_id` via `KILL QUERY`.
+- [x] Both MySQL and MariaDB profiles connect, introspect schemas/tables/columns/indexes/DDL, and execute queries via one shared parameterized module (zero duplicated driver logic).
+- [x] `BIGINT UNSIGNED` and `DECIMAL` values preserve exact string representation in `CellValue`.
+- [x] Backtick identifier quoting prevents injection in table explorer pagination and sorting.
+- [x] Cancellation targets the exact `connection_id` via `KILL QUERY`.
 
 ## Verification & Tests
 - Offline Rust unit tests for backtick quoting, MySQL/MariaDB `mysql_async::Value` -> `CellValue` conversion, and pagination/sort query builders.
