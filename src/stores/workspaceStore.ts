@@ -1,7 +1,9 @@
 import { create } from "zustand";
 import {
+  clearQueryHistory,
   createWorkspace,
   deleteConnection,
+  deleteSavedQuery,
   listConnections,
   listFolders,
   listQueryHistory,
@@ -9,6 +11,7 @@ import {
   listSchemaNodes,
   listWorkspaces,
   saveConnection,
+  saveQuery,
 } from "@/lib/tauri";
 import type {
   ConnectionFolder,
@@ -58,6 +61,10 @@ interface WorkspaceState {
   ) => Promise<void>;
   setSidebarFilter: (filter: string) => void;
   refreshHistory: () => Promise<void>;
+  searchWorkspaceHistory: (search?: string) => Promise<void>;
+  clearWorkspaceHistory: () => Promise<void>;
+  saveWorkspaceQuery: (query: SavedQuery) => Promise<SavedQuery>;
+  removeWorkspaceQuery: (queryId: string) => Promise<void>;
 }
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
@@ -181,5 +188,38 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (!wsId) return;
     const history = await listQueryHistory(wsId, undefined, 50, 0);
     set({ history });
+  },
+
+  searchWorkspaceHistory: async (search?: string) => {
+    const wsId = get().activeWorkspaceId;
+    if (!wsId) return;
+    const history = await listQueryHistory(wsId, search, 100, 0);
+    set({ history });
+  },
+
+  clearWorkspaceHistory: async () => {
+    const wsId = get().activeWorkspaceId;
+    if (!wsId) return;
+    await clearQueryHistory(wsId);
+    set({ history: [] });
+  },
+
+  saveWorkspaceQuery: async (query) => {
+    const saved = await saveQuery(query);
+    set((state) => {
+      const exists = state.savedQueries.some((q) => q.id === saved.id);
+      const savedQueries = exists
+        ? state.savedQueries.map((q) => (q.id === saved.id ? saved : q))
+        : [saved, ...state.savedQueries];
+      return { savedQueries };
+    });
+    return saved;
+  },
+
+  removeWorkspaceQuery: async (queryId) => {
+    await deleteSavedQuery(queryId);
+    set((state) => ({
+      savedQueries: state.savedQueries.filter((q) => q.id !== queryId),
+    }));
   },
 }));

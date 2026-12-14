@@ -12,6 +12,7 @@ import {
   Plus,
   Search,
   Table2,
+  Trash2,
 } from "lucide-react";
 import { forwardRef, useRef } from "react";
 import { EngineBadge, EnvBadge } from "@/components/ui/Badges";
@@ -179,6 +180,7 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
 
   const connections = useWorkspaceStore((s) => s.connections);
   const savedQueries = useWorkspaceStore((s) => s.savedQueries);
+  const removeWorkspaceQuery = useWorkspaceStore((s) => s.removeWorkspaceQuery);
   const history = useWorkspaceStore((s) => s.history);
   const sidebarFilter = useWorkspaceStore((s) => s.sidebarFilter);
   const setSidebarFilter = useWorkspaceStore((s) => s.setSidebarFilter);
@@ -364,15 +366,29 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
               const conn =
                 connections.find((c) => c.id === sq.connection_id) ?? null;
               return (
-                <button
+                <div
                   key={sq.id}
-                  type="button"
-                  onClick={() => openSavedQueryTab(sq, conn)}
-                  className="flex h-7 w-full items-center gap-1.5 rounded-[var(--radius-sm)] px-2 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] cursor-pointer"
+                  className="group flex h-7 items-center gap-1 rounded-[var(--radius-sm)] px-2 hover:bg-[var(--bg-elevated)]"
                 >
-                  <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                  <span className="truncate">{sq.title}</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => openSavedQueryTab(sq, conn)}
+                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-xs text-[var(--text-secondary)] group-hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                    <span className="truncate">{sq.title}</span>
+                  </button>
+                  <Tooltip content={`Delete ${sq.title}`}>
+                    <button
+                      type="button"
+                      aria-label={`Delete ${sq.title}`}
+                      onClick={() => void removeWorkspaceQuery(sq.id)}
+                      className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-muted)] opacity-0 group-hover:opacity-100 hover:bg-[var(--bg-surface)] hover:text-[var(--status-danger)] focus:opacity-100 cursor-pointer"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </Tooltip>
+                </div>
               );
             })}
           </div>

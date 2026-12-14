@@ -1,3 +1,4 @@
+import { format as formatSql } from "sql-formatter";
 import { formatCellValue, isNumericCell } from "@/lib/cellFormat";
 import type { CellValue, ColumnMeta, EngineKind } from "@/types";
 
@@ -237,4 +238,34 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
     }
   }
   return false;
+}
+
+export function formatSqlQuery(
+  sqlText: string,
+  engine?: EngineKind | null,
+): string {
+  const trimmed = sqlText.trim();
+  if (!trimmed) return "";
+  if (engine === "mongo" || engine === "redis") {
+    return trimmed;
+  }
+
+  const language =
+    engine === "postgres"
+      ? "postgresql"
+      : engine === "mysql"
+        ? "mysql"
+        : engine === "mariadb"
+          ? "mariadb"
+          : "sql";
+
+  try {
+    return formatSql(trimmed, {
+      language,
+      keywordCase: "upper",
+      tabWidth: 2,
+    });
+  } catch {
+    return trimmed;
+  }
 }

@@ -1,21 +1,31 @@
 import {
+  Clock,
   FileCode2,
   GitCommitHorizontal,
   Lock,
   Play,
   Plus,
   RefreshCw,
+  Save,
   Square,
   Table2,
   Terminal,
   Wand2,
 } from "lucide-react";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  buildSchemaCatalogFromNodes,
+  HistoryDrawer,
+  QueryEditor,
+  type QueryEditorHandle,
+} from "@/components/editor";
+import { DestructiveGuardModal, SaveQueryModal } from "@/components/modals";
 import { ResultsPane, StructureView } from "@/components/results";
 import { StagingDrawer } from "@/components/staging";
 import { EngineBadge, EnvBadge } from "@/components/ui/Badges";
 import { Button } from "@/components/ui/Button";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { formatSqlQuery } from "@/lib/formatters";
 import {
   cancelQuery,
   describeObject,
@@ -43,12 +53,12 @@ export function WorkspacePane() {
   const setTabTableState = useTabsStore((s) => s.setTabTableState);
 
   const connections = useWorkspaceStore((s) => s.connections);
+  const schemaNodesByKey = useWorkspaceStore((s) => s.schemaNodesByKey);
   const refreshHistory = useWorkspaceStore((s) => s.refreshHistory);
 
   const defaultEditorLimit = useSettingsStore((s) => s.defaultEditorLimit);
   const editorSplitRatio = useSettingsStore((s) => s.editorSplitRatio);
   const setEditorSplitRatio = useSettingsStore((s) => s.setEditorSplitRatio);
-  const codeFontSize = useSettingsStore((s) => s.codeFontSize);
   const pushToast = useToastStore((s) => s.pushToast);
 
   const entriesByTab = useStagingStore((s) => s.entriesByTab);
@@ -65,6 +75,15 @@ export function WorkspacePane() {
   const discardEntry = useStagingStore((s) => s.discardEntry);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const editorRef = useRef<QueryEditorHandle>(null);
+
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [saveModalOpen, setSaveModalOpen] = useState(false);
+  const [destructivePrompt, setDestructivePrompt] = useState<{
+    sqlText: string;
+    statementHash: string;
+    reason: string;
+  } | null>(null);
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
   const activeConnection =
@@ -72,6 +91,15 @@ export function WorkspacePane() {
 
   const isTableTab =
     activeTab?.kind === "table" || activeTab?.kind === "structure";
+
+  const sqlCatalog = useMemo(
+    () =>
+      buildSchemaCatalogFromNodes(
+        activeTab?.connectionId ?? null,
+        schemaNodesByKey,
+      ),
+    [activeTab?.connectionId, schemaNodesByKey],
+  );
 
   const loadTableTabContent = useCallback(async () => {
     if (
@@ -441,7 +469,10 @@ export function WorkspacePane() {
     );
   }
 
-  const handleRun = async () => {
+  const runSql = async (
+    sqlText: string,
+    confirmedDestructiveHash: string | null = null,
+  ) => {
     if (!activeTab.connectionId) {
       pushToast({
         variant: "warning",
@@ -450,6 +481,9 @@ export function WorkspacePane() {
       });
       return;
     }
+
+    const queryToRun = sqlText.trim() || activeTab.query.trim();
+    if (!queryToRun) return;
 
     const queryId = `q-${Date.now()}`;
     setTabExecutionState(activeTab.id, {
@@ -462,11 +496,12 @@ export function WorkspacePane() {
       const response = await executeQuery({
         connection_id: activeTab.connectionId,
         database: activeTab.database,
-        query: activeTab.query,
+        query: queryToRun,
         max_rows: defaultEditorLimit,
         query_id: queryId,
-        confirmed_destructive_hash: null,
+        confirmed_destructive_hash: confirmedDestructiveHash,
       });
+      setDestructivePrompt(null);
       setTabExecutionState(activeTab.id, {
         running: false,
         activeQueryId: null,
@@ -476,6 +511,23 @@ export function WorkspacePane() {
       });
       void refreshHistory();
     } catch (err) {
+      if (
+        err instanceof RiftIpcError &&
+        err.payload.code === "DESTRUCTIVE_CONFIRMATION_REQUIRED" &&
+        err.payload.statement_hash
+      ) {
+        setTabExecutionState(activeTab.id, {
+          running: false,
+          activeQueryId: null,
+        });
+        setDestructivePrompt({
+          sqlText: queryToRun,
+          statementHash: err.payload.statement_hash,
+          reason: err.payload.message,
+        });
+        return;
+      }
+
       const msg =
         err instanceof RiftIpcError
           ? err.payload.message
@@ -494,6 +546,11 @@ export function WorkspacePane() {
         description: msg,
       });
     }
+  };
+
+  const handleFormat = () => {
+    const formatted = formatSqlQuery(activeTab.query, activeConnection?.engine);
+    updateTabQuery(activeTab.id, formatted);
   };
 
   const handleCancel = async () => {
@@ -524,115 +581,173 @@ export function WorkspacePane() {
   };
 
   return (
-    <main
-      ref={containerRef}
-      className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)]"
-    >
-      {/* Editor Pane */}
-      <section
-        style={{ height: `${Math.round(editorSplitRatio * 100)}%` }}
-        className="flex min-h-28 flex-col"
-      >
-        {/* Editor Toolbar */}
-        <div className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-base)] px-3">
-          <div className="flex items-center gap-2">
-            {activeConnection ? (
-              <>
-                <EngineBadge engine={activeConnection.engine} />
-                <span className="text-xs font-medium text-[var(--text-primary)]">
-                  {activeConnection.name}
-                </span>
-                <EnvBadge environment={activeConnection.environment} />
-                {activeConnection.read_only && (
-                  <span className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
-                    <Lock className="h-2.5 w-2.5" />
-                    Read-Only
-                  </span>
-                )}
-              </>
-            ) : (
-              <span className="text-xs text-[var(--text-muted)]">
-                Unassigned tab
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <span className="tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
-              Limit {defaultEditorLimit.toLocaleString()}
-            </span>
-
-            <Tooltip content="Format Query" shortcutAction="query.format">
-              <Button
-                variant="ghost"
-                size="xs"
-                onClick={() =>
-                  updateTabQuery(activeTab.id, activeTab.query.trim())
-                }
-              >
-                <Wand2 className="h-3 w-3" />
-                Format
-              </Button>
-            </Tooltip>
-
-            {activeTab.running ? (
-              <Tooltip content="Cancel Query" shortcutAction="query.cancel">
-                <Button
-                  variant="danger"
-                  size="xs"
-                  onClick={() => void handleCancel()}
-                >
-                  <Square className="h-3 w-3" />
-                  Cancel
-                </Button>
-              </Tooltip>
-            ) : (
-              <Tooltip content="Run Query" shortcutAction="query.run">
-                <Button
-                  variant="primary"
-                  size="xs"
-                  onClick={() => void handleRun()}
-                >
-                  <Play className="h-3 w-3" />
-                  Run
-                </Button>
-              </Tooltip>
-            )}
-          </div>
-        </div>
-
-        {/* Code surface (CodeMirror 6 mounted in T013) */}
-        <textarea
-          aria-label="Query editor"
-          value={activeTab.query}
-          onChange={(e) => updateTabQuery(activeTab.id, e.target.value)}
-          spellCheck={false}
-          style={{ fontSize: `${codeFontSize}px` }}
-          className="min-h-0 flex-1 resize-none border-none bg-[var(--bg-surface)] p-3 font-mono leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
-          placeholder="Write SQL, MongoDB MQL, or Redis commands..."
-        />
-      </section>
-
-      {/* Split Divider */}
+    <main className="flex min-w-0 flex-1 overflow-hidden bg-[var(--bg-surface)]">
       <div
-        role="separator"
-        aria-orientation="horizontal"
-        aria-label="Resize editor and results"
-        onPointerDown={startSplitResize}
-        className="h-1 shrink-0 cursor-ns-resize border-y border-[var(--border-subtle)] bg-[var(--bg-base)] hover:bg-[var(--accent)]"
+        ref={containerRef}
+        className="flex min-w-0 flex-1 flex-col overflow-hidden"
+      >
+        {/* Editor Pane */}
+        <section
+          style={{ height: `${Math.round(editorSplitRatio * 100)}%` }}
+          className="flex min-h-28 flex-col"
+        >
+          {/* Editor Toolbar */}
+          <div className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-base)] px-3">
+            <div className="flex items-center gap-2">
+              {activeConnection ? (
+                <>
+                  <EngineBadge engine={activeConnection.engine} />
+                  <span className="text-xs font-medium text-[var(--text-primary)]">
+                    {activeConnection.name}
+                  </span>
+                  <EnvBadge environment={activeConnection.environment} />
+                  {activeConnection.read_only && (
+                    <span className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                      <Lock className="h-2.5 w-2.5" />
+                      Read-Only
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span className="text-xs text-[var(--text-muted)]">
+                  Unassigned tab
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span className="tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+                Limit {defaultEditorLimit.toLocaleString()}
+              </span>
+
+              <Tooltip content="Format Query" shortcutAction="query.format">
+                <Button variant="ghost" size="xs" onClick={handleFormat}>
+                  <Wand2 className="h-3 w-3" />
+                  Format
+                </Button>
+              </Tooltip>
+
+              <Tooltip content="Save Query" shortcutAction="query.save">
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setSaveModalOpen(true)}
+                >
+                  <Save className="h-3 w-3" />
+                  Save
+                </Button>
+              </Tooltip>
+
+              <Button
+                variant={historyOpen ? "default" : "ghost"}
+                size="xs"
+                onClick={() => setHistoryOpen((v) => !v)}
+                aria-label="Toggle History"
+              >
+                <Clock className="h-3 w-3" />
+                History
+              </Button>
+
+              {activeTab.running ? (
+                <Tooltip content="Cancel Query" shortcutAction="query.cancel">
+                  <Button
+                    variant="danger"
+                    size="xs"
+                    onClick={() => void handleCancel()}
+                  >
+                    <Square className="h-3 w-3" />
+                    Cancel
+                  </Button>
+                </Tooltip>
+              ) : (
+                <Tooltip content="Run Query" shortcutAction="query.run">
+                  <Button
+                    variant="primary"
+                    size="xs"
+                    onClick={() =>
+                      void runSql(
+                        editorRef.current?.getRunTarget(false) ?? activeTab.query,
+                      )
+                    }
+                  >
+                    <Play className="h-3 w-3" />
+                    Run
+                  </Button>
+                </Tooltip>
+              )}
+            </div>
+          </div>
+
+          <QueryEditor
+            ref={editorRef}
+            value={activeTab.query}
+            engine={activeTab.engine}
+            catalog={sqlCatalog}
+            onChange={(val) => updateTabQuery(activeTab.id, val)}
+            onRun={(sqlText) => void runSql(sqlText)}
+            onRunSelection={(sqlText) => void runSql(sqlText)}
+            onFormat={handleFormat}
+            onSave={() => setSaveModalOpen(true)}
+          />
+        </section>
+
+        {/* Split Divider */}
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize editor and results"
+          onPointerDown={startSplitResize}
+          className="h-1 shrink-0 cursor-ns-resize border-y border-[var(--border-subtle)] bg-[var(--bg-base)] hover:bg-[var(--accent)]"
+        />
+
+        {/* Results Pane */}
+        <ResultsPane
+          results={activeTab.lastResponse?.results ?? []}
+          activeResultIndex={activeTab.activeResultIndex}
+          onSelectResultIndex={(index) =>
+            setTabExecutionState(activeTab.id, { activeResultIndex: index })
+          }
+          loading={activeTab.running}
+          error={activeTab.lastError}
+          engine={activeConnection?.engine ?? null}
+          tableName={activeTab.title}
+        />
+      </div>
+
+      {historyOpen && <HistoryDrawer onClose={() => setHistoryOpen(false)} />}
+
+      <SaveQueryModal
+        open={saveModalOpen}
+        onOpenChange={setSaveModalOpen}
+        connectionId={activeTab.connectionId}
+        engine={activeTab.engine}
+        defaultTitle={activeTab.title}
+        queryBody={activeTab.query}
+        onSaved={(saved) =>
+          setTabExecutionState(activeTab.id, {
+            title: saved.title,
+            dirty: false,
+          })
+        }
       />
 
-      {/* Results Pane */}
-      <ResultsPane
-        results={activeTab.lastResponse?.results ?? []}
-        activeResultIndex={activeTab.activeResultIndex}
-        onSelectResultIndex={(index) =>
-          setTabExecutionState(activeTab.id, { activeResultIndex: index })
-        }
-        loading={activeTab.running}
-        error={activeTab.lastError}
-        engine={activeConnection?.engine ?? null}
-        tableName={activeTab.title}
+      <DestructiveGuardModal
+        open={destructivePrompt !== null}
+        onOpenChange={(open) => {
+          if (!open) setDestructivePrompt(null);
+        }}
+        connection={activeConnection}
+        sqlText={destructivePrompt?.sqlText ?? ""}
+        reason={destructivePrompt?.reason ?? ""}
+        submitting={activeTab.running}
+        onConfirm={() => {
+          if (destructivePrompt) {
+            void runSql(
+              destructivePrompt.sqlText,
+              destructivePrompt.statementHash,
+            );
+          }
+        }}
       />
     </main>
   );
