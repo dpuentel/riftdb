@@ -1,6 +1,11 @@
 import { Lock, Shield } from "lucide-react";
 import { ENGINE_META, EnvBadge } from "@/components/ui/Badges";
-import { useSettingsStore, useTabsStore, useWorkspaceStore } from "@/stores";
+import {
+  useSettingsStore,
+  useStagingStore,
+  useTabsStore,
+  useWorkspaceStore,
+} from "@/stores";
 
 export function StatusBar() {
   const tabs = useTabsStore((s) => s.tabs);
@@ -44,9 +49,13 @@ export function StatusBar() {
 
       <div className="tabular-nums flex items-center gap-3 font-mono text-[var(--text-muted)]">
         {activeTab && activeTab.stagedCount > 0 && (
-          <span className="text-[var(--status-warning)]">
+          <button
+            type="button"
+            onClick={() => useStagingStore.getState().setDrawerOpen(true)}
+            className="rounded px-1 text-[var(--status-warning)] hover:bg-[var(--status-warning-soft)] cursor-pointer"
+          >
             {activeTab.stagedCount} staged
-          </span>
+          </button>
         )}
         <span>
           UI {uiFontSize}px · Code {codeFontSize}px

@@ -10,6 +10,7 @@ import { ToastContainer, TooltipProvider } from "@/components/ui";
 import { matchesChord } from "@/lib/shortcuts";
 import {
   useSettingsStore,
+  useStagingStore,
   useTabsStore,
   useToastStore,
   useWorkspaceStore,
@@ -85,6 +86,9 @@ export function App() {
           e.preventDefault();
           closeTab(activeTabId);
         }
+      } else if (matchesChord(e, shortcuts["staging.review"])) {
+        e.preventDefault();
+        useStagingStore.getState().toggleDrawer();
       }
     };
 

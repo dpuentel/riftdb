@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Lock,
   PanelRight,
   X,
 } from "lucide-react";
@@ -20,7 +21,11 @@ import {
 import { useToastStore } from "@/stores";
 import type { EngineKind, QueryResult, SortDirection } from "@/types";
 import { CellInspector } from "./CellInspector";
-import { DataGrid, type SelectedCellTarget } from "./DataGrid";
+import {
+  DataGrid,
+  type DataGridStagingProps,
+  type SelectedCellTarget,
+} from "./DataGrid";
 
 export interface TablePaginationState {
   page: number;
@@ -44,6 +49,7 @@ export interface ResultsPaneProps {
   sortDirection?: SortDirection | null;
   onSort?: (columnName: string) => void;
   pagination?: TablePaginationState;
+  staging?: DataGridStagingProps;
 }
 
 const PAGE_SIZE_OPTIONS = [100, 250, 500, 1000, 2500] as const;
@@ -60,6 +66,7 @@ export function ResultsPane({
   sortDirection = null,
   onSort,
   pagination,
+  staging,
 }: ResultsPaneProps) {
   const pushToast = useToastStore((s) => s.pushToast);
   const [selectedCell, setSelectedCell] = useState<SelectedCellTarget | null>(
@@ -167,6 +174,15 @@ export function ResultsPane({
         </div>
 
         <div className="flex items-center gap-2">
+          {staging && !staging.editable && staging.lockReason && (
+            <span
+              data-testid="editing-lock-indicator"
+              className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
+            >
+              <Lock className="h-2.5 w-2.5 text-[var(--status-warning)]" />
+              {staging.lockReason}
+            </span>
+          )}
           {activeResult && (
             <div className="tabular-nums flex items-center gap-2 font-mono text-[11px] text-[var(--text-secondary)]">
               <span>{activeResult.rows.length.toLocaleString()} rows</span>
@@ -274,6 +290,7 @@ export function ResultsPane({
                 setSelectedCell(target);
                 setInspectorOpen(true);
               }}
+              staging={staging}
             />
             {inspectorOpen && selectedCell && (
               <CellInspector

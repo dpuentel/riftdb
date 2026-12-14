@@ -3,7 +3,7 @@ use tauri::State;
 use crate::error::RiftResult;
 use crate::models::{
     utc_now_rfc3339, QueryExecutionRequest, QueryExecutionResponse, QueryHistoryEntry,
-    QueryHistoryStatus, QueryResult, SchemaNode, TablePageRequest, TableStructure,
+    QueryHistoryStatus, QueryResult, SchemaNode, StagingOperation, TablePageRequest, TableStructure,
 };
 use crate::secrets::sanitize_with_bundle;
 use crate::state::AppState;
@@ -148,4 +148,92 @@ pub async fn disconnect_connection(
     connection_id: String,
 ) -> RiftResult<()> {
     state.connections.disconnect(&connection_id).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn preview_staged_changes(
+    state: State<'_, AppState>,
+    connection_id: String,
+    operations: Vec<StagingOperation>,
+) -> RiftResult<Vec<String>> {
+    let profile = state.store.get_connection(&connection_id)?;
+    crate::staging::sql::preview_sql_batch(profile.engine, &operations)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn apply_staged_changes(
+    state: State<'_, AppState>,
+    connection_id: String,
+    operations: Vec<StagingOperation>,
+    confirmed_destructive_hash: Option<String>,
+    tab_id: Option<String>,
+) -> RiftResult<u64> {
+    let profile = state.store.get_connection(&connection_id)?;
+    let preview = crate::staging::enforce_staging_safety(
+        &profile,
+        &operations,
+        confirmed_destructive_hash.as_deref(),
+    )?;
+
+    let bundle = match profile.secret_ref.as_deref() {
+        Some(secret_ref) => state.secrets.get(secret_ref)?,
+        None => None,
+    };
+
+    let driver = state
+        .connections
+        .get_or_connect(&profile, bundle.as_ref(), tab_id.as_deref())
+        .await?;
+
+    let started = std::time::Instant::now();
+    let outcome = driver.apply_staged_ops(&operations).await;
+
+    let body = format!("BEGIN;\n{}\nCOMMIT;", preview.join("\n"));
+    let duration_ms = started.elapsed().as_millis() as u64;
+
+    match outcome {
+        Ok(affected) => {
+            let _ = state.store.record_query_history(
+                &QueryHistoryEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    workspace_id: profile.workspace_id,
+                    connection_id: Some(profile.id),
+                    engine: profile.engine,
+                    database_name: profile.database_name,
+                    body,
+                    duration_ms,
+                    row_count: Some(affected),
+                    status: QueryHistoryStatus::Success,
+                    error_summary: None,
+                    executed_at: utc_now_rfc3339(),
+                },
+                500,
+            );
+            Ok(affected)
+        }
+        Err(err) => {
+            let raw_msg = err.to_string();
+            let clean_msg = match bundle.as_ref() {
+                Some(b) => sanitize_with_bundle(&raw_msg, b),
+                None => crate::error::sanitize_error_text(&raw_msg, &[]),
+            };
+            let _ = state.store.record_query_history(
+                &QueryHistoryEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    workspace_id: profile.workspace_id,
+                    connection_id: Some(profile.id),
+                    engine: profile.engine,
+                    database_name: profile.database_name,
+                    body,
+                    duration_ms,
+                    row_count: None,
+                    status: QueryHistoryStatus::Error,
+                    error_summary: Some(clean_msg),
+                    executed_at: utc_now_rfc3339(),
+                },
+                500,
+            );
+            Err(err)
+        }
+    }
 }

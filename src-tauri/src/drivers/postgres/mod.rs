@@ -447,10 +447,109 @@ impl EngineDriver for PostgresDriver {
         })
     }
 
-    async fn apply_staged_ops(&self, _ops: &[StagingOperation]) -> RiftResult<u64> {
-        Err(RiftError::Unsupported(
-            "SQL staging transactional commit will be implemented in T012.".to_string(),
-        ))
+    async fn apply_staged_ops(&self, ops: &[StagingOperation]) -> RiftResult<u64> {
+        let mut client = self.get_client().await?;
+        let tx = client.transaction().await.map_err(|e| {
+            RiftError::QueryExecution(self.sanitize(&format!(
+                "Failed starting PostgreSQL transaction: {e}"
+            )))
+        })?;
+
+        struct PgTxExecutor<'a> {
+            tx: Option<deadpool_postgres::Transaction<'a>>,
+            secrets: Option<SecretBundle>,
+        }
+
+        enum PgParam {
+            Bool(bool),
+            Int64(i64),
+            Float64(f64),
+            Text(String),
+        }
+
+        fn cell_to_pg_param(cell: &crate::models::CellValue) -> RiftResult<PgParam> {
+            match cell {
+                crate::models::CellValue::Bool(b) => Ok(PgParam::Bool(*b)),
+                crate::models::CellValue::Int64(s) => match s.parse::<i64>() {
+                    Ok(v) => Ok(PgParam::Int64(v)),
+                    Err(_) => Ok(PgParam::Text(s.clone())),
+                },
+                crate::models::CellValue::Float64(f) => Ok(PgParam::Float64(*f)),
+                crate::models::CellValue::Decimal(s)
+                | crate::models::CellValue::String(s)
+                | crate::models::CellValue::Temporal(s)
+                | crate::models::CellValue::Uuid(s)
+                | crate::models::CellValue::Json(s)
+                | crate::models::CellValue::ObjectId(s) => Ok(PgParam::Text(s.clone())),
+                _ => Err(RiftError::Validation(
+                    "Unsupported parameter value in PostgreSQL staged operation.".to_string(),
+                )),
+            }
+        }
+
+        #[async_trait]
+        impl crate::staging::sql::SqlTxExecutor for PgTxExecutor<'_> {
+            async fn begin(&mut self) -> RiftResult<()> {
+                Ok(())
+            }
+
+            async fn execute(
+                &mut self,
+                stmt: &crate::staging::sql::CompiledSqlStatement,
+            ) -> RiftResult<u64> {
+                let tx = self.tx.as_ref().ok_or_else(|| {
+                    RiftError::Internal("PostgreSQL transaction already finalized".to_string())
+                })?;
+                let boxed: Vec<PgParam> = stmt
+                    .params
+                    .iter()
+                    .map(cell_to_pg_param)
+                    .collect::<RiftResult<Vec<_>>>()?;
+                let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = boxed
+                    .iter()
+                    .map(|p| match p {
+                        PgParam::Bool(b) => b as &(dyn tokio_postgres::types::ToSql + Sync),
+                        PgParam::Int64(i) => i as &(dyn tokio_postgres::types::ToSql + Sync),
+                        PgParam::Float64(f) => f as &(dyn tokio_postgres::types::ToSql + Sync),
+                        PgParam::Text(s) => s as &(dyn tokio_postgres::types::ToSql + Sync),
+                    })
+                    .collect();
+
+                tx.execute(&stmt.sql, &refs).await.map_err(|e| {
+                    RiftError::QueryExecution(sanitize_pg_err(&e.to_string(), self.secrets.as_ref()))
+                })
+            }
+
+            async fn commit(&mut self) -> RiftResult<()> {
+                let tx = self.tx.take().ok_or_else(|| {
+                    RiftError::Internal("PostgreSQL transaction already finalized".to_string())
+                })?;
+                tx.commit().await.map_err(|e| {
+                    RiftError::QueryExecution(sanitize_pg_err(
+                        &format!("PostgreSQL COMMIT failed: {e}"),
+                        self.secrets.as_ref(),
+                    ))
+                })
+            }
+
+            async fn rollback(&mut self) -> RiftResult<()> {
+                if let Some(tx) = self.tx.take() {
+                    tx.rollback().await.map_err(|e| {
+                        RiftError::QueryExecution(sanitize_pg_err(
+                            &format!("PostgreSQL ROLLBACK failed: {e}"),
+                            self.secrets.as_ref(),
+                        ))
+                    })?;
+                }
+                Ok(())
+            }
+        }
+
+        let mut executor = PgTxExecutor {
+            tx: Some(tx),
+            secrets: self.secrets.clone(),
+        };
+        crate::staging::sql::execute_staged_batch(&mut executor, EngineKind::Postgres, ops).await
     }
 
     async fn close(&self) -> RiftResult<()> {

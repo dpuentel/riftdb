@@ -1,5 +1,10 @@
 export { CellInspector, type CellInspectorProps } from "./CellInspector";
-export { DataGrid, type DataGridProps, type SelectedCellTarget } from "./DataGrid";
+export {
+  DataGrid,
+  type DataGridProps,
+  type DataGridStagingProps,
+  type SelectedCellTarget,
+} from "./DataGrid";
 export {
   ResultsPane,
   type ResultsPaneProps,

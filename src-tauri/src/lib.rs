@@ -5,6 +5,7 @@ pub mod models;
 pub mod net;
 pub mod safety;
 pub mod secrets;
+pub mod staging;
 pub mod state;
 pub mod storage;
 
@@ -51,6 +52,8 @@ pub fn run() {
             commands::query::describe_object,
             commands::query::fetch_table_page,
             commands::query::disconnect_connection,
+            commands::query::preview_staged_changes,
+            commands::query::apply_staged_changes,
         ])
         .run(tauri::generate_context!())
         .expect("error while running RiftDB Tauri application");

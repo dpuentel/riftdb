@@ -1,5 +1,6 @@
 import {
   FileCode2,
+  GitCommitHorizontal,
   Lock,
   Play,
   Plus,
@@ -11,6 +12,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef } from "react";
 import { ResultsPane, StructureView } from "@/components/results";
+import { StagingDrawer } from "@/components/staging";
 import { EngineBadge, EnvBadge } from "@/components/ui/Badges";
 import { Button } from "@/components/ui/Button";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -23,10 +25,14 @@ import {
 } from "@/lib/tauri";
 import {
   useSettingsStore,
+  useStagingStore,
   useTabsStore,
   useToastStore,
   useWorkspaceStore,
 } from "@/stores";
+import type { KeyValuePair } from "@/types";
+
+const EMPTY_STAGED: never[] = [];
 
 export function WorkspacePane() {
   const tabs = useTabsStore((s) => s.tabs);
@@ -45,6 +51,19 @@ export function WorkspacePane() {
   const codeFontSize = useSettingsStore((s) => s.codeFontSize);
   const pushToast = useToastStore((s) => s.pushToast);
 
+  const entriesByTab = useStagingStore((s) => s.entriesByTab);
+  const drawerOpen = useStagingStore((s) => s.drawerOpen);
+  const setDrawerOpen = useStagingStore((s) => s.setDrawerOpen);
+  const useCtidByTab = useStagingStore((s) => s.useCtidByTab);
+  const setUseCtid = useStagingStore((s) => s.setUseCtid);
+  const stageCellUpdate = useStagingStore((s) => s.stageCellUpdate);
+  const stageRowInsert = useStagingStore((s) => s.stageRowInsert);
+  const updateStagedInsertCell = useStagingStore(
+    (s) => s.updateStagedInsertCell,
+  );
+  const stageRowDelete = useStagingStore((s) => s.stageRowDelete);
+  const discardEntry = useStagingStore((s) => s.discardEntry);
+
   const containerRef = useRef<HTMLDivElement>(null);
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
@@ -55,7 +74,12 @@ export function WorkspacePane() {
     activeTab?.kind === "table" || activeTab?.kind === "structure";
 
   const loadTableTabContent = useCallback(async () => {
-    if (!activeTab || !isTableTab || !activeTab.connectionId || !activeTab.objectId) {
+    if (
+      !activeTab ||
+      !isTableTab ||
+      !activeTab.connectionId ||
+      !activeTab.objectId
+    ) {
       return;
     }
 
@@ -72,21 +96,29 @@ export function WorkspacePane() {
           lastError: null,
         });
       } else {
-        const result = await fetchTablePage(
-          {
-            connection_id: activeTab.connectionId,
-            object_id: activeTab.objectId,
-            page: activeTab.tablePage,
-            page_size: activeTab.tablePageSize,
-            sort_column: activeTab.tableSortColumn,
-            sort_direction: activeTab.tableSortDirection,
-            filter: null,
-          },
-          activeTab.id,
-        );
+        const [result, maybeStructure] = await Promise.all([
+          fetchTablePage(
+            {
+              connection_id: activeTab.connectionId,
+              object_id: activeTab.objectId,
+              page: activeTab.tablePage,
+              page_size: activeTab.tablePageSize,
+              sort_column: activeTab.tableSortColumn,
+              sort_direction: activeTab.tableSortDirection,
+              filter: null,
+            },
+            activeTab.id,
+          ),
+          activeTab.tableStructure === null
+            ? describeObject(activeTab.connectionId, activeTab.objectId).catch(
+                () => null,
+              )
+            : Promise.resolve(activeTab.tableStructure),
+        ]);
         setTabTableState(activeTab.id, {
           running: false,
           tableResult: result,
+          tableStructure: maybeStructure ?? activeTab.tableStructure,
           lastError: null,
         });
       }
@@ -143,6 +175,60 @@ export function WorkspacePane() {
   }
 
   if (isTableTab) {
+    const stagedEntries = entriesByTab[activeTab.id] ?? EMPTY_STAGED;
+    const useCtid = Boolean(useCtidByTab[activeTab.id]);
+
+    const structurePkCols =
+      activeTab.tableStructure?.columns
+        .filter((c) => c.is_primary_key)
+        .map((c) => c.name) ?? [];
+    const resultPkCols =
+      activeTab.tableResult?.columns
+        .filter((c) => c.is_primary_key)
+        .map((c) => c.name) ?? [];
+    const rawPkCols =
+      structurePkCols.length > 0 ? structurePkCols : resultPkCols;
+
+    const effectivePkCols =
+      rawPkCols.length > 0
+        ? rawPkCols
+        : activeConnection?.engine === "postgres" && useCtid
+          ? ["ctid"]
+          : [];
+
+    const isSqlEngine =
+      activeConnection?.engine === "postgres" ||
+      activeConnection?.engine === "mysql" ||
+      activeConnection?.engine === "mariadb";
+
+    let lockReason: string | null = null;
+    if (activeConnection?.read_only) {
+      lockReason = "Read-Only connection — inline editing disabled";
+    } else if (!isSqlEngine) {
+      lockReason = "Inline SQL staging is unavailable for this engine";
+    } else if (effectivePkCols.length === 0) {
+      lockReason = "No Primary Key — inline editing disabled";
+    }
+
+    const editable =
+      lockReason === null && activeTab.tableViewMode === "data";
+    const qualifiedTable = activeTab.tableStructure?.schema
+      ? `${activeTab.tableStructure.schema}.${activeTab.tableStructure.name}`
+      : (activeTab.objectId ?? activeTab.title);
+
+    const handleAddRow = () => {
+      const cols =
+        activeTab.tableResult?.columns ??
+        activeTab.tableStructure?.columns ??
+        [];
+      if (cols.length === 0) return;
+      const defaults: KeyValuePair[] = cols.map((c) => ({
+        column: c.name,
+        value: { kind: "null" },
+      }));
+      stageRowInsert(activeTab.id, qualifiedTable, defaults);
+    };
+
     const handleSortColumn = (columnName: string) => {
       let nextDir: "asc" | "desc" | null = "asc";
       if (activeTab.tableSortColumn === columnName) {
@@ -175,6 +261,47 @@ export function WorkspacePane() {
           </div>
 
           <div className="flex items-center gap-1.5">
+            {activeConnection?.engine === "postgres" &&
+              rawPkCols.length === 0 &&
+              !activeConnection.read_only &&
+              activeTab.tableViewMode === "data" && (
+                <Button
+                  variant={useCtid ? "primary" : "ghost"}
+                  size="xs"
+                  onClick={() => setUseCtid(activeTab.id, !useCtid)}
+                >
+                  <Lock className="h-3 w-3" />
+                  {useCtid ? "ctid enabled" : "Enable ctid"}
+                </Button>
+              )}
+
+            {editable && (
+              <Button variant="ghost" size="xs" onClick={handleAddRow}>
+                <Plus className="h-3 w-3" />
+                Add Row
+              </Button>
+            )}
+
+            <Tooltip
+              content="Review Staged Changes"
+              shortcutAction="staging.review"
+            >
+              <Button
+                variant={stagedEntries.length > 0 ? "primary" : "ghost"}
+                size="xs"
+                onClick={() => setDrawerOpen(!drawerOpen)}
+                aria-label="Review Changes"
+              >
+                <GitCommitHorizontal className="h-3 w-3" />
+                Review Changes
+                {stagedEntries.length > 0 && (
+                  <span className="tabular-nums rounded bg-[var(--bg-base)] px-1 font-mono text-[10px] text-[var(--text-primary)]">
+                    {stagedEntries.length}
+                  </span>
+                )}
+              </Button>
+            </Tooltip>
+
             <div
               role="group"
               aria-label="Table explorer mode"
@@ -226,7 +353,10 @@ export function WorkspacePane() {
                 onClick={() => {
                   const sqlTab = openNewQueryTab(activeConnection);
                   const qualified = activeTab.title;
-                  updateTabQuery(sqlTab.id, `SELECT * FROM ${qualified} LIMIT 500;`);
+                  updateTabQuery(
+                    sqlTab.id,
+                    `SELECT * FROM ${qualified} LIMIT 500;`,
+                  );
                 }}
               >
                 <Terminal className="h-3 w-3" />
@@ -236,48 +366,77 @@ export function WorkspacePane() {
           </div>
         </div>
 
-        {activeTab.tableViewMode === "structure" ? (
-          <StructureView
-            structure={activeTab.tableStructure}
-            engine={activeTab.engine}
-            loading={activeTab.running}
-            error={activeTab.lastError}
-            onRefresh={() => void loadTableTabContent()}
-          />
-        ) : (
-          <ResultsPane
-            results={activeTab.tableResult ? [activeTab.tableResult] : []}
-            loading={activeTab.running}
-            error={activeTab.lastError}
-            engine={activeTab.engine}
-            tableName={activeTab.title}
-            sortColumn={activeTab.tableSortColumn}
-            sortDirection={activeTab.tableSortDirection}
-            onSort={handleSortColumn}
-            pagination={{
-              page: activeTab.tablePage,
-              pageSize: activeTab.tablePageSize,
-              estimatedTotalRows:
-                activeTab.tableStructure?.row_count_estimate ?? null,
-              hasMore: activeTab.tableResult?.truncated ?? false,
-              onPageChange: (nextPage) =>
-                setTabTableState(activeTab.id, {
-                  tablePage: Math.max(0, nextPage),
-                }),
-              onPageSizeChange: (nextSize) =>
-                setTabTableState(activeTab.id, {
-                  tablePageSize: nextSize,
-                  tablePage: 0,
-                }),
-              onClearSort: () =>
-                setTabTableState(activeTab.id, {
-                  tableSortColumn: null,
-                  tableSortDirection: null,
-                  tablePage: 0,
-                }),
-            }}
-          />
-        )}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          {activeTab.tableViewMode === "structure" ? (
+            <StructureView
+              structure={activeTab.tableStructure}
+              engine={activeTab.engine}
+              loading={activeTab.running}
+              error={activeTab.lastError}
+              onRefresh={() => void loadTableTabContent()}
+            />
+          ) : (
+            <ResultsPane
+              results={activeTab.tableResult ? [activeTab.tableResult] : []}
+              loading={activeTab.running}
+              error={activeTab.lastError}
+              engine={activeTab.engine}
+              tableName={activeTab.title}
+              sortColumn={activeTab.tableSortColumn}
+              sortDirection={activeTab.tableSortDirection}
+              onSort={handleSortColumn}
+              staging={{
+                editable,
+                lockReason,
+                tableName: qualifiedTable,
+                primaryKeyColumns: effectivePkCols,
+                stagedEntries,
+                onStageCellUpdate: (input) =>
+                  stageCellUpdate(activeTab.id, input),
+                onStageRowDelete: (input) =>
+                  stageRowDelete(activeTab.id, input),
+                onDiscardEntry: (entryId) =>
+                  discardEntry(activeTab.id, entryId),
+                onUpdateStagedInsertCell: (entryId, column, value) =>
+                  updateStagedInsertCell(activeTab.id, entryId, column, value),
+              }}
+              pagination={{
+                page: activeTab.tablePage,
+                pageSize: activeTab.tablePageSize,
+                estimatedTotalRows:
+                  activeTab.tableStructure?.row_count_estimate ?? null,
+                hasMore: activeTab.tableResult?.truncated ?? false,
+                onPageChange: (nextPage) =>
+                  setTabTableState(activeTab.id, {
+                    tablePage: Math.max(0, nextPage),
+                  }),
+                onPageSizeChange: (nextSize) =>
+                  setTabTableState(activeTab.id, {
+                    tablePageSize: nextSize,
+                    tablePage: 0,
+                  }),
+                onClearSort: () =>
+                  setTabTableState(activeTab.id, {
+                    tableSortColumn: null,
+                    tableSortDirection: null,
+                    tablePage: 0,
+                  }),
+              }}
+            />
+          )}
+
+          {drawerOpen && (
+            <StagingDrawer
+              tabId={activeTab.id}
+              connectionId={activeTab.connectionId}
+              engine={activeTab.engine}
+              environment={activeTab.environment}
+              readOnly={activeConnection?.read_only ?? false}
+              onClose={() => setDrawerOpen(false)}
+              onApplied={() => void loadTableTabContent()}
+            />
+          )}
+        </div>
       </main>
     );
   }

@@ -579,10 +579,118 @@ impl EngineDriver for MysqlDriver {
         Ok(res)
     }
 
-    async fn apply_staged_ops(&self, _ops: &[StagingOperation]) -> RiftResult<u64> {
-        Err(RiftError::Unsupported(
-            "SQL staging transactional commit will be implemented in T012.".to_string(),
-        ))
+    async fn apply_staged_ops(&self, ops: &[StagingOperation]) -> RiftResult<u64> {
+        let mut conn = self.get_conn().await?;
+        let tx = conn
+            .start_transaction(mysql_async::TxOpts::default())
+            .await
+            .map_err(|e| {
+                RiftError::QueryExecution(self.sanitize(&format!(
+                    "Failed starting {} transaction: {e}",
+                    self.dialect.label()
+                )))
+            })?;
+
+        struct MysqlTxExecutor<'a> {
+            tx: Option<mysql_async::Transaction<'a>>,
+            secrets: Option<SecretBundle>,
+            label: &'static str,
+        }
+
+        fn cell_to_mysql_value(
+            cell: &crate::models::CellValue,
+        ) -> RiftResult<mysql_async::Value> {
+            match cell {
+                crate::models::CellValue::Null => Ok(mysql_async::Value::NULL),
+                crate::models::CellValue::Bool(b) => {
+                    Ok(mysql_async::Value::Int(i64::from(*b)))
+                }
+                crate::models::CellValue::Int64(s) => {
+                    if let Ok(i) = s.parse::<i64>() {
+                        Ok(mysql_async::Value::Int(i))
+                    } else if let Ok(u) = s.parse::<u64>() {
+                        Ok(mysql_async::Value::UInt(u))
+                    } else {
+                        Ok(mysql_async::Value::Bytes(s.as_bytes().to_vec()))
+                    }
+                }
+                crate::models::CellValue::Float64(f) => Ok(mysql_async::Value::Double(*f)),
+                crate::models::CellValue::Decimal(s)
+                | crate::models::CellValue::String(s)
+                | crate::models::CellValue::Temporal(s)
+                | crate::models::CellValue::Uuid(s)
+                | crate::models::CellValue::Json(s)
+                | crate::models::CellValue::ObjectId(s) => {
+                    Ok(mysql_async::Value::Bytes(s.as_bytes().to_vec()))
+                }
+                _ => Err(RiftError::Validation(
+                    "Unsupported parameter value in MySQL/MariaDB staged operation.".to_string(),
+                )),
+            }
+        }
+
+        #[async_trait]
+        impl crate::staging::sql::SqlTxExecutor for MysqlTxExecutor<'_> {
+            async fn begin(&mut self) -> RiftResult<()> {
+                Ok(())
+            }
+
+            async fn execute(
+                &mut self,
+                stmt: &crate::staging::sql::CompiledSqlStatement,
+            ) -> RiftResult<u64> {
+                let tx = self.tx.as_mut().ok_or_else(|| {
+                    RiftError::Internal("MySQL transaction already finalized".to_string())
+                })?;
+                let params = stmt
+                    .params
+                    .iter()
+                    .map(cell_to_mysql_value)
+                    .collect::<RiftResult<Vec<_>>>()?;
+
+                tx.exec_drop(&stmt.sql, mysql_async::Params::Positional(params))
+                    .await
+                    .map_err(|e| {
+                        RiftError::QueryExecution(sanitize_mysql_err(
+                            &e.to_string(),
+                            self.secrets.as_ref(),
+                        ))
+                    })?;
+
+                Ok(tx.affected_rows())
+            }
+
+            async fn commit(&mut self) -> RiftResult<()> {
+                let tx = self.tx.take().ok_or_else(|| {
+                    RiftError::Internal("MySQL transaction already finalized".to_string())
+                })?;
+                tx.commit().await.map_err(|e| {
+                    RiftError::QueryExecution(sanitize_mysql_err(
+                        &format!("{} COMMIT failed: {e}", self.label),
+                        self.secrets.as_ref(),
+                    ))
+                })
+            }
+
+            async fn rollback(&mut self) -> RiftResult<()> {
+                if let Some(tx) = self.tx.take() {
+                    tx.rollback().await.map_err(|e| {
+                        RiftError::QueryExecution(sanitize_mysql_err(
+                            &format!("{} ROLLBACK failed: {e}", self.label),
+                            self.secrets.as_ref(),
+                        ))
+                    })?;
+                }
+                Ok(())
+            }
+        }
+
+        let mut executor = MysqlTxExecutor {
+            tx: Some(tx),
+            secrets: self.secrets.clone(),
+            label: self.dialect.label(),
+        };
+        crate::staging::sql::execute_staged_batch(&mut executor, self.dialect.engine(), ops).await
     }
 
     async fn close(&self) -> RiftResult<()> {

@@ -16,6 +16,7 @@ import type {
   SchemaNode,
   SecretStoreStatus,
   ServerInfo,
+  StagingOperation,
   TablePageRequest,
   TableStructure,
   Workspace,
@@ -992,6 +993,188 @@ export async function fetchTablePage(
     truncated: start + count < totalMockRows,
     notices: [],
   };
+}
+
+function mockQuoteIdent(ident: string, engine: EngineKind): string {
+  if (engine === "mysql" || engine === "mariadb") {
+    return `\`${ident.replace(/`/g, "``")}\``;
+  }
+  return `"${ident.replace(/"/g, '""')}"`;
+}
+
+function mockQuoteTable(table: string, engine: EngineKind): string {
+  const clean = table.replace(/^(?:table|view|materialized_view):/, "").trim();
+  if (clean.includes(".")) {
+    return clean
+      .split(".")
+      .map((part) => mockQuoteIdent(part.trim(), engine))
+      .join(".");
+  }
+  return mockQuoteIdent(clean, engine);
+}
+
+function mockSqlLiteral(cell: CellValue): string {
+  switch (cell.kind) {
+    case "null":
+      return "NULL";
+    case "bool":
+      return cell.value ? "TRUE" : "FALSE";
+    case "int64":
+    case "decimal":
+      return /^-?\d+(?:\.\d+)?$/.test(cell.value)
+        ? cell.value
+        : `'${cell.value.replace(/'/g, "''")}'`;
+    case "float64":
+      return Number.isFinite(cell.value)
+        ? String(cell.value)
+        : `'${String(cell.value)}'`;
+    default: {
+      const text =
+        cell.kind === "bytes" ? cell.value.preview : String(cell.value);
+      return `'${text.replace(/'/g, "''")}'`;
+    }
+  }
+}
+
+function mockBuildStagingPreview(
+  engine: EngineKind,
+  operations: StagingOperation[],
+): string[] {
+  return operations.map((op) => {
+    switch (op.kind) {
+      case "sql_update": {
+        const tbl = mockQuoteTable(op.table, engine);
+        const col = mockQuoteIdent(op.column, engine);
+        const val = mockSqlLiteral(op.new_value);
+        const where = op.primary_key
+          .map((pk) =>
+            pk.value.kind === "null"
+              ? `${mockQuoteIdent(pk.column, engine)} IS NULL`
+              : `${mockQuoteIdent(pk.column, engine)} = ${mockSqlLiteral(pk.value)}`,
+          )
+          .join(" AND ");
+        return `UPDATE ${tbl} SET ${col} = ${val} WHERE ${where};`;
+      }
+      case "sql_insert": {
+        const tbl = mockQuoteTable(op.table, engine);
+        const cols = op.values
+          .map((v) => mockQuoteIdent(v.column, engine))
+          .join(", ");
+        const vals = op.values.map((v) => mockSqlLiteral(v.value)).join(", ");
+        return `INSERT INTO ${tbl} (${cols}) VALUES (${vals});`;
+      }
+      case "sql_delete": {
+        const tbl = mockQuoteTable(op.table, engine);
+        const where = op.primary_key
+          .map((pk) =>
+            pk.value.kind === "null"
+              ? `${mockQuoteIdent(pk.column, engine)} IS NULL`
+              : `${mockQuoteIdent(pk.column, engine)} = ${mockSqlLiteral(pk.value)}`,
+          )
+          .join(" AND ");
+        return `DELETE FROM ${tbl} WHERE ${where};`;
+      }
+      default:
+        return JSON.stringify(op);
+    }
+  });
+}
+
+export async function previewStagedChanges(
+  connectionId: string,
+  operations: StagingOperation[],
+): Promise<string[]> {
+  if (isTauriRuntime()) {
+    return callTauri<string[]>("preview_staged_changes", {
+      connection_id: connectionId,
+      operations,
+    });
+  }
+  const conn = mockState.connections.find((c) => c.id === connectionId);
+  if (!conn) {
+    throw new RiftIpcError({
+      code: "NOT_FOUND",
+      message: `Connection '${connectionId}' not found.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  return mockBuildStagingPreview(conn.engine, operations);
+}
+
+export async function applyStagedChanges(
+  connectionId: string,
+  operations: StagingOperation[],
+  confirmedDestructiveHash: string | null = null,
+  tabId: string | null = null,
+): Promise<number> {
+  if (isTauriRuntime()) {
+    return callTauri<number>("apply_staged_changes", {
+      connection_id: connectionId,
+      operations,
+      confirmed_destructive_hash: confirmedDestructiveHash,
+      tab_id: tabId,
+    });
+  }
+  const conn = mockState.connections.find((c) => c.id === connectionId);
+  if (!conn) {
+    throw new RiftIpcError({
+      code: "NOT_FOUND",
+      message: `Connection '${connectionId}' not found.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  if (operations.length === 0) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "No staged operations to apply.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  if (conn.read_only) {
+    throw new RiftIpcError({
+      code: "READ_ONLY_VIOLATION",
+      message: `Connection '${conn.name}' is configured as Read-Only; staged writes are blocked.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+
+  const preview = mockBuildStagingPreview(conn.engine, operations);
+  const hasDelete = operations.some((op) => op.kind === "sql_delete");
+  if (
+    hasDelete &&
+    (conn.environment === "staging" || conn.environment === "prod")
+  ) {
+    const joined = preview.join("\n");
+    const hash = mockHash(joined);
+    if (confirmedDestructiveHash !== hash) {
+      throw new RiftIpcError({
+        code: "DESTRUCTIVE_CONFIRMATION_REQUIRED",
+        message: `Staged DELETE operation(s) require confirmation on ${conn.environment.toUpperCase()} connection '${conn.name}'.`,
+        retryable: true,
+        statement_hash: hash,
+      });
+    }
+  }
+
+  mockState.history.unshift({
+    id: `hist-${mockState.history.length + 1}`,
+    workspace_id: conn.workspace_id,
+    connection_id: conn.id,
+    engine: conn.engine,
+    database_name: conn.database_name,
+    body: `BEGIN;\n${preview.join("\n")}\nCOMMIT;`,
+    duration_ms: 9,
+    row_count: operations.length,
+    status: "success",
+    error_summary: null,
+    executed_at: NOW,
+  });
+
+  return operations.length;
 }
 
 export async function executeQuery(

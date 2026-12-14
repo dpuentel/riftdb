@@ -11,16 +11,31 @@ import {
   type Rect,
   type Virtualizer,
 } from "@tanstack/react-virtual";
-import { ArrowDown, ArrowUp, ArrowUpDown, Copy, Eye } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Copy,
+  Eye,
+  Pencil,
+  RotateCcw,
+  Trash2,
+  X,
+} from "lucide-react";
 import {
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent,
   type MouseEvent,
 } from "react";
-import { formatCellValue, isNumericCell } from "@/lib/cellFormat";
+import {
+  formatCellValue,
+  isNumericCell,
+  parseEditedCellInput,
+} from "@/lib/cellFormat";
 import {
   copyTextToClipboard,
   formatCellForClipboard,
@@ -29,11 +44,12 @@ import {
   serializeRowsAsMarkdown,
   serializeRowsAsSqlInsert,
 } from "@/lib/formatters";
-import { useToastStore } from "@/stores";
+import { buildRowKey, type StagedEntry, useToastStore } from "@/stores";
 import type {
   CellValue,
   ColumnMeta,
   EngineKind,
+  KeyValuePair,
   QueryResult,
   SortDirection,
 } from "@/types";
@@ -69,6 +85,33 @@ export interface SelectedCellTarget {
   value: CellValue;
 }
 
+export interface DataGridStagingProps {
+  editable: boolean;
+  lockReason: string | null;
+  tableName: string;
+  primaryKeyColumns: string[];
+  stagedEntries: StagedEntry[];
+  onStageCellUpdate: (input: {
+    table: string;
+    primaryKey: KeyValuePair[];
+    column: string;
+    oldValue: CellValue;
+    newValue: CellValue;
+    rowIndex: number;
+  }) => void;
+  onStageRowDelete: (input: {
+    table: string;
+    primaryKey: KeyValuePair[];
+    rowIndex: number;
+  }) => void;
+  onDiscardEntry: (entryId: string) => void;
+  onUpdateStagedInsertCell?: (
+    entryId: string,
+    column: string,
+    newValue: CellValue,
+  ) => void;
+}
+
 interface CellCoord {
   row: number;
   col: number;
@@ -88,6 +131,16 @@ interface ContextMenuState {
   col: number;
 }
 
+interface InlineEditState {
+  rowIndex: number;
+  colIndex: number;
+  column: ColumnMeta;
+  targetKind: CellValue["kind"];
+  originalValue: CellValue;
+  rowPk: KeyValuePair[];
+  draft: string;
+}
+
 export interface DataGridProps {
   result: QueryResult;
   engine?: EngineKind | null;
@@ -98,6 +151,7 @@ export interface DataGridProps {
   selectedCell?: SelectedCellTarget | null;
   onSelectCell?: (target: SelectedCellTarget) => void;
   onInspectCell?: (target: SelectedCellTarget) => void;
+  staging?: DataGridStagingProps;
 }
 
 function estimateColumnWidth(col: ColumnMeta): number {
@@ -122,6 +176,42 @@ function isTruncatableCell(cell: CellValue): boolean {
     return true;
   }
   return formatCellValue(cell).length > LONG_TEXT_THRESHOLD;
+}
+
+export function inferTargetKindFromSqlType(dataType: string): CellValue["kind"] {
+  const lower = dataType.toLowerCase();
+  if (lower.includes("bool") || lower === "tinyint(1)") return "bool";
+  if (lower.includes("bigint") || lower === "int8" || lower === "int4" || lower === "int2" || lower === "integer") {
+    return "int64";
+  }
+  if (lower.includes("numeric") || lower.includes("decimal") || lower.includes("money")) {
+    return "decimal";
+  }
+  if (lower.includes("float") || lower.includes("double") || lower.includes("real")) {
+    return "float64";
+  }
+  if (lower.includes("json")) return "json";
+  if (lower.includes("uuid")) return "uuid";
+  if (lower.includes("date") || lower.includes("time")) return "temporal";
+  return "string";
+}
+
+function extractRowPrimaryKey(
+  rowData: CellValue[],
+  columns: ColumnMeta[],
+  pkColumns: string[],
+): KeyValuePair[] | null {
+  if (pkColumns.length === 0) return null;
+  const pairs: KeyValuePair[] = [];
+  for (const pkCol of pkColumns) {
+    const idx = columns.findIndex((c) => c.name === pkCol);
+    if (idx < 0) return null;
+    pairs.push({
+      column: pkCol,
+      value: rowData[idx] ?? { kind: "null" as const },
+    });
+  }
+  return pairs;
 }
 
 function CellDisplay({ cell }: { cell: CellValue }) {
@@ -179,13 +269,18 @@ export function DataGrid({
   selectedCell = null,
   onSelectCell,
   onInspectCell,
+  staging,
 }: DataGridProps) {
   const pushToast = useToastStore((s) => s.pushToast);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const editErrorId = useId();
+
   const [liveStatus, setLiveStatus] = useState("");
   const [anchorCell, setAnchorCell] = useState<CellCoord | null>(null);
   const [activeCell, setActiveCell] = useState<CellCoord | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [editingCell, setEditingCell] = useState<InlineEditState | null>(null);
+  const [editError, setEditError] = useState<string | null>(null);
 
   const defaultSizing = useMemo(() => {
     const map: Record<string, number> = {};
@@ -277,6 +372,8 @@ export function DataGrid({
     setAnchorCell(null);
     setActiveCell(null);
     setContextMenu(null);
+    setEditingCell(null);
+    setEditError(null);
   }, [result]);
 
   useEffect(() => {
@@ -288,6 +385,23 @@ export function DataGrid({
       );
     }
   }, [onSort, sortColumn, sortDirection, result.rows.length]);
+
+  const stagedLookups = useMemo(() => {
+    const updates = new Map<string, StagedEntry>();
+    const deletes = new Map<string, StagedEntry>();
+    const inserts: StagedEntry[] = [];
+
+    for (const entry of staging?.stagedEntries ?? []) {
+      if (entry.kind === "update" && entry.column) {
+        updates.set(`${entry.rowKey}::${entry.column}`, entry);
+      } else if (entry.kind === "delete") {
+        deletes.set(entry.rowKey, entry);
+      } else if (entry.kind === "insert") {
+        inserts.push(entry);
+      }
+    }
+    return { updates, deletes, inserts };
+  }, [staging?.stagedEntries]);
 
   const selectionBounds = useMemo(() => {
     if (activeCell && anchorCell) {
@@ -330,6 +444,113 @@ export function DataGrid({
         ? `${text.length.toLocaleString()} chars copied to clipboard.`
         : "Clipboard API unavailable in this environment.",
     });
+  };
+
+  const beginInlineEdit = (rowIndex: number, colIndex: number) => {
+    if (!staging?.editable) return;
+    const colMeta = result.columns[colIndex];
+    const rowData = result.rows[rowIndex];
+    if (!colMeta || !rowData) return;
+
+    const rowPk = extractRowPrimaryKey(
+      rowData,
+      result.columns,
+      staging.primaryKeyColumns,
+    );
+    if (!rowPk) {
+      pushToast({
+        variant: "warning",
+        title: "Missing Primary Key",
+        description:
+          "Cannot stage edit because primary key column(s) are not in the result set.",
+      });
+      return;
+    }
+
+    const originalCell = rowData[colIndex] ?? ({ kind: "null" } as const);
+    if (originalCell.kind === "bytes" || originalCell.kind === "array") {
+      onInspectCell?.({
+        rowIndex,
+        colIndex,
+        column: colMeta,
+        value: originalCell,
+      });
+      pushToast({
+        variant: "info",
+        title: "Binary / array value",
+        description: `Inline editing is disabled for ${originalCell.kind} cells.`,
+      });
+      return;
+    }
+
+    const rowKey = buildRowKey(rowPk);
+    const existingUpdate = stagedLookups.updates.get(
+      `${rowKey}::${colMeta.name}`,
+    );
+    const effectiveCell =
+      existingUpdate && existingUpdate.operation.kind === "sql_update"
+        ? existingUpdate.operation.new_value
+        : originalCell;
+
+    const targetKind =
+      originalCell.kind !== "null"
+        ? originalCell.kind
+        : inferTargetKindFromSqlType(colMeta.data_type);
+
+    setEditError(null);
+    setEditingCell({
+      rowIndex,
+      colIndex,
+      column: colMeta,
+      targetKind,
+      originalValue: originalCell,
+      rowPk,
+      draft:
+        effectiveCell.kind === "null" ? "" : formatCellValue(effectiveCell),
+    });
+  };
+
+  const commitInlineEdit = (overrideValue?: CellValue) => {
+    if (!editingCell || !staging) return;
+
+    if (overrideValue) {
+      staging.onStageCellUpdate({
+        table: staging.tableName,
+        primaryKey: editingCell.rowPk,
+        column: editingCell.column.name,
+        oldValue: editingCell.originalValue,
+        newValue: overrideValue,
+        rowIndex: editingCell.rowIndex,
+      });
+      setLiveStatus(`Staged edit for ${editingCell.column.name}`);
+      setEditingCell(null);
+      setEditError(null);
+      scrollContainerRef.current?.focus();
+      return;
+    }
+
+    const parsed = parseEditedCellInput(
+      editingCell.draft,
+      editingCell.targetKind,
+    );
+    if (!parsed.ok) {
+      setEditError(parsed.error);
+      setLiveStatus(`Invalid value for ${editingCell.column.name}: ${parsed.error}`);
+      return;
+    }
+
+    staging.onStageCellUpdate({
+      table: staging.tableName,
+      primaryKey: editingCell.rowPk,
+      column: editingCell.column.name,
+      oldValue: editingCell.originalValue,
+      newValue: parsed.value,
+      rowIndex: editingCell.rowIndex,
+    });
+    setLiveStatus(`Staged edit for ${editingCell.column.name}`);
+    setEditingCell(null);
+    setEditError(null);
+    scrollContainerRef.current?.focus();
   };
 
   const selectCoord = (coord: CellCoord, extendSelection: boolean) => {
@@ -375,6 +596,7 @@ export function DataGrid({
   };
 
   const handleGridKeyDown = (ev: KeyboardEvent<HTMLDivElement>) => {
+    if (editingCell) return;
     if (result.rows.length === 0 || result.columns.length === 0) return;
 
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "c") {
@@ -420,17 +642,21 @@ export function DataGrid({
         nextCol = result.columns.length - 1;
         break;
       case "Enter": {
-        const colMeta = result.columns[current.col];
-        const cellVal =
-          result.rows[current.row]?.[current.col] ?? { kind: "null" as const };
-        if (colMeta) {
-          ev.preventDefault();
-          onInspectCell?.({
-            rowIndex: current.row,
-            colIndex: current.col,
-            column: colMeta,
-            value: cellVal,
-          });
+        ev.preventDefault();
+        if (staging?.editable) {
+          beginInlineEdit(current.row, current.col);
+        } else {
+          const colMeta = result.columns[current.col];
+          const cellVal =
+            result.rows[current.row]?.[current.col] ?? { kind: "null" as const };
+          if (colMeta) {
+            onInspectCell?.({
+              rowIndex: current.row,
+              colIndex: current.col,
+              column: colMeta,
+              value: cellVal,
+            });
+          }
         }
         return;
       }
@@ -481,6 +707,24 @@ export function DataGrid({
             },
         }
       : null;
+
+  const contextRowPk =
+    targetContextCell && staging
+      ? extractRowPrimaryKey(
+          result.rows[targetContextCell.rowIndex] ?? [],
+          result.columns,
+          staging.primaryKeyColumns,
+        )
+      : null;
+  const contextRowKey = contextRowPk ? buildRowKey(contextRowPk) : null;
+  const contextModifiedEntry =
+    contextRowKey && targetContextCell
+      ? stagedLookups.updates.get(
+          `${contextRowKey}::${targetContextCell.column.name}`,
+        ) ?? null
+      : null;
+  const contextIsDeleted =
+    contextRowKey !== null && stagedLookups.deletes.has(contextRowKey);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -619,6 +863,118 @@ export function DataGrid({
             </tr>
           </thead>
 
+          {/* Staged new insert rows */}
+          {staging && stagedLookups.inserts.length > 0 && (
+            <tbody
+              data-testid="staged-insert-rows"
+              style={{ width: `${totalTableWidth}px` }}
+              className="block border-b border-[var(--status-success)] bg-[var(--status-success-soft)]"
+            >
+              {stagedLookups.inserts.map((entry) => {
+                if (entry.operation.kind !== "sql_insert") return null;
+                const valMap = new Map(
+                  entry.operation.values.map((kv) => [kv.column, kv.value]),
+                );
+                return (
+                  <tr
+                    key={entry.id}
+                    data-staged-state="insert"
+                    style={{ height: `${ROW_HEIGHT}px`, width: `${totalTableWidth}px` }}
+                    className="flex border-b border-[var(--border-subtle)]"
+                  >
+                    <td
+                      style={{ width: `${ROW_GUTTER_WIDTH}px` }}
+                      className="flex h-full shrink-0 items-center justify-between border-r border-[var(--border-subtle)] px-1.5 text-[11px] font-medium text-[var(--status-success)]"
+                    >
+                      <span>+</span>
+                      <button
+                        type="button"
+                        aria-label="Discard staged row"
+                        onClick={() => staging.onDiscardEntry(entry.id)}
+                        className="inline-flex h-4 w-4 items-center justify-center rounded hover:bg-[var(--bg-surface)] cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </td>
+
+                    {leftPadding > 0 && (
+                      <td
+                        aria-hidden="true"
+                        style={{ width: `${leftPadding}px` }}
+                        className="shrink-0"
+                      />
+                    )}
+
+                    {virtualCols.map((vCol) => {
+                      const colMeta = result.columns[vCol.index];
+                      if (!colMeta) return null;
+                      const currentVal = valMap.get(colMeta.name) ?? {
+                        kind: "null" as const,
+                      };
+                      const targetKind = inferTargetKindFromSqlType(
+                        colMeta.data_type,
+                      );
+                      return (
+                        <td
+                          key={`${entry.id}_${colMeta.name}`}
+                          style={{ width: `${vCol.size}px` }}
+                          className="flex h-full shrink-0 items-center border-r border-[var(--border-subtle)] px-1.5"
+                        >
+                          <input
+                            aria-label={`New row ${colMeta.name}`}
+                            value={
+                              currentVal.kind === "null"
+                                ? ""
+                                : formatCellValue(currentVal)
+                            }
+                            placeholder="NULL"
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              if (raw === "" && colMeta.nullable) {
+                                staging.onUpdateStagedInsertCell?.(
+                                  entry.id,
+                                  colMeta.name,
+                                  { kind: "null" },
+                                );
+                                return;
+                              }
+                              const parsed = parseEditedCellInput(
+                                raw,
+                                targetKind,
+                              );
+                              if (parsed.ok) {
+                                staging.onUpdateStagedInsertCell?.(
+                                  entry.id,
+                                  colMeta.name,
+                                  parsed.value,
+                                );
+                              } else {
+                                staging.onUpdateStagedInsertCell?.(
+                                  entry.id,
+                                  colMeta.name,
+                                  { kind: "string", value: raw },
+                                );
+                              }
+                            }}
+                            className="h-5 w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 font-mono text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                          />
+                        </td>
+                      );
+                    })}
+
+                    {rightPadding > 0 && (
+                      <td
+                        aria-hidden="true"
+                        style={{ width: `${rightPadding}px` }}
+                        className="shrink-0"
+                      />
+                    )}
+                  </tr>
+                );
+              })}
+            </tbody>
+          )}
+
           <tbody
             style={{
               height: `${rowVirtualizer.getTotalSize()}px`,
@@ -635,19 +991,33 @@ export function DataGrid({
                 vRow.index >= selectionBounds.minRow &&
                 vRow.index <= selectionBounds.maxRow;
 
+              const rowPk = staging
+                ? extractRowPrimaryKey(
+                    row.original,
+                    result.columns,
+                    staging.primaryKeyColumns,
+                  )
+                : null;
+              const rowKey = rowPk ? buildRowKey(rowPk) : null;
+              const isRowDeleted =
+                rowKey !== null && stagedLookups.deletes.has(rowKey);
+
               return (
                 <tr
                   key={row.id}
                   data-index={vRow.index}
+                  data-staged-state={isRowDeleted ? "deleted" : undefined}
                   style={{
                     height: `${vRow.size}px`,
                     width: `${totalTableWidth}px`,
                     transform: `translateY(${vRow.start}px)`,
                   }}
                   className={`absolute top-0 left-0 flex border-b border-[var(--border-subtle)] ${
-                    rowSelected
-                      ? "bg-[var(--bg-elevated)]"
-                      : "hover:bg-[var(--bg-elevated)]"
+                    isRowDeleted
+                      ? "bg-[var(--status-danger-soft)] line-through opacity-80"
+                      : rowSelected
+                        ? "bg-[var(--bg-elevated)]"
+                        : "hover:bg-[var(--bg-elevated)]"
                   }`}
                 >
                   <td
@@ -669,13 +1039,25 @@ export function DataGrid({
                   {virtualCols.map((vCol) => {
                     const colMeta = result.columns[vCol.index];
                     if (!colMeta) return null;
-                    const cell =
+                    const originalCell =
                       row.original[vCol.index] ?? ({ kind: "null" } as const);
+                    const stagedUpdate = rowKey
+                      ? stagedLookups.updates.get(`${rowKey}::${colMeta.name}`)
+                      : undefined;
+                    const cell =
+                      stagedUpdate && stagedUpdate.operation.kind === "sql_update"
+                        ? stagedUpdate.operation.new_value
+                        : originalCell;
+
+                    const isModified = Boolean(stagedUpdate);
                     const numeric = isNumericCell(cell);
                     const truncatable = isTruncatableCell(cell);
                     const isActive =
                       activeCell?.row === vRow.index &&
                       activeCell?.col === vCol.index;
+                    const isEditingThis =
+                      editingCell?.rowIndex === vRow.index &&
+                      editingCell?.colIndex === vCol.index;
                     const inSelection =
                       selectionBounds !== null &&
                       vRow.index >= selectionBounds.minRow &&
@@ -688,8 +1070,16 @@ export function DataGrid({
                         key={`${row.id}_col_${vCol.index}`}
                         data-row-index={vRow.index}
                         data-col-index={vCol.index}
+                        data-staged-state={
+                          isRowDeleted
+                            ? "deleted"
+                            : isModified
+                              ? "modified"
+                              : undefined
+                        }
                         style={{ width: `${vCol.size}px` }}
                         onClick={(ev) => {
+                          if (isEditingThis) return;
                           selectCoord(
                             { row: vRow.index, col: vCol.index },
                             ev.shiftKey,
@@ -697,12 +1087,16 @@ export function DataGrid({
                           scrollContainerRef.current?.focus();
                         }}
                         onDoubleClick={() => {
-                          onInspectCell?.({
-                            rowIndex: vRow.index,
-                            colIndex: vCol.index,
-                            column: colMeta,
-                            value: cell,
-                          });
+                          if (staging?.editable) {
+                            beginInlineEdit(vRow.index, vCol.index);
+                          } else {
+                            onInspectCell?.({
+                              rowIndex: vRow.index,
+                              colIndex: vCol.index,
+                              column: colMeta,
+                              value: cell,
+                            });
+                          }
                         }}
                         onContextMenu={(ev) => {
                           ev.preventDefault();
@@ -719,28 +1113,136 @@ export function DataGrid({
                             col: vCol.index,
                           });
                         }}
-                        className={`flex h-full min-w-0 shrink-0 cursor-default items-center gap-1 overflow-hidden border-r border-[var(--border-subtle)] px-2 ${
+                        className={`relative flex h-full min-w-0 shrink-0 cursor-default items-center gap-1 overflow-hidden border-r border-[var(--border-subtle)] px-2 ${
                           numeric ? "tabular-nums justify-end text-right" : ""
                         } ${
-                          isActive
-                            ? "bg-[var(--accent-soft)] outline outline-1 -outline-offset-2 outline-[var(--accent)]"
-                            : inSelection
-                              ? "bg-[var(--accent-soft)]"
-                              : ""
+                          isRowDeleted
+                            ? "text-[var(--status-danger)]"
+                            : isModified
+                              ? "bg-[var(--status-warning-soft)] outline outline-1 -outline-offset-2 outline-[var(--status-warning)]"
+                              : isActive
+                                ? "bg-[var(--accent-soft)] outline outline-1 -outline-offset-2 outline-[var(--accent)]"
+                                : inSelection
+                                  ? "bg-[var(--accent-soft)]"
+                                  : ""
                         } ${
                           cell.kind === "null"
                             ? "text-[var(--text-muted)]"
                             : "text-[var(--text-primary)]"
                         }`}
                       >
-                        <div className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">
-                          <CellDisplay cell={cell} />
-                        </div>
-                        {truncatable && (
-                          <span
-                            aria-hidden="true"
-                            className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)] opacity-70"
-                          />
+                        {isEditingThis && editingCell ? (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="flex min-w-0 flex-1 items-center gap-1"
+                          >
+                            {editingCell.targetKind === "bool" ? (
+                              <div className="flex flex-1 items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    commitInlineEdit({
+                                      kind: "bool",
+                                      value: true,
+                                    })
+                                  }
+                                  className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--status-success)] hover:border-[var(--accent)] cursor-pointer"
+                                >
+                                  true
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    commitInlineEdit({
+                                      kind: "bool",
+                                      value: false,
+                                    })
+                                  }
+                                  className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent)] cursor-pointer"
+                                >
+                                  false
+                                </button>
+                                {colMeta.nullable && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      commitInlineEdit({ kind: "null" })
+                                    }
+                                    className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-muted)] hover:border-[var(--accent)] cursor-pointer"
+                                  >
+                                    NULL
+                                  </button>
+                                )}
+                              </div>
+                            ) : (
+                              <>
+                                <input
+                                  autoFocus
+                                  data-testid="inline-cell-editor"
+                                  aria-label={`Edit ${colMeta.name} row ${vRow.index + 1}`}
+                                  aria-invalid={editError ? "true" : "false"}
+                                  aria-describedby={
+                                    editError ? editErrorId : undefined
+                                  }
+                                  value={editingCell.draft}
+                                  onChange={(e) => {
+                                    setEditingCell({
+                                      ...editingCell,
+                                      draft: e.target.value,
+                                    });
+                                    if (editError) setEditError(null);
+                                  }}
+                                  onKeyDown={(ev) => {
+                                    if (ev.key === "Enter" && !ev.shiftKey) {
+                                      ev.preventDefault();
+                                      if (
+                                        ev.nativeEvent.isComposing ||
+                                        ev.nativeEvent.keyCode === 229
+                                      ) {
+                                        return;
+                                      }
+                                      commitInlineEdit();
+                                    } else if (ev.key === "Escape") {
+                                      ev.preventDefault();
+                                      ev.stopPropagation();
+                                      setEditingCell(null);
+                                      setEditError(null);
+                                      scrollContainerRef.current?.focus();
+                                    }
+                                  }}
+                                  className={`h-5 min-w-0 flex-1 rounded border bg-[var(--bg-surface)] px-1 font-mono text-[11px] text-[var(--text-primary)] focus:outline-none ${
+                                    editError
+                                      ? "border-[var(--status-danger)]"
+                                      : "border-[var(--accent)]"
+                                  }`}
+                                />
+                                {colMeta.nullable && (
+                                  <button
+                                    type="button"
+                                    aria-label="Set NULL"
+                                    onClick={() =>
+                                      commitInlineEdit({ kind: "null" })
+                                    }
+                                    className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                                  >
+                                    NULL
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        ) : (
+                          <>
+                            <div className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">
+                              <CellDisplay cell={cell} />
+                            </div>
+                            {truncatable && (
+                              <span
+                                aria-hidden="true"
+                                className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)] opacity-70"
+                              />
+                            )}
+                          </>
                         )}
                       </td>
                     );
@@ -760,6 +1262,16 @@ export function DataGrid({
         </table>
       </div>
 
+      {editError && (
+        <div
+          id={editErrorId}
+          data-testid="inline-edit-error"
+          className="border-t border-[var(--status-danger)] bg-[var(--status-danger-soft)] px-3 py-1 text-xs text-[var(--status-danger)]"
+        >
+          {editError}
+        </div>
+      )}
+
       {contextMenu && targetContextCell && (
         <div
           role="menu"
@@ -767,10 +1279,80 @@ export function DataGrid({
           onPointerDown={(e) => e.stopPropagation()}
           style={{
             left: `${Math.min(contextMenu.x, Math.max(16, window.innerWidth - 220))}px`,
-            top: `${Math.min(contextMenu.y, Math.max(16, window.innerHeight - 230))}px`,
+            top: `${Math.min(contextMenu.y, Math.max(16, window.innerHeight - 280))}px`,
           }}
           className="fixed z-50 w-52 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 shadow-xl"
         >
+          {staging?.editable && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  beginInlineEdit(contextMenu.row, contextMenu.col);
+                  setContextMenu(null);
+                }}
+                className="flex h-7 w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--accent-soft)] cursor-pointer"
+              >
+                <Pencil className="h-3.5 w-3.5 text-[var(--status-warning)]" />
+                Edit Cell
+              </button>
+              {targetContextCell.column.nullable && contextRowPk && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    staging.onStageCellUpdate({
+                      table: staging.tableName,
+                      primaryKey: contextRowPk,
+                      column: targetContextCell.column.name,
+                      oldValue: targetContextCell.value,
+                      newValue: { kind: "null" },
+                      rowIndex: targetContextCell.rowIndex,
+                    });
+                    setContextMenu(null);
+                  }}
+                  className="flex h-7 w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--accent-soft)] cursor-pointer"
+                >
+                  Set NULL
+                </button>
+              )}
+              {contextModifiedEntry && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    staging.onDiscardEntry(contextModifiedEntry.id);
+                    setContextMenu(null);
+                  }}
+                  className="flex h-7 w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--accent-soft)] cursor-pointer"
+                >
+                  <RotateCcw className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  Revert Cell
+                </button>
+              )}
+              {contextRowPk && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    staging.onStageRowDelete({
+                      table: staging.tableName,
+                      primaryKey: contextRowPk,
+                      rowIndex: targetContextCell.rowIndex,
+                    });
+                    setContextMenu(null);
+                  }}
+                  className="flex h-7 w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-xs text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)] cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {contextIsDeleted ? "Undo Row Delete" : "Stage Row Delete"}
+                </button>
+              )}
+              <div className="my-1 h-px bg-[var(--border-subtle)]" />
+            </>
+          )}
+
           <button
             type="button"
             role="menuitem"
