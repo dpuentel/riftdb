@@ -48,7 +48,7 @@ Incremental engineering roadmap for **RiftDB** (`com.riftdb.app`).
 
 | ID | Title | Area | Priority | Status | Dependencies |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| [T015](./T015-mongodb-driver-and-mql-parser.md) | MongoDB driver (`mongodb`), native `db.col.*` MQL parser & schema sampling | Rust | P0 | `todo` | T008 |
+| [T015](./T015-mongodb-driver-and-mql-parser.md) | MongoDB driver (`mongodb`), native `db.col.*` MQL parser & schema sampling | Rust | P0 | `done` | T008 |
 | [T016](./T016-mongodb-ux-dual-viewer-and-staging.md) | MongoDB UX: Table / JSON Tree / Raw EJSON viewer, MQL autocomplete & `_id` staging | Both | P1 | `todo` | T013, T015 |
 | [T017](./T017-redis-driver-scan-and-typed-inspector.md) | Redis driver (`redis` async), `SCAN` prefix navigation & typed key inspector | Rust | P0 | `todo` | T008 |
 | [T018](./T018-redis-ux-prefix-tree-inspector-and-staging.md) | Redis UX: Prefix tree browser, typed key editor, staging preview & command console | Both | P1 | `todo` | T013, T017 |

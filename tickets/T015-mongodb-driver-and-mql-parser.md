@@ -2,7 +2,7 @@
 | :--- | :--- |
 | **ID** | T015 |
 | **Phase** | Phase 4 — NoSQL Engines (MongoDB & Redis) |
-| **Status** | `todo` |
+| **Status** | `done` |
 | **Priority** | P0 |
 | **Dependencies** | T008 |
 | **Area** | Rust |
@@ -27,10 +27,10 @@ Implement the MongoDB `EngineDriver` using the official Rust `mongodb` crate (wi
 - Frontend JSON Tree / Table dual viewer (T016).
 
 ## Acceptance Criteria
-- [ ] Native MQL parser handles `find`, `findOne`, `aggregate`, `countDocuments`, `distinct`, `insertOne`, `insertMany`, `updateOne`, `updateMany`, `deleteOne`, `deleteMany`, relaxed unquoted keys, and `ObjectId(...)`/`ISODate(...)` constructors without external `mongosh`.
-- [ ] `ReadOnly` MongoDB connections reject `insert*`, `update*`, `delete*`, and `drop*` commands in Rust.
-- [ ] `deleteMany({})` and `drop()` trigger `NeedsDestructiveConfirmation` on `Staging`/`Prod`.
-- [ ] Schema sampling extracts nested dotted field names cleanly.
+- [x] Native MQL parser handles `find`, `findOne`, `aggregate`, `countDocuments`, `distinct`, `insertOne`, `insertMany`, `updateOne`, `updateMany`, `deleteOne`, `deleteMany`, relaxed unquoted keys, and `ObjectId(...)`/`ISODate(...)` constructors without external `mongosh`.
+- [x] `ReadOnly` MongoDB connections reject `insert*`, `update*`, `delete*`, and `drop*` commands in Rust.
+- [x] `deleteMany({})` and `drop()` trigger `NeedsDestructiveConfirmation` on `Staging`/`Prod`.
+- [x] Schema sampling extracts nested dotted field names cleanly.
 
 ## Verification & Tests
 - Extensive offline Rust unit tests for `mongo_parser` (relaxed JSON, chained `.sort().limit().skip()`, `aggregate` pipelines, EJSON constructors, syntax error spans), BSON <-> `CellValue` lossless conversion (`ObjectId`, `Decimal128`, `Int64`), and MQL safety classification.
