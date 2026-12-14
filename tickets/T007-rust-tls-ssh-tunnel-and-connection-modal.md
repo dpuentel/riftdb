@@ -2,7 +2,7 @@
 | :--- | :--- |
 | **ID** | T007 |
 | **Phase** | Phase 2 — Secure Networking (TLS/SSH) & SQL Engines |
-| **Status** | `todo` |
+| **Status** | `done` |
 | **Priority** | P0 |
 | **Dependencies** | T005, T006 |
 | **Area** | Both |
@@ -29,10 +29,10 @@ Implement pure-Rust TLS/mTLS configuration (`rustls`) and native SSH local port-
 - Full query execution or schema tree population (T008–T010, T015, T017).
 
 ## Acceptance Criteria
-- [ ] `rustls` builds valid `ClientConfig` for system roots, custom CA, and mTLS without OpenSSL.
-- [ ] `russh` tunnel binds an ephemeral local port, forwards TCP traffic bidirectionally, and drops cleanly on teardown.
-- [ ] `ConnectionModal` parses pasted connection URIs (`postgres://`, `mysql://`, `mongodb://`, `redis://`) into structured fields while routing passwords straight into `SecretBundle` (never keeping plaintext password in SQLite fields).
-- [ ] `Test Connection` returns latency and server version or a sanitized `RiftError`.
+- [x] `rustls` builds valid `ClientConfig` for system roots, custom CA, and mTLS without OpenSSL.
+- [x] `russh` tunnel binds an ephemeral local port, forwards TCP traffic bidirectionally, and drops cleanly on teardown.
+- [x] `ConnectionModal` parses pasted connection URIs (`postgres://`, `mysql://`, `mongodb://`, `redis://`) into structured fields while routing passwords straight into `SecretBundle` (never keeping plaintext password in SQLite fields).
+- [x] `Test Connection` returns latency and server version or a sanitized `RiftError`.
 
 ## Verification & Tests
 - Offline Rust tests: TLS config builder validation (invalid PEM error handling, mode combinations), URI parser round-trips with secret extraction, and loopback TCP tunnel forwarding test with mock `russh` server/channel where feasible.
