@@ -1,0 +1,30 @@
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct AppHealth {
+    pub app_name: &'static str,
+    pub version: &'static str,
+    pub status: &'static str,
+}
+
+#[tauri::command]
+pub fn health_check() -> AppHealth {
+    AppHealth {
+        app_name: "RiftDB",
+        version: env!("CARGO_PKG_VERSION"),
+        status: "ok",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn health_check_returns_expected_metadata() {
+        let health = health_check();
+        assert_eq!(health.app_name, "RiftDB");
+        assert_eq!(health.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(health.status, "ok");
+    }
+}

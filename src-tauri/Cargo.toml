@@ -1,0 +1,23 @@
+[package]
+name = "riftdb"
+version = "0.1.0"
+description = "Local-first, cross-platform desktop database workbench"
+authors = ["David Puente"]
+edition = "2021"
+
+[lib]
+name = "riftdb_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
