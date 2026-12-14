@@ -2,7 +2,7 @@
 | :--- | :--- |
 | **ID** | T013 |
 | **Phase** | Phase 3 — DataGrid, Safe Inline Editing (Staging), Editor & Export |
-| **Status** | `todo` |
+| **Status** | `done` |
 | **Priority** | P1 |
 | **Dependencies** | T004, T009, T010, T011 |
 | **Area** | Both |
@@ -29,10 +29,10 @@ Integrate CodeMirror 6 for SQL editing with dialect- and schema-aware autocomple
 - Visual `EXPLAIN` plan graphs (V2-02).
 
 ## Acceptance Criteria
-- [ ] CodeMirror 6 renders cleanly in both Dark and Light themes and scales immediately when `--code-font-size` changes.
-- [ ] Typing `SELECT u.` after `FROM users u` suggests `users` columns with their data types.
-- [ ] Running a destructive SQL query on a `Prod` or `Staging` connection opens `DestructiveGuardModal` before execution proceeds.
-- [ ] Saved queries and query history persist via IPC and reopen cleanly in new tabs.
+- [x] CodeMirror 6 renders cleanly in both Dark and Light themes and scales immediately when `--code-font-size` changes.
+- [x] Typing `SELECT u.` after `FROM users u` suggests `users` columns with their data types.
+- [x] Running a destructive SQL query on a `Prod` or `Staging` connection opens `DestructiveGuardModal` before execution proceeds.
+- [x] Saved queries and query history persist via IPC and reopen cleanly in new tabs.
 
 ## Verification & Tests
 - Vitest tests for `sqlAutocomplete` alias resolution (`FROM`, `JOIN`, schema-qualified `public.users u`), `QueryEditor` selection extraction, `DestructiveGuardModal` confirmation flow, and saved-query / history store interactions.
