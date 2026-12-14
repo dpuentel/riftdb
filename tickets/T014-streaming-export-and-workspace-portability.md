@@ -2,7 +2,7 @@
 | :--- | :--- |
 | **ID** | T014 |
 | **Phase** | Phase 3 — DataGrid, Safe Inline Editing (Staging), Editor & Export |
-| **Status** | `todo` |
+| **Status** | `done` |
 | **Priority** | P1 |
 | **Dependencies** | T004, T005, T011 |
 | **Area** | Both |
@@ -30,9 +30,9 @@ Implement streaming disk export from Rust (`CSV`, `JSON`, `NDJSON`, `SQL INSERT`
 - Git Sync directory watcher/merge (V2-01).
 
 ## Acceptance Criteria
-- [ ] Exporting 100k+ rows streams in bounded memory in Rust and writes valid `CSV`, `JSON`, `NDJSON`, and `SQL INSERT` files.
-- [ ] Exported workspace JSON passes strict assertion checks verifying zero passwords, SSH keys, passphrases, or `secret_ref` tokens exist in the output.
-- [ ] Re-importing an exported workspace file creates usable connections and saved queries without overwriting existing IDs unexpectedly.
+- [x] Exporting 100k+ rows streams in bounded memory in Rust and writes valid `CSV`, `JSON`, `NDJSON`, and `SQL INSERT` files.
+- [x] Exported workspace JSON passes strict assertion checks verifying zero passwords, SSH keys, passphrases, or `secret_ref` tokens exist in the output.
+- [x] Re-importing an exported workspace file creates usable connections and saved queries without overwriting existing IDs unexpectedly.
 
 ## Verification & Tests
 - Offline Rust tests for every exporter format (`CSV` quoting/newlines, `JSON`, `NDJSON`, `SQL INSERT` escaping and `NULL` handling) writing to tempdir/buffer, plus workspace export/import round-trip tests asserting zero secret fields leak.
