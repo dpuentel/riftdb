@@ -2,7 +2,7 @@
 | :--- | :--- |
 | **ID** | T003 |
 | **Phase** | Phase 1 — Core Desktop Shell, Persistence & Security |
-| **Status** | `todo` |
+| **Status** | `done` |
 | **Priority** | P0 |
 | **Dependencies** | T002 |
 | **Area** | Both |
@@ -32,9 +32,9 @@ Define the 1:1 shared data contracts between Rust and TypeScript—most critical
 - Real SQLite persistence, OS keychain access, or live database drivers.
 
 ## Acceptance Criteria
-- [ ] `CellValue` round-trips 64-bit integers (`"9007199254740993"` > `Number.MAX_SAFE_INTEGER`) and high-precision decimals (`"12345678901234567890.000000123456"`) with zero precision loss between Rust and TypeScript.
-- [ ] ESLint rejects any `@tauri-apps/*` import outside `src/lib/tauri.ts`.
-- [ ] `src/lib/tauri.ts` works seamlessly in both Tauri runtime and browser/Vitest fallback mode.
+- [x] `CellValue` round-trips 64-bit integers (`"9007199254740993"` > `Number.MAX_SAFE_INTEGER`) and high-precision decimals (`"12345678901234567890.000000123456"`) with zero precision loss between Rust and TypeScript.
+- [x] ESLint rejects any `@tauri-apps/*` import outside `src/lib/tauri.ts`.
+- [x] `src/lib/tauri.ts` works seamlessly in both Tauri runtime and browser/Vitest fallback mode.
 
 ## Verification & Tests
 - Rust unit tests verifying `serde_json` serialization/deserialization of every `CellValue` variant, `RiftError`, and `ConnectionProfile`.
