@@ -1,0 +1,255 @@
+export interface AppHealth {
+  app_name: string;
+  version: string;
+  status: string;
+}
+
+export type EngineKind = "postgres" | "mysql" | "mariadb" | "redis" | "mongo";
+
+export type EnvironmentTag = "local" | "dev" | "staging" | "prod";
+
+export type TlsMode =
+  | "disable"
+  | "prefer"
+  | "require"
+  | "verify_ca"
+  | "verify_full";
+
+export interface TlsConfig {
+  mode: TlsMode;
+  ca_cert_path: string | null;
+  client_cert_path: string | null;
+  has_client_key: boolean;
+}
+
+export type SshAuthMethod = "password" | "private_key" | "agent";
+
+export interface SshConfig {
+  enabled: boolean;
+  host: string | null;
+  port: number;
+  username: string | null;
+  auth_method: SshAuthMethod;
+  private_key_path: string | null;
+  known_host_fingerprint: string | null;
+}
+
+export interface ConnectionProfile {
+  id: string;
+  workspace_id: string;
+  folder_id: string | null;
+  name: string;
+  engine: EngineKind;
+  environment: EnvironmentTag;
+  host: string;
+  port: number;
+  database_name: string | null;
+  username: string | null;
+  tls: TlsConfig;
+  ssh: SshConfig;
+  read_only: boolean;
+  secret_ref: string | null;
+  options: Record<string, unknown>;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SaveConnectionPayload {
+  profile: ConnectionProfile;
+  password?: string;
+  ssh_password?: string;
+  ssh_passphrase?: string;
+  ssh_private_key?: string;
+  tls_client_key?: string;
+}
+
+export interface ServerInfo {
+  engine: EngineKind;
+  server_version: string;
+  latency_ms: number;
+  tls_active: boolean;
+  ssh_tunnel_active: boolean;
+}
+
+export interface BytesPreview {
+  preview: string;
+  byte_len: number;
+}
+
+export type CellValue =
+  | { kind: "null" }
+  | { kind: "bool"; value: boolean }
+  | { kind: "int64"; value: string }
+  | { kind: "float64"; value: number }
+  | { kind: "decimal"; value: string }
+  | { kind: "string"; value: string }
+  | { kind: "bytes"; value: BytesPreview }
+  | { kind: "temporal"; value: string }
+  | { kind: "uuid"; value: string }
+  | { kind: "json"; value: string }
+  | { kind: "object_id"; value: string }
+  | { kind: "array"; value: CellValue[] };
+
+export interface ColumnMeta {
+  name: string;
+  data_type: string;
+  nullable: boolean;
+  is_primary_key: boolean;
+  is_foreign_key: boolean;
+  default_value: string | null;
+}
+
+export interface QueryResult {
+  statement_index: number;
+  columns: ColumnMeta[];
+  rows: CellValue[][];
+  affected_rows: number | null;
+  duration_ms: number;
+  truncated: boolean;
+  notices: string[];
+}
+
+export type SafetyClassification = "read_only" | "write" | "destructive";
+
+export interface SafetyAssessment {
+  classification: SafetyClassification;
+  requires_confirmation: boolean;
+  statement_hash: string | null;
+  reason: string | null;
+  matched_statements: string[];
+}
+
+export interface QueryExecutionRequest {
+  connection_id: string;
+  database: string | null;
+  query: string;
+  max_rows: number | null;
+  query_id: string | null;
+  confirmed_destructive_hash: string | null;
+}
+
+export interface QueryExecutionResponse {
+  query_id: string;
+  results: QueryResult[];
+  safety: SafetyAssessment | null;
+}
+
+export type SchemaNodeKind =
+  | "database"
+  | "schema"
+  | "table"
+  | "view"
+  | "materialized_view"
+  | "function"
+  | "collection"
+  | "key_prefix"
+  | "key"
+  | "column"
+  | "index"
+  | "foreign_key";
+
+export interface SchemaNode {
+  id: string;
+  name: string;
+  kind: SchemaNodeKind;
+  detail: string | null;
+  has_children: boolean;
+  metadata: Record<string, unknown> | null;
+}
+
+export interface KeyValuePair {
+  column: string;
+  value: CellValue;
+}
+
+export type StagingOperation =
+  | {
+      kind: "sql_update";
+      table: string;
+      primary_key: KeyValuePair[];
+      column: string;
+      old_value: CellValue;
+      new_value: CellValue;
+    }
+  | {
+      kind: "sql_insert";
+      table: string;
+      values: KeyValuePair[];
+    }
+  | {
+      kind: "sql_delete";
+      table: string;
+      primary_key: KeyValuePair[];
+    }
+  | {
+      kind: "mongo_update";
+      collection: string;
+      document_id: CellValue;
+      patch_ejson: string;
+    }
+  | {
+      kind: "mongo_insert";
+      collection: string;
+      document_ejson: string;
+    }
+  | {
+      kind: "mongo_delete";
+      collection: string;
+      document_id: CellValue;
+    }
+  | {
+      kind: "redis_command";
+      command: string;
+      args: string[];
+    };
+
+export interface Workspace {
+  id: string;
+  name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ConnectionFolder {
+  id: string;
+  workspace_id: string;
+  parent_id: string | null;
+  name: string;
+  sort_order: number;
+}
+
+export interface SavedQuery {
+  id: string;
+  workspace_id: string;
+  connection_id: string | null;
+  folder_name: string | null;
+  title: string;
+  engine: EngineKind;
+  body: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type QueryHistoryStatus = "success" | "error" | "cancelled";
+
+export interface QueryHistoryEntry {
+  id: string;
+  workspace_id: string;
+  connection_id: string | null;
+  engine: EngineKind;
+  database_name: string | null;
+  body: string;
+  duration_ms: number;
+  row_count: number | null;
+  status: QueryHistoryStatus;
+  error_summary: string | null;
+  executed_at: string;
+}
+
+export interface RiftErrorPayload {
+  code: string;
+  message: string;
+  retryable: boolean;
+  statement_hash: string | null;
+}
