@@ -2,7 +2,7 @@
 | :--- | :--- |
 | **ID** | T018 |
 | **Phase** | Phase 4 — NoSQL Engines (MongoDB & Redis) |
-| **Status** | `todo` |
+| **Status** | `done` |
 | **Priority** | P1 |
 | **Dependencies** | T013, T017 |
 | **Area** | Both |
@@ -31,9 +31,9 @@ Build the Redis frontend experience: delimiter-grouped prefix tree browser with 
 - Pub/Sub real-time stream monitor.
 
 ## Acceptance Criteria
-- [ ] Prefix tree renders hierarchical folders from flat `SCAN` keys without blocking UI.
-- [ ] Users can inspect and stage edits to `String`, `Hash`, `List`, `Set`, `ZSet`, and `TTL` and preview exact Redis commands in `StagingDrawer` before running them.
-- [ ] Redis Console autocompletes commands and respects `Read-Only` and `DestructiveGuardModal`.
+- [x] Prefix tree renders hierarchical folders from flat `SCAN` keys without blocking UI.
+- [x] Users can inspect and stage edits to `String`, `Hash`, `List`, `Set`, `ZSet`, and `TTL` and preview exact Redis commands in `StagingDrawer` before running them.
+- [x] Redis Console autocompletes commands and respects `Read-Only` and `DestructiveGuardModal`.
 
 ## Verification & Tests
 - Vitest + Testing Library tests for: prefix tree grouping algorithm, `RedisInspector` rendering across all 6 data types, TTL formatting (`No expiry` vs `tabular-nums` seconds), Redis command autocomplete, and staging command preview generation.
