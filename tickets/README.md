@@ -40,7 +40,7 @@ Incremental engineering roadmap for **RiftDB** (`com.riftdb.app`).
 | ID | Title | Area | Priority | Status | Dependencies |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | [T011](./T011-virtualized-datagrid-multi-result-and-ddl-view.md) | Virtualized DataGrid, Multi-Result bar, Cell Inspector & Structure/DDL view | Frontend | P0 | `done` | T006, T009, T010 |
-| [T012](./T012-sql-inline-editing-staging-and-preview.md) | SQL inline cell/row editing with Staging Drawer, SQL preview & transactional commit | Both | P0 | `todo` | T009, T010, T011 |
+| [T012](./T012-sql-inline-editing-staging-and-preview.md) | SQL inline cell/row editing with Staging Drawer, SQL preview & transactional commit | Both | P0 | `done` | T009, T010, T011 |
 | [T013](./T013-codemirror-sql-editor-autocomplete-and-history.md) | CodeMirror 6 SQL editor, schema-aware autocomplete, formatting & query history | Both | P1 | `todo` | T004, T009, T010, T011 |
 | [T014](./T014-streaming-export-and-workspace-portability.md) | Streaming disk export (`CSV`/`JSON`/`NDJSON`/`SQL INSERT`) & sanitized workspace JSON I/O | Both | P1 | `todo` | T004, T005, T011 |
 
