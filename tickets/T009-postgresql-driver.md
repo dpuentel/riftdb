@@ -2,7 +2,7 @@
 | :--- | :--- |
 | **ID** | T009 |
 | **Phase** | Phase 2 — Secure Networking (TLS/SSH) & SQL Engines |
-| **Status** | `todo` |
+| **Status** | `done` |
 | **Priority** | P0 |
 | **Dependencies** | T008 |
 | **Area** | Rust |
@@ -28,10 +28,10 @@ Implement the full PostgreSQL `EngineDriver` using `tokio-postgres`, `deadpool-p
 - DataGrid UI rendering (T011) and SQL staging executor/UI (T012).
 
 ## Acceptance Criteria
-- [ ] All PostgreSQL scalar, temporal, JSONB, UUID, array, and `BYTEA` types map cleanly into `CellValue` without panicking or losing 64-bit/decimal precision.
-- [ ] Identifier quoting helper safely handles mixed-case, spaces, and quotes in schema/table/column names.
-- [ ] `CancelToken` cancels an in-flight long-running query cleanly.
-- [ ] Introspection queries retrieve schemas, tables, views, columns, PKs, FKs, and indexes.
+- [x] All PostgreSQL scalar, temporal, JSONB, UUID, array, and `BYTEA` types map cleanly into `CellValue` without panicking or losing 64-bit/decimal precision.
+- [x] Identifier quoting helper safely handles mixed-case, spaces, and quotes in schema/table/column names.
+- [x] `CancelToken` cancels an in-flight long-running query cleanly.
+- [x] Introspection queries retrieve schemas, tables, views, columns, PKs, FKs, and indexes.
 
 ## Verification & Tests
 - Offline Rust unit tests for identifier quoting, `CellValue` conversion helpers, DDL assembly formatting, and pagination SQL builder (`ORDER BY` + `LIMIT`/`OFFSET` sanitization).

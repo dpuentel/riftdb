@@ -32,7 +32,7 @@ Incremental engineering roadmap for **RiftDB** (`com.riftdb.app`).
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | [T007](./T007-rust-tls-ssh-tunnel-and-connection-modal.md) | Native Rust `rustls` TLS/mTLS & `russh` SSH tunnel + Connection Modal | Both | P0 | `done` | T005, T006 |
 | [T008](./T008-engine-driver-trait-sessions-and-safety-guard.md) | `EngineDriver` trait, session/cancellation registry & `sqlparser` safety guard | Rust | P0 | `done` | T003, T007 |
-| [T009](./T009-postgresql-driver.md) | PostgreSQL driver (`tokio-postgres`), introspection, multi-statement & CancelToken | Rust | P0 | `todo` | T008 |
+| [T009](./T009-postgresql-driver.md) | PostgreSQL driver (`tokio-postgres`), introspection, multi-statement & CancelToken | Rust | P0 | `done` | T008 |
 | [T010](./T010-mysql-and-mariadb-driver.md) | MySQL & MariaDB driver (`mysql_async`), introspection & `KILL QUERY` | Rust | P0 | `todo` | T008 |
 
 ## Phase 3 — DataGrid, Safe Inline Editing (Staging), Editor & Export
