@@ -24,7 +24,7 @@ Incremental engineering roadmap for **RiftDB** (`com.riftdb.app`).
 | [T003](./T003-ipc-bridge-and-shared-contracts.md) | Centralized IPC bridge (`src/lib/tauri.ts`) & shared Rust/TS contracts | Both | P0 | `done` | T002 |
 | [T004](./T004-local-sqlite-storage-and-migrations.md) | Local SQLite storage (`rusqlite` bundled) & schema migrations | Rust | P0 | `done` | T003 |
 | [T005](./T005-secrets-vault-and-zero-leak-guards.md) | Secrets vault (OS Keychain + AES-256-GCM/Argon2id fallback) & zero-leak guards | Rust | P0 | `done` | T003, T004 |
-| [T006](./T006-ide-shell-design-system-and-command-palette.md) | IDE Shell, Design System tokens, Command Palette & Shortcut Registry | Frontend | P0 | `todo` | T003 |
+| [T006](./T006-ide-shell-design-system-and-command-palette.md) | IDE Shell, Design System tokens, Command Palette & Shortcut Registry | Frontend | P0 | `done` | T003 |
 
 ## Phase 2 — Secure Networking (TLS/SSH) & SQL Engines
 
