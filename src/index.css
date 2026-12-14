@@ -1,0 +1,104 @@
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
+@import "tailwindcss";
+
+:root {
+  --ui-font-size: 13px;
+  --code-font-size: 13px;
+  --font-ui: "Inter Variable", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-base: #09090b;
+  --bg-surface: #121316;
+  --bg-elevated: #18191d;
+  --border-subtle: #27272a;
+  --border-strong: #3f3f46;
+  --text-primary: #f4f4f5;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+
+  --accent: #22d3ee;
+  --accent-hover: #06b6d4;
+  --accent-soft: rgba(34, 211, 238, 0.12);
+  --accent-fg: #09090b;
+
+  --status-success: #34d399;
+  --status-warning: #fbbf24;
+  --status-info: #60a5fa;
+  --status-danger: #f87171;
+  --status-alt: #e879f9;
+
+  --engine-postgres: #60a5fa;
+  --engine-mysql: #fbbf24;
+  --engine-mariadb: #e879f9;
+  --engine-mongo: #34d399;
+  --engine-redis: #f87171;
+
+  --env-local: #71717a;
+  --env-dev: #34d399;
+  --env-staging: #fbbf24;
+  --env-prod: #f87171;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg-base: #fafafa;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f4f4f5;
+  --border-subtle: #e4e4e7;
+  --border-strong: #d4d4d8;
+  --text-primary: #09090b;
+  --text-secondary: #52525b;
+  --text-muted: #71717a;
+
+  --accent: #0891b2;
+  --accent-hover: #0e7490;
+  --accent-soft: rgba(8, 145, 178, 0.1);
+  --accent-fg: #ffffff;
+
+  --status-success: #059669;
+  --status-warning: #d97706;
+  --status-info: #2563eb;
+  --status-danger: #dc2626;
+  --status-alt: #c026d3;
+
+  --engine-postgres: #2563eb;
+  --engine-mysql: #d97706;
+  --engine-mariadb: #c026d3;
+  --engine-mongo: #059669;
+  --engine-redis: #dc2626;
+
+  --env-local: #71717a;
+  --env-dev: #059669;
+  --env-staging: #d97706;
+  --env-prod: #dc2626;
+}
+
+html {
+  font-size: var(--ui-font-size);
+  font-family: var(--font-ui);
+  background-color: var(--bg-base);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background-color: var(--bg-base);
+  color: var(--text-primary);
+}
+
+code,
+pre,
+.font-mono {
+  font-family: var(--font-mono);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
