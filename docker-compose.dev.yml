@@ -1,0 +1,80 @@
+# Opt-in local 5-engine integration environment for RiftDB.
+# Offline unit tests (`pnpm test`, `cargo test`) MUST NEVER depend on these services.
+# Usage:
+#   docker compose -f docker-compose.dev.yml up -d
+#   $env:RIFTDB_INTEGRATION = "1"
+#   cargo test --manifest-path src-tauri/Cargo.toml -- --ignored
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: riftdb-dev-postgres
+    environment:
+      POSTGRES_USER: riftdb
+      POSTGRES_PASSWORD: riftdb_dev_password
+      POSTGRES_DB: riftdb_test
+    ports:
+      - "15432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U riftdb -d riftdb_test"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mysql:
+    image: mysql:8.4
+    container_name: riftdb-dev-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: riftdb_root_password
+      MYSQL_USER: riftdb
+      MYSQL_PASSWORD: riftdb_dev_password
+      MYSQL_DATABASE: riftdb_test
+    ports:
+      - "13306:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-priftdb_root_password"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  mariadb:
+    image: mariadb:11.4
+    container_name: riftdb-dev-mariadb
+    environment:
+      MARIADB_ROOT_PASSWORD: riftdb_root_password
+      MARIADB_USER: riftdb
+      MARIADB_PASSWORD: riftdb_dev_password
+      MARIADB_DATABASE: riftdb_test
+    ports:
+      - "13307:3306"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: riftdb-dev-redis
+    command: ["redis-server", "--requirepass", "riftdb_dev_password"]
+    ports:
+      - "16379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "riftdb_dev_password", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mongo:
+    image: mongo:8.0
+    container_name: riftdb-dev-mongo
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: riftdb
+      MONGO_INITDB_ROOT_PASSWORD: riftdb_dev_password
+    ports:
+      - "27018:27017"
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 10

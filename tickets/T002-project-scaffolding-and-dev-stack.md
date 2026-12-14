@@ -2,7 +2,7 @@
 | :--- | :--- |
 | **ID** | T002 |
 | **Phase** | Phase 0 — Foundation & Documentation |
-| **Status** | `todo` |
+| **Status** | `done` |
 | **Priority** | P0 |
 | **Dependencies** | T001 |
 | **Area** | Both |
@@ -27,11 +27,11 @@ Initialize a minimal, cleanly configured Tauri v2 + Rust + React 19 + TypeScript
 - Implementing database drivers, SQLite schema, secrets vault, or full IDE layout.
 
 ## Acceptance Criteria
-- [ ] `pnpm install` completes cleanly and `pnpm build`, `pnpm typecheck`, `pnpm lint`, and `pnpm test` pass offline with a minimal smoke test.
-- [ ] `cargo check --manifest-path src-tauri/Cargo.toml` and `cargo test --manifest-path src-tauri/Cargo.toml` pass offline.
-- [ ] `src-tauri/tauri.conf.json` configures `identifier: "com.riftdb.app"` and `dragDropEnabled: false`.
-- [ ] Bundled `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono` load locally in Vite build output.
-- [ ] `docker-compose.dev.yml` defines valid services and healthchecks for all 5 engines.
+- [x] `pnpm install` completes cleanly and `pnpm build`, `pnpm typecheck`, `pnpm lint`, and `pnpm test` pass offline with a minimal smoke test.
+- [x] `cargo check --manifest-path src-tauri/Cargo.toml` and `cargo test --manifest-path src-tauri/Cargo.toml` pass offline.
+- [x] `src-tauri/tauri.conf.json` configures `identifier: "com.riftdb.app"` and `dragDropEnabled: false`.
+- [x] Bundled `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono` load locally in Vite build output.
+- [x] `docker-compose.dev.yml` defines valid services and healthchecks for all 5 engines. (Note: `docker compose config` validation was skipped in sandbox because Docker CLI cannot start inside the sandbox.)
 
 ## Verification & Tests
 - Run `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm build`.

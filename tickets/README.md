@@ -15,7 +15,7 @@ Incremental engineering roadmap for **RiftDB** (`com.riftdb.app`).
 | ID | Title | Area | Priority | Status | Dependencies |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | [T001](./T001-foundation-docs-and-ticket-board.md) | Foundation docs (`BRANDING.md`, `DESIGN.md`, `AGENTS.md`) & ticket board | Docs | P0 | `done` | — |
-| [T002](./T002-project-scaffolding-and-dev-stack.md) | Project scaffolding (Tauri v2 + React 19 + Vite + Tailwind v4 + Cargo + Docker dev) | Both | P0 | `todo` | T001 |
+| [T002](./T002-project-scaffolding-and-dev-stack.md) | Project scaffolding (Tauri v2 + React 19 + Vite + Tailwind v4 + Cargo + Docker dev) | Both | P0 | `done` | T001 |
 
 ## Phase 1 — Core Desktop Shell, Persistence & Security
 
