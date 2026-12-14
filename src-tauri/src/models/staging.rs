@@ -42,5 +42,7 @@ pub enum StagingOperation {
     RedisCommand {
         command: String,
         args: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        db: Option<u8>,
     },
 }

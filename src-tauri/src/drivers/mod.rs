@@ -2,6 +2,7 @@ pub mod cancellation;
 pub mod mongo;
 pub mod mysql;
 pub mod postgres;
+pub mod redis;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -14,7 +15,8 @@ use tokio::sync::RwLock;
 use crate::error::{RiftError, RiftResult};
 use crate::models::{
     ConnectionProfile, EngineKind, QueryExecutionRequest, QueryExecutionResponse, QueryResult,
-    SchemaNode, ServerInfo, StagingOperation, TablePageRequest, TableStructure,
+    RedisKeyInspection, RedisScanRequest, RedisScanResponse, SchemaNode, ServerInfo,
+    StagingOperation, TablePageRequest, TableStructure,
 };
 use crate::safety;
 use crate::secrets::SecretBundle;
@@ -47,6 +49,23 @@ pub trait EngineDriver: Send + Sync {
         request: &TablePageRequest,
     ) -> RiftResult<QueryResult>;
     async fn apply_staged_ops(&self, ops: &[StagingOperation]) -> RiftResult<u64>;
+    async fn redis_scan_keys(&self, _request: &RedisScanRequest) -> RiftResult<RedisScanResponse> {
+        Err(RiftError::Unsupported(format!(
+            "Redis SCAN is not supported on {:?}.",
+            self.engine()
+        )))
+    }
+    async fn redis_inspect_key(
+        &self,
+        _db: u8,
+        _key: &str,
+        _max_items: usize,
+    ) -> RiftResult<RedisKeyInspection> {
+        Err(RiftError::Unsupported(format!(
+            "Redis key inspection is not supported on {:?}.",
+            self.engine()
+        )))
+    }
     async fn close(&self) -> RiftResult<()>;
 }
 
@@ -88,6 +107,7 @@ impl ConnectionManager {
         manager.register_factory(EngineKind::Mysql, mysql::MysqlDriver::factory());
         manager.register_factory(EngineKind::Mariadb, mysql::MysqlDriver::factory());
         manager.register_factory(EngineKind::Mongo, mongo::MongoDriver::factory());
+        manager.register_factory(EngineKind::Redis, redis::RedisDriver::factory());
         manager
     }
 

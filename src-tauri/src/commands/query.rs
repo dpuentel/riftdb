@@ -3,7 +3,8 @@ use tauri::State;
 use crate::error::RiftResult;
 use crate::models::{
     utc_now_rfc3339, QueryExecutionRequest, QueryExecutionResponse, QueryHistoryEntry,
-    QueryHistoryStatus, QueryResult, SchemaNode, StagingOperation, TablePageRequest, TableStructure,
+    QueryHistoryStatus, QueryResult, RedisKeyInspection, RedisScanRequest, RedisScanResponse,
+    SchemaNode, StagingOperation, TablePageRequest, TableStructure,
 };
 use crate::secrets::sanitize_with_bundle;
 use crate::state::AppState;
@@ -239,4 +240,43 @@ pub async fn apply_staged_changes(
             Err(err)
         }
     }
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn redis_scan_keys(
+    state: State<'_, AppState>,
+    request: RedisScanRequest,
+) -> RiftResult<RedisScanResponse> {
+    let profile = state.store.get_connection(&request.connection_id)?;
+    let bundle = match profile.secret_ref.as_deref() {
+        Some(secret_ref) => state.secrets.get(secret_ref)?,
+        None => None,
+    };
+    let driver = state
+        .connections
+        .get_or_connect(&profile, bundle.as_ref(), None)
+        .await?;
+    driver.redis_scan_keys(&request).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn redis_inspect_key(
+    state: State<'_, AppState>,
+    connection_id: String,
+    db: u8,
+    key: String,
+    max_items: Option<usize>,
+) -> RiftResult<RedisKeyInspection> {
+    let profile = state.store.get_connection(&connection_id)?;
+    let bundle = match profile.secret_ref.as_deref() {
+        Some(secret_ref) => state.secrets.get(secret_ref)?,
+        None => None,
+    };
+    let driver = state
+        .connections
+        .get_or_connect(&profile, bundle.as_ref(), None)
+        .await?;
+    driver
+        .redis_inspect_key(db, &key, max_items.unwrap_or(500))
+        .await
 }

@@ -1,6 +1,7 @@
 pub mod cell;
 pub mod connection;
 pub mod query;
+pub mod redis;
 pub mod schema;
 pub mod staging;
 pub mod workspace;
@@ -13,6 +14,10 @@ pub use connection::{
 pub use query::{
     ColumnMeta, QueryExecutionRequest, QueryExecutionResponse, QueryResult, SafetyAssessment,
     SafetyClassification,
+};
+pub use redis::{
+    RedisHashEntry, RedisKeyInspection, RedisKeyType, RedisKeyValue, RedisScanRequest,
+    RedisScanResponse, RedisScannedKey, RedisStreamEntry, RedisZSetEntry,
 };
 pub use schema::{
     ForeignKeyMeta, IndexMeta, SchemaNode, SchemaNodeKind, SortDirection, TablePageRequest,

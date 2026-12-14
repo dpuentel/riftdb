@@ -1,4 +1,5 @@
 pub mod mongo;
+pub mod redis;
 pub mod sql;
 
 use crate::error::{RiftError, RiftResult};
@@ -16,7 +17,7 @@ pub fn assess_query(
             sql::classify_sql(engine, query)
         }
         EngineKind::Mongo => mongo::classify_mongo(query),
-        EngineKind::Redis => classify_redis_baseline(query),
+        EngineKind::Redis => redis::classify_redis(query),
     };
 
     let requires_confirmation = classification == SafetyClassification::Destructive
@@ -67,32 +68,6 @@ pub fn enforce_safety(
     }
 
     Ok(assessment)
-}
-
-fn classify_redis_baseline(query: &str) -> (SafetyClassification, Vec<String>, Option<String>) {
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
-        return (SafetyClassification::ReadOnly, Vec::new(), None);
-    }
-    let cmd = trimmed
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_uppercase();
-    match cmd.as_str() {
-        "PING" | "ECHO" | "GET" | "MGET" | "EXISTS" | "TTL" | "PTTL" | "TYPE" | "SCAN"
-        | "HGET" | "HGETALL" | "HMGET" | "HSCAN" | "HLEN" | "LRANGE" | "LLEN" | "LINDEX"
-        | "SMEMBERS" | "SISMEMBER" | "SCARD" | "SSCAN" | "ZRANGE" | "ZRANGEBYSCORE" | "ZSCORE"
-        | "ZCARD" | "ZSCAN" | "XRANGE" | "XLEN" | "INFO" | "DBSIZE" | "SELECT" => {
-            (SafetyClassification::ReadOnly, Vec::new(), None)
-        }
-        "FLUSHDB" | "FLUSHALL" | "SWAPDB" | "SHUTDOWN" => (
-            SafetyClassification::Destructive,
-            vec![trimmed.to_string()],
-            Some(format!("Destructive Redis command '{cmd}' detected.")),
-        ),
-        _ => (SafetyClassification::Write, vec![trimmed.to_string()], None),
-    }
 }
 
 #[cfg(test)]

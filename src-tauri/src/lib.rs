@@ -58,6 +58,8 @@ pub fn run() {
             commands::query::disconnect_connection,
             commands::query::preview_staged_changes,
             commands::query::apply_staged_changes,
+            commands::query::redis_scan_keys,
+            commands::query::redis_inspect_key,
             commands::export::export_dataset,
             commands::export::cancel_export,
         ])

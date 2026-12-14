@@ -490,10 +490,12 @@ mod tests {
             .await
             .expect("commit succeeds");
         assert_eq!(total, 3);
-        let log_ok = events_ok.lock().unwrap();
-        assert_eq!(log_ok.first().map(String::as_str), Some("BEGIN"));
-        assert_eq!(log_ok.last().map(String::as_str), Some("COMMIT"));
-        assert!(!log_ok.contains(&"ROLLBACK".to_string()));
+        {
+            let log_ok = events_ok.lock().unwrap();
+            assert_eq!(log_ok.first().map(String::as_str), Some("BEGIN"));
+            assert_eq!(log_ok.last().map(String::as_str), Some("COMMIT"));
+            assert!(!log_ok.contains(&"ROLLBACK".to_string()));
+        }
 
         // Failure on 2nd of 3 statements triggers ROLLBACK and never reaches 3rd statement or COMMIT
         let events_fail = Arc::new(Mutex::new(Vec::new()));
@@ -507,10 +509,12 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, RiftError::QueryExecution(_)));
-        let log_fail = events_fail.lock().unwrap();
-        assert_eq!(log_fail.len(), 4); // BEGIN, EXEC:0, EXEC:1, ROLLBACK
-        assert_eq!(log_fail.last().map(String::as_str), Some("ROLLBACK"));
-        assert!(!log_fail.contains(&"COMMIT".to_string()));
+        {
+            let log_fail = events_fail.lock().unwrap();
+            assert_eq!(log_fail.len(), 4); // BEGIN, EXEC:0, EXEC:1, ROLLBACK
+            assert_eq!(log_fail.last().map(String::as_str), Some("ROLLBACK"));
+            assert!(!log_fail.contains(&"COMMIT".to_string()));
+        }
 
         // Stale row mismatch (affected = 0) rolls back cleanly
         let events_stale = Arc::new(Mutex::new(Vec::new()));

@@ -1,4 +1,5 @@
 pub mod mongo;
+pub mod redis;
 pub mod sql;
 
 use crate::error::{RiftError, RiftResult};
@@ -10,9 +11,7 @@ pub fn preview_staged_batch(engine: EngineKind, ops: &[StagingOperation]) -> Rif
             sql::preview_sql_batch(engine, ops)
         }
         EngineKind::Mongo => mongo::preview_mongo_batch(ops),
-        EngineKind::Redis => Err(RiftError::Unsupported(format!(
-            "Staging preview for {engine:?} is not yet supported."
-        ))),
+        EngineKind::Redis => redis::preview_redis_batch(ops),
     }
 }
 
@@ -42,7 +41,7 @@ pub fn enforce_staging_safety(
         matches!(
             op,
             StagingOperation::SqlDelete { .. } | StagingOperation::MongoDelete { .. }
-        )
+        ) || redis::redis_op_requires_confirmation(op)
     });
 
     if has_delete && matches!(profile.environment, EnvironmentTag::Staging | EnvironmentTag::Prod)
