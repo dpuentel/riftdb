@@ -2,7 +2,7 @@
 | :--- | :--- |
 | **ID** | T017 |
 | **Phase** | Phase 4 — NoSQL Engines (MongoDB & Redis) |
-| **Status** | `todo` |
+| **Status** | `done` |
 | **Priority** | P0 |
 | **Dependencies** | T008 |
 | **Area** | Rust |
@@ -29,9 +29,9 @@ Implement the Redis `EngineDriver` using async `redis` (with `rustls` / SSH tunn
 - Frontend prefix tree and typed editor UI (T018).
 
 ## Acceptance Criteria
-- [ ] Key browsing uses `SCAN` exclusively (verifiable via code search and unit tests).
-- [ ] All 6 core Redis types (`String`, `Hash`, `List`, `Set`, `ZSet`, `Stream`) decode cleanly into structured inspector payloads with TTL and size metadata.
-- [ ] Command tokenizer and safety classifier accurately block mutating commands in `Read-Only` mode and guard `FLUSHDB`/`FLUSHALL` on `Staging`/`Prod`.
+- [x] Key browsing uses `SCAN` exclusively (verifiable via code search and unit tests).
+- [x] All 6 core Redis types (`String`, `Hash`, `List`, `Set`, `ZSet`, `Stream`) decode cleanly into structured inspector payloads with TTL and size metadata.
+- [x] Command tokenizer and safety classifier accurately block mutating commands in `Read-Only` mode and guard `FLUSHDB`/`FLUSHALL` on `Staging`/`Prod`.
 
 ## Verification & Tests
 - Offline Rust unit tests for: prefix tree builder from flat key lists, Redis command tokenizer (quoted strings, escaped quotes), command safety classification (`ReadOnly` vs `Write` vs `Destructive`), and RESP value formatting.
