@@ -2,7 +2,7 @@
 | :--- | :--- |
 | **ID** | T008 |
 | **Phase** | Phase 2 — Secure Networking (TLS/SSH) & SQL Engines |
-| **Status** | `todo` |
+| **Status** | `done` |
 | **Priority** | P0 |
 | **Dependencies** | T003, T007 |
 | **Area** | Rust |
@@ -34,10 +34,10 @@ Define the unified async `EngineDriver` trait, `ConnectionManager` (pooling + ta
 - Concrete PostgreSQL, MySQL, MongoDB, and Redis driver implementations (T009, T010, T015, T017).
 
 ## Acceptance Criteria
-- [ ] `sqlparser` classifier handles multi-statement batches, comments, CTEs (`WITH ... SELECT` vs `WITH ... DELETE`), and string literals containing keywords (`SELECT 'DROP TABLE x'`) without false positives.
-- [ ] `ReadOnly` connections reject mutating queries at the Rust command boundary even if invoked directly via IPC.
-- [ ] `Staging`/`Prod` destructive statements require an explicit statement-hash confirmation token before execution.
-- [ ] `cancel_query(query_id)` removes and triggers the active handle safely without deadlocks.
+- [x] `sqlparser` classifier handles multi-statement batches, comments, CTEs (`WITH ... SELECT` vs `WITH ... DELETE`), and string literals containing keywords (`SELECT 'DROP TABLE x'`) without false positives.
+- [x] `ReadOnly` connections reject mutating queries at the Rust command boundary even if invoked directly via IPC.
+- [x] `Staging`/`Prod` destructive statements require an explicit statement-hash confirmation token before execution.
+- [x] `cancel_query(query_id)` removes and triggers the active handle safely without deadlocks.
 
 ## Verification & Tests
 - Comprehensive offline Rust unit tests for `safety` across PG and MySQL dialects (CTEs, comments, `DELETE` with/without `WHERE`, `UPDATE` with/without `WHERE`, `DROP`, `TRUNCATE`, multi-statement batches where 2nd statement is destructive) and `ConnectionManager` cancellation registry concurrency tests.
