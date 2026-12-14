@@ -1,0 +1,857 @@
+import {
+  columnResizingFeature,
+  columnSizingFeature,
+  createColumnHelper,
+  tableFeatures,
+  useTable,
+} from "@tanstack/react-table";
+import {
+  observeElementRect as defaultObserveElementRect,
+  useVirtualizer,
+  type Rect,
+  type Virtualizer,
+} from "@tanstack/react-virtual";
+import { ArrowDown, ArrowUp, ArrowUpDown, Copy, Eye } from "lucide-react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
+import { formatCellValue, isNumericCell } from "@/lib/cellFormat";
+import {
+  copyTextToClipboard,
+  formatCellForClipboard,
+  serializeRowsAsCsv,
+  serializeRowsAsJson,
+  serializeRowsAsMarkdown,
+  serializeRowsAsSqlInsert,
+} from "@/lib/formatters";
+import { useToastStore } from "@/stores";
+import type {
+  CellValue,
+  ColumnMeta,
+  EngineKind,
+  QueryResult,
+  SortDirection,
+} from "@/types";
+
+const gridFeatures = tableFeatures({
+  columnSizingFeature,
+  columnResizingFeature,
+});
+
+const columnHelper = createColumnHelper<typeof gridFeatures, CellValue[]>();
+
+const ROW_GUTTER_WIDTH = 56;
+const ROW_HEIGHT = 28;
+const LONG_TEXT_THRESHOLD = 64;
+const FALLBACK_VIEWPORT: Rect = { width: 1200, height: 420 };
+
+function observeViewportRect<
+  TScrollElement extends Element,
+  TItemElement extends Element,
+>(
+  instance: Virtualizer<TScrollElement, TItemElement>,
+  cb: (rect: Rect) => void,
+) {
+  return defaultObserveElementRect(instance, (rect) => {
+    cb(rect.width === 0 && rect.height === 0 ? FALLBACK_VIEWPORT : rect);
+  });
+}
+
+export interface SelectedCellTarget {
+  rowIndex: number;
+  colIndex: number;
+  column: ColumnMeta;
+  value: CellValue;
+}
+
+interface CellCoord {
+  row: number;
+  col: number;
+}
+
+interface SelectionBounds {
+  minRow: number;
+  maxRow: number;
+  minCol: number;
+  maxCol: number;
+}
+
+interface ContextMenuState {
+  x: number;
+  y: number;
+  row: number;
+  col: number;
+}
+
+export interface DataGridProps {
+  result: QueryResult;
+  engine?: EngineKind | null;
+  tableName?: string;
+  sortColumn?: string | null;
+  sortDirection?: SortDirection | null;
+  onSort?: (columnName: string) => void;
+  selectedCell?: SelectedCellTarget | null;
+  onSelectCell?: (target: SelectedCellTarget) => void;
+  onInspectCell?: (target: SelectedCellTarget) => void;
+}
+
+function estimateColumnWidth(col: ColumnMeta): number {
+  const headerWeight = (col.name.length + col.data_type.length) * 7 + 44;
+  return Math.max(120, Math.min(280, headerWeight));
+}
+
+function normalizeBounds(
+  anchor: CellCoord,
+  focus: CellCoord,
+): SelectionBounds {
+  return {
+    minRow: Math.min(anchor.row, focus.row),
+    maxRow: Math.max(anchor.row, focus.row),
+    minCol: Math.min(anchor.col, focus.col),
+    maxCol: Math.max(anchor.col, focus.col),
+  };
+}
+
+function isTruncatableCell(cell: CellValue): boolean {
+  if (cell.kind === "bytes" || cell.kind === "json" || cell.kind === "array") {
+    return true;
+  }
+  return formatCellValue(cell).length > LONG_TEXT_THRESHOLD;
+}
+
+function CellDisplay({ cell }: { cell: CellValue }) {
+  if (cell.kind === "null") {
+    return (
+      <span
+        data-cell-kind="null"
+        className="inline-flex items-center rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0 font-mono text-[10px] italic text-[var(--text-muted)]"
+      >
+        NULL
+      </span>
+    );
+  }
+
+  if (cell.kind === "bool") {
+    return (
+      <span
+        data-cell-kind="bool"
+        className={`inline-flex items-center rounded px-1.5 py-0 font-mono text-[11px] ${
+          cell.value
+            ? "bg-[var(--status-success-soft)] text-[var(--status-success)]"
+            : "bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+        }`}
+      >
+        {cell.value ? "true" : "false"}
+      </span>
+    );
+  }
+
+  if (cell.kind === "bytes") {
+    return (
+      <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-[var(--text-secondary)]">
+        <span className="truncate">{cell.value.preview}</span>
+        <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1 text-[10px] text-[var(--text-muted)]">
+          {cell.value.byte_len}B
+        </span>
+      </span>
+    );
+  }
+
+  return (
+    <span className="block min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
+      {formatCellValue(cell)}
+    </span>
+  );
+}
+
+export function DataGrid({
+  result,
+  engine = null,
+  tableName = "results",
+  sortColumn = null,
+  sortDirection = null,
+  onSort,
+  selectedCell = null,
+  onSelectCell,
+  onInspectCell,
+}: DataGridProps) {
+  const pushToast = useToastStore((s) => s.pushToast);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const [liveStatus, setLiveStatus] = useState("");
+  const [anchorCell, setAnchorCell] = useState<CellCoord | null>(null);
+  const [activeCell, setActiveCell] = useState<CellCoord | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+
+  const defaultSizing = useMemo(() => {
+    const map: Record<string, number> = {};
+    result.columns.forEach((col, idx) => {
+      map[`col_${idx}`] = estimateColumnWidth(col);
+    });
+    return map;
+  }, [result.columns]);
+
+  const columns = useMemo(
+    () =>
+      result.columns.map((col, idx) =>
+        columnHelper.accessor(
+          (row): unknown => row[idx] ?? ({ kind: "null" } as const),
+          {
+            id: `col_${idx}`,
+            header: () => col.name,
+            size: defaultSizing[`col_${idx}`] ?? 160,
+            minSize: 72,
+            maxSize: 900,
+          },
+        ),
+      ),
+    [result.columns, defaultSizing],
+  );
+
+  const table = useTable(
+    {
+      features: gridFeatures,
+      data: result.rows,
+      columns,
+      columnResizeMode: "onChange",
+      initialState: {
+        columnSizing: defaultSizing,
+      },
+    },
+    (state) => ({
+      columnSizing: state.columnSizing,
+      columnResizing: state.columnResizing,
+    }),
+  );
+
+  const tableRows = table.getRowModel().rows;
+  const leafColumns = table.getAllLeafColumns();
+  const columnSizing = table.state.columnSizing;
+
+  const rowVirtualizer = useVirtualizer({
+    count: tableRows.length,
+    getScrollElement: () => scrollContainerRef.current,
+    estimateSize: () => ROW_HEIGHT,
+    overscan: 8,
+    initialRect: FALLBACK_VIEWPORT,
+    observeElementRect: observeViewportRect,
+  });
+
+  const colVirtualizer = useVirtualizer({
+    horizontal: true,
+    count: leafColumns.length,
+    getScrollElement: () => scrollContainerRef.current,
+    estimateSize: (index) => {
+      const col = leafColumns[index];
+      if (!col) return 160;
+      return columnSizing[col.id] ?? col.getSize();
+    },
+    overscan: 4,
+    initialRect: FALLBACK_VIEWPORT,
+    observeElementRect: observeViewportRect,
+  });
+
+  useEffect(() => {
+    colVirtualizer.measure();
+  }, [colVirtualizer, columnSizing, leafColumns.length]);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const handleOutside = () => setContextMenu(null);
+    const handleEsc = (ev: globalThis.KeyboardEvent) => {
+      if (ev.key === "Escape") setContextMenu(null);
+    };
+    window.addEventListener("pointerdown", handleOutside);
+    window.addEventListener("keydown", handleEsc);
+    return () => {
+      window.removeEventListener("pointerdown", handleOutside);
+      window.removeEventListener("keydown", handleEsc);
+    };
+  }, [contextMenu]);
+
+  useEffect(() => {
+    setAnchorCell(null);
+    setActiveCell(null);
+    setContextMenu(null);
+  }, [result]);
+
+  useEffect(() => {
+    if (!onSort) return;
+    if (sortColumn && sortDirection) {
+      const dirLabel = sortDirection === "asc" ? "ascending" : "descending";
+      setLiveStatus(
+        `Sorted by ${sortColumn}, ${dirLabel}, ${result.rows.length} rows`,
+      );
+    }
+  }, [onSort, sortColumn, sortDirection, result.rows.length]);
+
+  const selectionBounds = useMemo(() => {
+    if (activeCell && anchorCell) {
+      return normalizeBounds(anchorCell, activeCell);
+    }
+    if (activeCell) {
+      return normalizeBounds(activeCell, activeCell);
+    }
+    if (selectedCell) {
+      const coord = { row: selectedCell.rowIndex, col: selectedCell.colIndex };
+      return normalizeBounds(coord, coord);
+    }
+    return null;
+  }, [activeCell, anchorCell, selectedCell]);
+
+  const getSelectionSlice = (): {
+    cols: ColumnMeta[];
+    rows: CellValue[][];
+  } => {
+    if (!selectionBounds) {
+      return { cols: result.columns, rows: result.rows };
+    }
+    const cols = result.columns.slice(
+      selectionBounds.minCol,
+      selectionBounds.maxCol + 1,
+    );
+    const rows = result.rows
+      .slice(selectionBounds.minRow, selectionBounds.maxRow + 1)
+      .map((r) => r.slice(selectionBounds.minCol, selectionBounds.maxCol + 1));
+    return { cols, rows };
+  };
+
+  const emitCopy = async (label: string, text: string) => {
+    const copied = await copyTextToClipboard(text);
+    setLiveStatus(`Copied ${label}`);
+    pushToast({
+      variant: copied ? "success" : "info",
+      title: copied ? `Copied as ${label}` : `Prepared ${label} payload`,
+      description: copied
+        ? `${text.length.toLocaleString()} chars copied to clipboard.`
+        : "Clipboard API unavailable in this environment.",
+    });
+  };
+
+  const selectCoord = (coord: CellCoord, extendSelection: boolean) => {
+    const colMeta = result.columns[coord.col];
+    const rowData = result.rows[coord.row];
+    if (!colMeta || !rowData) return;
+
+    setActiveCell(coord);
+    if (!extendSelection || !anchorCell) {
+      setAnchorCell(coord);
+    }
+    const cellVal = rowData[coord.col] ?? { kind: "null" as const };
+    onSelectCell?.({
+      rowIndex: coord.row,
+      colIndex: coord.col,
+      column: colMeta,
+      value: cellVal,
+    });
+  };
+
+  const handleRowGutterClick = (
+    rowIdx: number,
+    ev: MouseEvent<HTMLTableCellElement>,
+  ) => {
+    const lastCol = Math.max(0, result.columns.length - 1);
+    if (ev.shiftKey && anchorCell) {
+      setAnchorCell({ row: anchorCell.row, col: 0 });
+      setActiveCell({ row: rowIdx, col: lastCol });
+    } else {
+      setAnchorCell({ row: rowIdx, col: 0 });
+      setActiveCell({ row: rowIdx, col: lastCol });
+    }
+    const firstCol = result.columns[0];
+    const rowData = result.rows[rowIdx];
+    if (firstCol && rowData) {
+      onSelectCell?.({
+        rowIndex: rowIdx,
+        colIndex: 0,
+        column: firstCol,
+        value: rowData[0] ?? { kind: "null" as const },
+      });
+    }
+  };
+
+  const handleGridKeyDown = (ev: KeyboardEvent<HTMLDivElement>) => {
+    if (result.rows.length === 0 || result.columns.length === 0) return;
+
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "c") {
+      ev.preventDefault();
+      if (
+        selectionBounds &&
+        selectionBounds.minRow === selectionBounds.maxRow &&
+        selectionBounds.minCol === selectionBounds.maxCol
+      ) {
+        const cell =
+          result.rows[selectionBounds.minRow]?.[selectionBounds.minCol] ?? {
+            kind: "null" as const,
+          };
+        void emitCopy("Raw", formatCellForClipboard(cell));
+      } else {
+        const { cols, rows } = getSelectionSlice();
+        void emitCopy("CSV", serializeRowsAsCsv(cols, rows));
+      }
+      return;
+    }
+
+    const current = activeCell ?? { row: 0, col: 0 };
+    let nextRow = current.row;
+    let nextCol = current.col;
+
+    switch (ev.key) {
+      case "ArrowDown":
+        nextRow = Math.min(result.rows.length - 1, current.row + 1);
+        break;
+      case "ArrowUp":
+        nextRow = Math.max(0, current.row - 1);
+        break;
+      case "ArrowRight":
+        nextCol = Math.min(result.columns.length - 1, current.col + 1);
+        break;
+      case "ArrowLeft":
+        nextCol = Math.max(0, current.col - 1);
+        break;
+      case "Home":
+        nextCol = 0;
+        break;
+      case "End":
+        nextCol = result.columns.length - 1;
+        break;
+      case "Enter": {
+        const colMeta = result.columns[current.col];
+        const cellVal =
+          result.rows[current.row]?.[current.col] ?? { kind: "null" as const };
+        if (colMeta) {
+          ev.preventDefault();
+          onInspectCell?.({
+            rowIndex: current.row,
+            colIndex: current.col,
+            column: colMeta,
+            value: cellVal,
+          });
+        }
+        return;
+      }
+      default:
+        return;
+    }
+
+    ev.preventDefault();
+    selectCoord({ row: nextRow, col: nextCol }, ev.shiftKey);
+    rowVirtualizer.scrollToIndex(nextRow, { align: "auto" });
+    colVirtualizer.scrollToIndex(nextCol, { align: "auto" });
+  };
+
+  if (result.columns.length === 0) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--text-secondary)]">
+        Statement completed
+        {result.affected_rows !== null
+          ? ` — ${result.affected_rows.toLocaleString()} row(s) affected.`
+          : "."}
+      </div>
+    );
+  }
+
+  const virtualRows = rowVirtualizer.getVirtualItems();
+  const virtualCols = colVirtualizer.getVirtualItems();
+  const totalColsWidth = colVirtualizer.getTotalSize();
+  const totalTableWidth = ROW_GUTTER_WIDTH + totalColsWidth;
+  const firstVirtualCol = virtualCols[0];
+  const lastVirtualCol = virtualCols[virtualCols.length - 1];
+  const leftPadding = firstVirtualCol ? firstVirtualCol.start : 0;
+  const rightPadding = lastVirtualCol
+    ? Math.max(0, totalColsWidth - lastVirtualCol.end)
+    : 0;
+
+  const headerGroups = table.getHeaderGroups();
+  const leafHeaders = headerGroups[0]?.headers ?? [];
+
+  const targetContextCell =
+    contextMenu && result.columns[contextMenu.col]
+      ? {
+          rowIndex: contextMenu.row,
+          colIndex: contextMenu.col,
+          column: result.columns[contextMenu.col]!,
+          value:
+            result.rows[contextMenu.row]?.[contextMenu.col] ?? {
+              kind: "null" as const,
+            },
+        }
+      : null;
+
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div
+        role="status"
+        aria-live="polite"
+        className="sr-only"
+        data-testid="datagrid-live-status"
+      >
+        {liveStatus}
+      </div>
+
+      <div
+        ref={scrollContainerRef}
+        role="region"
+        aria-label="Query results data grid"
+        tabIndex={0}
+        onKeyDown={handleGridKeyDown}
+        data-testid="datagrid-scroll-container"
+        className="min-h-0 flex-1 overflow-auto bg-[var(--bg-surface)] focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)]"
+      >
+        <table
+          style={{ width: `${totalTableWidth}px`, tableLayout: "fixed" }}
+          className="block border-collapse font-mono text-xs"
+        >
+          <caption className="sr-only">
+            {tableName} query results ({result.rows.length} rows)
+          </caption>
+
+          <thead className="sticky top-0 z-10 block bg-[var(--bg-base)]">
+            <tr
+              style={{ width: `${totalTableWidth}px` }}
+              className="flex border-b border-[var(--border-subtle)] text-left text-[var(--text-secondary)]"
+            >
+              <th
+                scope="col"
+                style={{ width: `${ROW_GUTTER_WIDTH}px` }}
+                className="flex h-8 shrink-0 items-center justify-end border-r border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-[11px] font-medium text-[var(--text-muted)] select-none"
+              >
+                #
+              </th>
+
+              {leftPadding > 0 && (
+                <th
+                  aria-hidden="true"
+                  style={{ width: `${leftPadding}px` }}
+                  className="shrink-0"
+                />
+              )}
+
+              {virtualCols.map((vCol) => {
+                const header = leafHeaders[vCol.index];
+                const colMeta = result.columns[vCol.index];
+                if (!header || !colMeta) return null;
+
+                const isSorted = sortColumn === colMeta.name;
+                const ariaSort = isSorted
+                  ? sortDirection === "desc"
+                    ? "descending"
+                    : "ascending"
+                  : undefined;
+
+                return (
+                  <th
+                    key={header.id}
+                    scope="col"
+                    aria-sort={ariaSort}
+                    style={{ width: `${vCol.size}px` }}
+                    className={`relative flex h-8 shrink-0 items-center border-r border-[var(--border-subtle)] bg-[var(--bg-base)] font-medium ${
+                      onSort ? "p-0" : "px-2"
+                    }`}
+                  >
+                    {onSort ? (
+                      <button
+                        type="button"
+                        aria-description="Sortable"
+                        onClick={() => onSort(colMeta.name)}
+                        className="flex h-full min-w-0 flex-1 items-center justify-between gap-1.5 px-2 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)] cursor-pointer"
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate">{colMeta.name}</span>
+                          <span className="shrink-0 text-[10px] font-normal text-[var(--text-muted)]">
+                            {colMeta.data_type}
+                          </span>
+                        </span>
+                        {isSorted ? (
+                          sortDirection === "desc" ? (
+                            <ArrowDown
+                              aria-hidden="true"
+                              className="h-3 w-3 shrink-0 text-[var(--accent)]"
+                            />
+                          ) : (
+                            <ArrowUp
+                              aria-hidden="true"
+                              className="h-3 w-3 shrink-0 text-[var(--accent)]"
+                            />
+                          )
+                        ) : (
+                          <ArrowUpDown
+                            aria-hidden="true"
+                            className="h-3 w-3 shrink-0 text-[var(--text-muted)] opacity-50"
+                          />
+                        )}
+                      </button>
+                    ) : (
+                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                        <span className="truncate text-[var(--text-primary)]">
+                          {colMeta.name}
+                        </span>
+                        <span className="shrink-0 text-[10px] font-normal text-[var(--text-muted)]">
+                          {colMeta.data_type}
+                        </span>
+                      </div>
+                    )}
+
+                    <div
+                      role="separator"
+                      aria-orientation="vertical"
+                      aria-label={`Resize column ${colMeta.name}`}
+                      onPointerDown={header.getResizeHandler()}
+                      className={`absolute top-0 right-0 bottom-0 w-1 cursor-col-resize hover:bg-[var(--accent)] ${
+                        header.column.getIsResizing() ? "bg-[var(--accent)]" : ""
+                      }`}
+                    />
+                  </th>
+                );
+              })}
+
+              {rightPadding > 0 && (
+                <th
+                  aria-hidden="true"
+                  style={{ width: `${rightPadding}px` }}
+                  className="shrink-0"
+                />
+              )}
+            </tr>
+          </thead>
+
+          <tbody
+            style={{
+              height: `${rowVirtualizer.getTotalSize()}px`,
+              width: `${totalTableWidth}px`,
+            }}
+            className="relative block"
+          >
+            {virtualRows.map((vRow) => {
+              const row = tableRows[vRow.index];
+              if (!row) return null;
+
+              const rowSelected =
+                selectionBounds !== null &&
+                vRow.index >= selectionBounds.minRow &&
+                vRow.index <= selectionBounds.maxRow;
+
+              return (
+                <tr
+                  key={row.id}
+                  data-index={vRow.index}
+                  style={{
+                    height: `${vRow.size}px`,
+                    width: `${totalTableWidth}px`,
+                    transform: `translateY(${vRow.start}px)`,
+                  }}
+                  className={`absolute top-0 left-0 flex border-b border-[var(--border-subtle)] ${
+                    rowSelected
+                      ? "bg-[var(--bg-elevated)]"
+                      : "hover:bg-[var(--bg-elevated)]"
+                  }`}
+                >
+                  <td
+                    onClick={(ev) => handleRowGutterClick(vRow.index, ev)}
+                    style={{ width: `${ROW_GUTTER_WIDTH}px` }}
+                    className="tabular-nums flex h-full shrink-0 cursor-pointer items-center justify-end border-r border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-[11px] text-[var(--text-muted)] select-none"
+                  >
+                    {vRow.index + 1}
+                  </td>
+
+                  {leftPadding > 0 && (
+                    <td
+                      aria-hidden="true"
+                      style={{ width: `${leftPadding}px` }}
+                      className="shrink-0"
+                    />
+                  )}
+
+                  {virtualCols.map((vCol) => {
+                    const colMeta = result.columns[vCol.index];
+                    if (!colMeta) return null;
+                    const cell =
+                      row.original[vCol.index] ?? ({ kind: "null" } as const);
+                    const numeric = isNumericCell(cell);
+                    const truncatable = isTruncatableCell(cell);
+                    const isActive =
+                      activeCell?.row === vRow.index &&
+                      activeCell?.col === vCol.index;
+                    const inSelection =
+                      selectionBounds !== null &&
+                      vRow.index >= selectionBounds.minRow &&
+                      vRow.index <= selectionBounds.maxRow &&
+                      vCol.index >= selectionBounds.minCol &&
+                      vCol.index <= selectionBounds.maxCol;
+
+                    return (
+                      <td
+                        key={`${row.id}_col_${vCol.index}`}
+                        data-row-index={vRow.index}
+                        data-col-index={vCol.index}
+                        style={{ width: `${vCol.size}px` }}
+                        onClick={(ev) => {
+                          selectCoord(
+                            { row: vRow.index, col: vCol.index },
+                            ev.shiftKey,
+                          );
+                          scrollContainerRef.current?.focus();
+                        }}
+                        onDoubleClick={() => {
+                          onInspectCell?.({
+                            rowIndex: vRow.index,
+                            colIndex: vCol.index,
+                            column: colMeta,
+                            value: cell,
+                          });
+                        }}
+                        onContextMenu={(ev) => {
+                          ev.preventDefault();
+                          if (!inSelection) {
+                            selectCoord(
+                              { row: vRow.index, col: vCol.index },
+                              false,
+                            );
+                          }
+                          setContextMenu({
+                            x: ev.clientX,
+                            y: ev.clientY,
+                            row: vRow.index,
+                            col: vCol.index,
+                          });
+                        }}
+                        className={`flex h-full min-w-0 shrink-0 cursor-default items-center gap-1 overflow-hidden border-r border-[var(--border-subtle)] px-2 ${
+                          numeric ? "tabular-nums justify-end text-right" : ""
+                        } ${
+                          isActive
+                            ? "bg-[var(--accent-soft)] outline outline-1 -outline-offset-2 outline-[var(--accent)]"
+                            : inSelection
+                              ? "bg-[var(--accent-soft)]"
+                              : ""
+                        } ${
+                          cell.kind === "null"
+                            ? "text-[var(--text-muted)]"
+                            : "text-[var(--text-primary)]"
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">
+                          <CellDisplay cell={cell} />
+                        </div>
+                        {truncatable && (
+                          <span
+                            aria-hidden="true"
+                            className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)] opacity-70"
+                          />
+                        )}
+                      </td>
+                    );
+                  })}
+
+                  {rightPadding > 0 && (
+                    <td
+                      aria-hidden="true"
+                      style={{ width: `${rightPadding}px` }}
+                      className="shrink-0"
+                    />
+                  )}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {contextMenu && targetContextCell && (
+        <div
+          role="menu"
+          aria-label="Cell actions"
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{
+            left: `${Math.min(contextMenu.x, Math.max(16, window.innerWidth - 220))}px`,
+            top: `${Math.min(contextMenu.y, Math.max(16, window.innerHeight - 230))}px`,
+          }}
+          className="fixed z-50 w-52 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 shadow-xl"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onInspectCell?.(targetContextCell);
+              setContextMenu(null);
+            }}
+            className="flex h-7 w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--accent-soft)] cursor-pointer"
+          >
+            <Eye className="h-3.5 w-3.5 text-[var(--accent)]" />
+            Inspect Cell
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              void emitCopy(
+                "Raw",
+                formatCellForClipboard(targetContextCell.value),
+              );
+              setContextMenu(null);
+            }}
+            className="flex h-7 w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--accent-soft)] cursor-pointer"
+          >
+            <Copy className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            Copy Cell (Raw)
+          </button>
+          <div className="my-1 h-px bg-[var(--border-subtle)]" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const { cols, rows } = getSelectionSlice();
+              void emitCopy("CSV", serializeRowsAsCsv(cols, rows));
+              setContextMenu(null);
+            }}
+            className="flex h-7 w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--accent-soft)] cursor-pointer"
+          >
+            Copy Selection as CSV
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const { cols, rows } = getSelectionSlice();
+              void emitCopy("JSON", serializeRowsAsJson(cols, rows));
+              setContextMenu(null);
+            }}
+            className="flex h-7 w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--accent-soft)] cursor-pointer"
+          >
+            Copy Selection as JSON
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const { cols, rows } = getSelectionSlice();
+              void emitCopy("Markdown", serializeRowsAsMarkdown(cols, rows));
+              setContextMenu(null);
+            }}
+            className="flex h-7 w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--accent-soft)] cursor-pointer"
+          >
+            Copy Selection as Markdown
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const { cols, rows } = getSelectionSlice();
+              void emitCopy(
+                "SQL INSERT",
+                serializeRowsAsSqlInsert(tableName, cols, rows, engine),
+              );
+              setContextMenu(null);
+            }}
+            className="flex h-7 w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--accent-soft)] cursor-pointer"
+          >
+            Copy Selection as SQL INSERT
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

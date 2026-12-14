@@ -4,7 +4,10 @@ import type {
   EngineKind,
   EnvironmentTag,
   QueryExecutionResponse,
+  QueryResult,
   SavedQuery,
+  SortDirection,
+  TableStructure,
 } from "@/types";
 
 export type TabKind = "query" | "table" | "structure" | "redis_key";
@@ -24,6 +27,15 @@ export interface WorkspaceTab {
   activeQueryId: string | null;
   lastResponse: QueryExecutionResponse | null;
   lastError: string | null;
+  activeResultIndex: number;
+  objectId: string | null;
+  tablePage: number;
+  tablePageSize: number;
+  tableSortColumn: string | null;
+  tableSortDirection: SortDirection | null;
+  tableResult: QueryResult | null;
+  tableStructure: TableStructure | null;
+  tableViewMode: "data" | "structure";
 }
 
 interface TabsState {
@@ -34,6 +46,13 @@ interface TabsState {
   openSavedQueryTab: (
     savedQuery: SavedQuery,
     connection?: ConnectionProfile | null,
+  ) => WorkspaceTab;
+  openTableTab: (
+    connection: ConnectionProfile,
+    objectId: string,
+    objectName: string,
+    initialMode?: "data" | "structure",
+    defaultPageSize?: number,
   ) => WorkspaceTab;
   closeTab: (id: string) => void;
   setActiveTab: (id: string) => void;
@@ -52,6 +71,24 @@ interface TabsState {
         | "dirty"
         | "stagedCount"
         | "title"
+        | "activeResultIndex"
+      >
+    >,
+  ) => void;
+  setTabTableState: (
+    id: string,
+    patch: Partial<
+      Pick<
+        WorkspaceTab,
+        | "tablePage"
+        | "tablePageSize"
+        | "tableSortColumn"
+        | "tableSortDirection"
+        | "tableResult"
+        | "tableStructure"
+        | "tableViewMode"
+        | "running"
+        | "lastError"
       >
     >,
   ) => void;
@@ -95,6 +132,15 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       activeQueryId: null,
       lastResponse: null,
       lastError: null,
+      activeResultIndex: 0,
+      objectId: null,
+      tablePage: 0,
+      tablePageSize: 500,
+      tableSortColumn: null,
+      tableSortDirection: null,
+      tableResult: null,
+      tableStructure: null,
+      tableViewMode: "data",
     };
     set((state) => ({
       tabs: [...state.tabs, tab],
@@ -120,6 +166,71 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       activeQueryId: null,
       lastResponse: null,
       lastError: null,
+      activeResultIndex: 0,
+      objectId: null,
+      tablePage: 0,
+      tablePageSize: 500,
+      tableSortColumn: null,
+      tableSortDirection: null,
+      tableResult: null,
+      tableStructure: null,
+      tableViewMode: "data",
+    };
+    set((state) => ({
+      tabs: [...state.tabs, tab],
+      activeTabId: tab.id,
+    }));
+    return tab;
+  },
+
+  openTableTab: (
+    connection,
+    objectId,
+    objectName,
+    initialMode = "data",
+    defaultPageSize = 500,
+  ) => {
+    const existing = get().tabs.find(
+      (t) =>
+        t.connectionId === connection.id &&
+        t.objectId === objectId &&
+        t.kind === "table",
+    );
+    if (existing) {
+      set((state) => ({
+        activeTabId: existing.id,
+        tabs: state.tabs.map((t) =>
+          t.id === existing.id ? { ...t, tableViewMode: initialMode } : t,
+        ),
+      }));
+      return { ...existing, tableViewMode: initialMode };
+    }
+
+    const id = `tab-${++tabSeq}`;
+    const tab: WorkspaceTab = {
+      id,
+      title: objectName,
+      kind: "table",
+      connectionId: connection.id,
+      engine: connection.engine,
+      environment: connection.environment,
+      database: connection.database_name,
+      query: "",
+      dirty: false,
+      stagedCount: 0,
+      running: false,
+      activeQueryId: null,
+      lastResponse: null,
+      lastError: null,
+      activeResultIndex: 0,
+      objectId,
+      tablePage: 0,
+      tablePageSize: defaultPageSize,
+      tableSortColumn: null,
+      tableSortDirection: null,
+      tableResult: null,
+      tableStructure: null,
+      tableViewMode: initialMode,
     };
     set((state) => ({
       tabs: [...state.tabs, tab],
@@ -192,6 +303,12 @@ export const useTabsStore = create<TabsState>((set, get) => ({
   },
 
   setTabExecutionState: (id, patch) => {
+    set((state) => ({
+      tabs: state.tabs.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+    }));
+  },
+
+  setTabTableState: (id, patch) => {
     set((state) => ({
       tabs: state.tabs.map((t) => (t.id === id ? { ...t, ...patch } : t)),
     }));

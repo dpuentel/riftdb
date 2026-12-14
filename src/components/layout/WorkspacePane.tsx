@@ -1,17 +1,26 @@
 import {
+  FileCode2,
   Lock,
   Play,
   Plus,
+  RefreshCw,
   Square,
+  Table2,
   Terminal,
   Wand2,
 } from "lucide-react";
-import { useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
+import { ResultsPane, StructureView } from "@/components/results";
 import { EngineBadge, EnvBadge } from "@/components/ui/Badges";
 import { Button } from "@/components/ui/Button";
 import { Tooltip } from "@/components/ui/Tooltip";
-import { formatCellValue, isNumericCell } from "@/lib/cellFormat";
-import { cancelQuery, executeQuery, RiftIpcError } from "@/lib/tauri";
+import {
+  cancelQuery,
+  describeObject,
+  executeQuery,
+  fetchTablePage,
+  RiftIpcError,
+} from "@/lib/tauri";
 import {
   useSettingsStore,
   useTabsStore,
@@ -25,6 +34,7 @@ export function WorkspacePane() {
   const openNewQueryTab = useTabsStore((s) => s.openNewQueryTab);
   const updateTabQuery = useTabsStore((s) => s.updateTabQuery);
   const setTabExecutionState = useTabsStore((s) => s.setTabExecutionState);
+  const setTabTableState = useTabsStore((s) => s.setTabTableState);
 
   const connections = useWorkspaceStore((s) => s.connections);
   const refreshHistory = useWorkspaceStore((s) => s.refreshHistory);
@@ -40,6 +50,75 @@ export function WorkspacePane() {
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
   const activeConnection =
     connections.find((c) => c.id === activeTab?.connectionId) ?? null;
+
+  const isTableTab =
+    activeTab?.kind === "table" || activeTab?.kind === "structure";
+
+  const loadTableTabContent = useCallback(async () => {
+    if (!activeTab || !isTableTab || !activeTab.connectionId || !activeTab.objectId) {
+      return;
+    }
+
+    setTabTableState(activeTab.id, { running: true, lastError: null });
+    try {
+      if (activeTab.tableViewMode === "structure") {
+        const structure = await describeObject(
+          activeTab.connectionId,
+          activeTab.objectId,
+        );
+        setTabTableState(activeTab.id, {
+          running: false,
+          tableStructure: structure,
+          lastError: null,
+        });
+      } else {
+        const result = await fetchTablePage(
+          {
+            connection_id: activeTab.connectionId,
+            object_id: activeTab.objectId,
+            page: activeTab.tablePage,
+            page_size: activeTab.tablePageSize,
+            sort_column: activeTab.tableSortColumn,
+            sort_direction: activeTab.tableSortDirection,
+            filter: null,
+          },
+          activeTab.id,
+        );
+        setTabTableState(activeTab.id, {
+          running: false,
+          tableResult: result,
+          lastError: null,
+        });
+      }
+    } catch (err) {
+      const msg =
+        err instanceof RiftIpcError
+          ? err.payload.message
+          : err instanceof Error
+            ? err.message
+            : String(err);
+      setTabTableState(activeTab.id, { running: false, lastError: msg });
+      pushToast({
+        variant: "error",
+        title: "Failed loading table",
+        description: msg,
+      });
+    }
+  }, [activeTab, isTableTab, pushToast, setTabTableState]);
+
+  useEffect(() => {
+    if (!activeTab || !isTableTab) return;
+    void loadTableTabContent();
+    // Trigger reload on identity/page/sort/view switches only
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    activeTab?.id,
+    activeTab?.tableViewMode,
+    activeTab?.tablePage,
+    activeTab?.tablePageSize,
+    activeTab?.tableSortColumn,
+    activeTab?.tableSortDirection,
+  ]);
 
   if (!activeTab) {
     return (
@@ -59,6 +138,146 @@ export function WorkspacePane() {
           <Plus className="h-3.5 w-3.5" />
           New Query Tab
         </Button>
+      </main>
+    );
+  }
+
+  if (isTableTab) {
+    const handleSortColumn = (columnName: string) => {
+      let nextDir: "asc" | "desc" | null = "asc";
+      if (activeTab.tableSortColumn === columnName) {
+        if (activeTab.tableSortDirection === "asc") {
+          nextDir = "desc";
+        } else if (activeTab.tableSortDirection === "desc") {
+          nextDir = null;
+        }
+      }
+      setTabTableState(activeTab.id, {
+        tableSortColumn: nextDir ? columnName : null,
+        tableSortDirection: nextDir,
+        tablePage: 0,
+      });
+    };
+
+    return (
+      <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)]">
+        <div className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-base)] px-3">
+          <div className="flex items-center gap-2">
+            {activeConnection && (
+              <>
+                <EngineBadge engine={activeConnection.engine} />
+                <EnvBadge environment={activeConnection.environment} />
+              </>
+            )}
+            <span className="font-mono text-xs font-medium text-[var(--text-primary)]">
+              {activeTab.title}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <div
+              role="group"
+              aria-label="Table explorer mode"
+              className="flex items-center rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5"
+            >
+              <button
+                type="button"
+                onClick={() =>
+                  setTabTableState(activeTab.id, { tableViewMode: "data" })
+                }
+                className={`flex h-5 items-center gap-1 rounded-[var(--radius-sm)] px-2 text-[11px] cursor-pointer ${
+                  activeTab.tableViewMode === "data"
+                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Table2 className="h-3 w-3" />
+                Data
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setTabTableState(activeTab.id, { tableViewMode: "structure" })
+                }
+                className={`flex h-5 items-center gap-1 rounded-[var(--radius-sm)] px-2 text-[11px] cursor-pointer ${
+                  activeTab.tableViewMode === "structure"
+                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <FileCode2 className="h-3 w-3" />
+                Structure
+              </button>
+            </div>
+
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => void loadTableTabContent()}
+            >
+              <RefreshCw className="h-3 w-3" />
+              Refresh
+            </Button>
+
+            {activeConnection && (
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => {
+                  const sqlTab = openNewQueryTab(activeConnection);
+                  const qualified = activeTab.title;
+                  updateTabQuery(sqlTab.id, `SELECT * FROM ${qualified} LIMIT 500;`);
+                }}
+              >
+                <Terminal className="h-3 w-3" />
+                SQL
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {activeTab.tableViewMode === "structure" ? (
+          <StructureView
+            structure={activeTab.tableStructure}
+            engine={activeTab.engine}
+            loading={activeTab.running}
+            error={activeTab.lastError}
+            onRefresh={() => void loadTableTabContent()}
+          />
+        ) : (
+          <ResultsPane
+            results={activeTab.tableResult ? [activeTab.tableResult] : []}
+            loading={activeTab.running}
+            error={activeTab.lastError}
+            engine={activeTab.engine}
+            tableName={activeTab.title}
+            sortColumn={activeTab.tableSortColumn}
+            sortDirection={activeTab.tableSortDirection}
+            onSort={handleSortColumn}
+            pagination={{
+              page: activeTab.tablePage,
+              pageSize: activeTab.tablePageSize,
+              estimatedTotalRows:
+                activeTab.tableStructure?.row_count_estimate ?? null,
+              hasMore: activeTab.tableResult?.truncated ?? false,
+              onPageChange: (nextPage) =>
+                setTabTableState(activeTab.id, {
+                  tablePage: Math.max(0, nextPage),
+                }),
+              onPageSizeChange: (nextSize) =>
+                setTabTableState(activeTab.id, {
+                  tablePageSize: nextSize,
+                  tablePage: 0,
+                }),
+              onClearSort: () =>
+                setTabTableState(activeTab.id, {
+                  tableSortColumn: null,
+                  tableSortDirection: null,
+                  tablePage: 0,
+                }),
+            }}
+          />
+        )}
       </main>
     );
   }
@@ -93,6 +312,7 @@ export function WorkspacePane() {
         running: false,
         activeQueryId: null,
         lastResponse: response,
+        activeResultIndex: 0,
         lastError: null,
       });
       void refreshHistory();
@@ -143,8 +363,6 @@ export function WorkspacePane() {
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
   };
-
-  const firstResult = activeTab.lastResponse?.results[0] ?? null;
 
   return (
     <main
@@ -245,73 +463,18 @@ export function WorkspacePane() {
         className="h-1 shrink-0 cursor-ns-resize border-y border-[var(--border-subtle)] bg-[var(--bg-base)] hover:bg-[var(--accent)]"
       />
 
-      {/* Results Pane (TanStack Virtual DataGrid mounted in T011) */}
-      <section className="flex min-h-0 flex-1 flex-col bg-[var(--bg-surface)]">
-        <div className="flex h-8 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 text-xs">
-          <span className="font-medium text-[var(--text-secondary)]">
-            Results
-          </span>
-          {firstResult && (
-            <div className="tabular-nums flex items-center gap-3 font-mono text-[11px] text-[var(--text-secondary)]">
-              <span>{firstResult.rows.length} rows</span>
-              <span>{firstResult.duration_ms} ms</span>
-            </div>
-          )}
-        </div>
-
-        <div className="min-h-0 flex-1 overflow-auto p-3">
-          {activeTab.lastError ? (
-            <div className="rounded-[var(--radius-md)] border border-[var(--status-danger)] bg-[var(--status-danger-soft)] p-3 text-xs text-[var(--status-danger)]">
-              {activeTab.lastError}
-            </div>
-          ) : firstResult ? (
-            <table className="w-full border-collapse font-mono text-xs">
-              <thead>
-                <tr className="border-b border-[var(--border-subtle)] text-left text-[var(--text-secondary)]">
-                  {firstResult.columns.map((col) => (
-                    <th
-                      key={col.name}
-                      className="px-2 py-1.5 font-medium whitespace-nowrap"
-                    >
-                      {col.name}{" "}
-                      <span className="text-[10px] text-[var(--text-muted)]">
-                        {col.data_type}
-                      </span>
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {firstResult.rows.map((row, rowIdx) => (
-                  <tr
-                    key={rowIdx}
-                    className="border-b border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]"
-                  >
-                    {row.map((cell, colIdx) => (
-                      <td
-                        key={colIdx}
-                        className={`px-2 py-1 whitespace-nowrap ${
-                          isNumericCell(cell) ? "tabular-nums text-right" : ""
-                        } ${
-                          cell.kind === "null"
-                            ? "text-[var(--text-muted)] italic"
-                            : "text-[var(--text-primary)]"
-                        }`}
-                      >
-                        {formatCellValue(cell)}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : (
-            <p className="text-xs text-[var(--text-muted)]">
-              Run a query to inspect results here.
-            </p>
-          )}
-        </div>
-      </section>
+      {/* Results Pane */}
+      <ResultsPane
+        results={activeTab.lastResponse?.results ?? []}
+        activeResultIndex={activeTab.activeResultIndex}
+        onSelectResultIndex={(index) =>
+          setTabExecutionState(activeTab.id, { activeResultIndex: index })
+        }
+        loading={activeTab.running}
+        error={activeTab.lastError}
+        engine={activeConnection?.engine ?? null}
+        tableName={activeTab.title}
+      />
     </main>
   );
 }

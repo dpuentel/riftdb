@@ -49,6 +49,7 @@ pub fn run() {
             commands::query::cancel_query,
             commands::query::list_schema_nodes,
             commands::query::describe_object,
+            commands::query::fetch_table_page,
             commands::query::disconnect_connection,
         ])
         .run(tauri::generate_context!())

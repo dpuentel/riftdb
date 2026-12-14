@@ -3,7 +3,7 @@ use tauri::State;
 use crate::error::RiftResult;
 use crate::models::{
     utc_now_rfc3339, QueryExecutionRequest, QueryExecutionResponse, QueryHistoryEntry,
-    QueryHistoryStatus, SchemaNode, TableStructure,
+    QueryHistoryStatus, QueryResult, SchemaNode, TablePageRequest, TableStructure,
 };
 use crate::secrets::sanitize_with_bundle;
 use crate::state::AppState;
@@ -116,6 +116,30 @@ pub async fn describe_object(
         .get_or_connect(&profile, bundle.as_ref(), None)
         .await?;
     driver.describe_object(&object_id).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn fetch_table_page(
+    state: State<'_, AppState>,
+    request: TablePageRequest,
+    tab_id: Option<String>,
+) -> RiftResult<QueryResult> {
+    let profile = state.store.get_connection(&request.connection_id)?;
+    let bundle = match profile.secret_ref.as_deref() {
+        Some(secret_ref) => state.secrets.get(secret_ref)?,
+        None => None,
+    };
+    let driver = state
+        .connections
+        .get_or_connect(&profile, bundle.as_ref(), tab_id.as_deref())
+        .await?;
+    let ctx = crate::drivers::ExecutionContext {
+        query_id: uuid::Uuid::new_v4().to_string(),
+        max_rows: request.page_size.clamp(1, 10_000),
+        tab_id,
+        cancellation: state.connections.cancellation_registry(),
+    };
+    driver.fetch_table_page(ctx, &request).await
 }
 
 #[tauri::command(rename_all = "snake_case")]

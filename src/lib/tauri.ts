@@ -2,18 +2,22 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppHealth,
+  CellValue,
   ConnectionFolder,
   ConnectionProfile,
   EngineKind,
   QueryExecutionRequest,
   QueryExecutionResponse,
   QueryHistoryEntry,
+  QueryResult,
   RiftErrorPayload,
   SaveConnectionPayload,
   SavedQuery,
   SchemaNode,
   SecretStoreStatus,
   ServerInfo,
+  TablePageRequest,
+  TableStructure,
   Workspace,
 } from "@/types";
 
@@ -759,6 +763,237 @@ export async function listSchemaNodes(
   return mockSchemaNodes(conn, parentId);
 }
 
+function parseMockObjectName(objectId: string, engine: EngineKind): {
+  schema: string;
+  name: string;
+} {
+  const parts = objectId.split(":");
+  const raw = parts[parts.length - 1] ?? "ledger";
+  if (raw.includes(".")) {
+    const [s, n] = raw.split(".", 2);
+    return { schema: s || "public", name: n || "ledger" };
+  }
+  return {
+    schema: engine === "postgres" ? "public" : "app_dev",
+    name: raw || "ledger",
+  };
+}
+
+export async function describeObject(
+  connectionId: string,
+  objectId: string,
+): Promise<TableStructure> {
+  if (isTauriRuntime()) {
+    return callTauri<TableStructure>("describe_object", {
+      connection_id: connectionId,
+      object_id: objectId,
+    });
+  }
+  const conn = mockState.connections.find((c) => c.id === connectionId);
+  if (!conn) {
+    throw new RiftIpcError({
+      code: "NOT_FOUND",
+      message: `Connection '${connectionId}' not found.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  const { schema, name } = parseMockObjectName(objectId, conn.engine);
+  const q = conn.engine === "postgres" ? '"' : "`";
+  const ddl =
+    conn.engine === "postgres"
+      ? `CREATE TABLE ${q}${schema}${q}.${q}${name}${q} (\n  ${q}id${q} bigint NOT NULL,\n  ${q}amount${q} numeric(30,12) NOT NULL,\n  ${q}status${q} text NOT NULL DEFAULT 'posted',\n  ${q}payload${q} jsonb,\n  ${q}active${q} boolean NOT NULL DEFAULT true,\n  PRIMARY KEY (${q}id${q})\n);`
+      : `CREATE TABLE ${q}${schema}${q}.${q}${name}${q} (\n  ${q}id${q} bigint unsigned NOT NULL AUTO_INCREMENT,\n  ${q}amount${q} decimal(30,12) NOT NULL,\n  ${q}status${q} varchar(64) NOT NULL DEFAULT 'posted',\n  ${q}payload${q} json,\n  ${q}active${q} tinyint(1) NOT NULL DEFAULT 1,\n  PRIMARY KEY (${q}id${q})\n) ENGINE=InnoDB;`;
+
+  return {
+    object_id: objectId,
+    name,
+    schema,
+    columns: [
+      {
+        name: "id",
+        data_type: conn.engine === "postgres" ? "bigint" : "bigint unsigned",
+        nullable: false,
+        is_primary_key: true,
+        is_foreign_key: false,
+        default_value: conn.engine === "postgres" ? null : "AUTO_INCREMENT",
+      },
+      {
+        name: "amount",
+        data_type: "decimal(30,12)",
+        nullable: false,
+        is_primary_key: false,
+        is_foreign_key: false,
+        default_value: null,
+      },
+      {
+        name: "status",
+        data_type: conn.engine === "postgres" ? "text" : "varchar(64)",
+        nullable: false,
+        is_primary_key: false,
+        is_foreign_key: false,
+        default_value: "'posted'",
+      },
+      {
+        name: "payload",
+        data_type: conn.engine === "postgres" ? "jsonb" : "json",
+        nullable: true,
+        is_primary_key: false,
+        is_foreign_key: false,
+        default_value: null,
+      },
+      {
+        name: "account_id",
+        data_type: "bigint",
+        nullable: false,
+        is_primary_key: false,
+        is_foreign_key: true,
+        default_value: null,
+      },
+    ],
+    indexes: [
+      {
+        name: "PRIMARY",
+        columns: ["id"],
+        unique: true,
+        is_primary: true,
+        method: "btree",
+      },
+      {
+        name: "idx_ledger_status",
+        columns: ["status"],
+        unique: false,
+        is_primary: false,
+        method: "btree",
+      },
+    ],
+    foreign_keys: [
+      {
+        name: "fk_ledger_account",
+        columns: ["account_id"],
+        referenced_table: `${schema}.accounts`,
+        referenced_columns: ["id"],
+        on_delete: "CASCADE",
+        on_update: null,
+      },
+    ],
+    ddl,
+    row_count_estimate: 1250,
+  };
+}
+
+export async function fetchTablePage(
+  request: TablePageRequest,
+  tabId: string | null = null,
+): Promise<QueryResult> {
+  if (isTauriRuntime()) {
+    return callTauri<QueryResult>("fetch_table_page", {
+      request,
+      tab_id: tabId,
+    });
+  }
+  const conn = mockState.connections.find(
+    (c) => c.id === request.connection_id,
+  );
+  if (!conn) {
+    throw new RiftIpcError({
+      code: "NOT_FOUND",
+      message: `Connection '${request.connection_id}' not found.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+
+  const pageSize = Math.max(1, Math.min(10000, request.page_size));
+  const totalMockRows = 75;
+  const start = request.page * pageSize;
+  const count = Math.max(0, Math.min(pageSize, totalMockRows - start));
+
+  const columns = [
+    {
+      name: "id",
+      data_type: "bigint",
+      nullable: false,
+      is_primary_key: true,
+      is_foreign_key: false,
+      default_value: null,
+    },
+    {
+      name: "amount",
+      data_type: "decimal(30,12)",
+      nullable: false,
+      is_primary_key: false,
+      is_foreign_key: false,
+      default_value: null,
+    },
+    {
+      name: "status",
+      data_type: "text",
+      nullable: true,
+      is_primary_key: false,
+      is_foreign_key: false,
+      default_value: null,
+    },
+    {
+      name: "active",
+      data_type: "boolean",
+      nullable: false,
+      is_primary_key: false,
+      is_foreign_key: false,
+      default_value: null,
+    },
+    {
+      name: "payload",
+      data_type: "jsonb",
+      nullable: true,
+      is_primary_key: false,
+      is_foreign_key: false,
+      default_value: null,
+    },
+  ];
+
+  const rows: CellValue[][] = Array.from({ length: count }, (_, idx) => {
+    const seq = start + idx + 1;
+    const idVal = (9007199254740990n + BigInt(seq)).toString();
+    return [
+      { kind: "int64", value: idVal },
+      { kind: "decimal", value: `${seq * 10}.000000123456` },
+      seq % 4 === 0
+        ? { kind: "null" }
+        : { kind: "string", value: seq % 2 === 0 ? "settled" : "pending" },
+      { kind: "bool", value: seq % 3 !== 0 },
+      {
+        kind: "json",
+        value: JSON.stringify({ seq, source: conn.engine, verified: seq % 2 === 0 }),
+      },
+    ];
+  });
+
+  if (request.sort_column) {
+    const colIdx = columns.findIndex((c) => c.name === request.sort_column);
+    if (colIdx >= 0) {
+      const dir = request.sort_direction === "desc" ? -1 : 1;
+      rows.sort((a, b) => {
+        const av = a[colIdx];
+        const bv = b[colIdx];
+        const as = av && "value" in av ? String(av.value) : "";
+        const bs = bv && "value" in bv ? String(bv.value) : "";
+        return as.localeCompare(bs, undefined, { numeric: true }) * dir;
+      });
+    }
+  }
+
+  return {
+    statement_index: 0,
+    columns,
+    rows,
+    affected_rows: null,
+    duration_ms: 8,
+    truncated: start + count < totalMockRows,
+    notices: [],
+  };
+}
+
 export async function executeQuery(
   request: QueryExecutionRequest,
 ): Promise<QueryExecutionResponse> {
@@ -826,6 +1061,61 @@ export async function executeQuery(
     executed_at: NOW,
   };
   mockState.history.unshift(entry);
+
+  const statements = request.query
+    .split(";")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (statements.length > 1) {
+    return {
+      query_id: queryId,
+      results: statements.map((_, idx) => ({
+        statement_index: idx,
+        columns: [
+          {
+            name: "id",
+            data_type: "bigint",
+            nullable: false,
+            is_primary_key: true,
+            is_foreign_key: false,
+            default_value: null,
+          },
+          {
+            name: idx === 0 ? "amount" : "label",
+            data_type: idx === 0 ? "numeric(30,12)" : "text",
+            nullable: false,
+            is_primary_key: false,
+            is_foreign_key: false,
+            default_value: null,
+          },
+        ],
+        rows: [
+          [
+            { kind: "int64", value: String(idx + 1) },
+            idx === 0
+              ? { kind: "decimal", value: "12345678901234567890.000000123456" }
+              : { kind: "string", value: `statement-${idx + 1}` },
+          ],
+        ],
+        affected_rows: null,
+        duration_ms: 5 + idx * 4,
+        truncated: false,
+        notices: [],
+      })),
+      safety: {
+        classification: destructive
+          ? "destructive"
+          : mutating
+            ? "write"
+            : "read_only",
+        requires_confirmation: false,
+        statement_hash: null,
+        reason: null,
+        matched_statements: [],
+      },
+    };
+  }
 
   return {
     query_id: queryId,

@@ -158,6 +158,46 @@ export interface SchemaNode {
   metadata: Record<string, unknown> | null;
 }
 
+export interface IndexMeta {
+  name: string;
+  columns: string[];
+  unique: boolean;
+  is_primary: boolean;
+  method: string | null;
+}
+
+export interface ForeignKeyMeta {
+  name: string;
+  columns: string[];
+  referenced_table: string;
+  referenced_columns: string[];
+  on_delete: string | null;
+  on_update: string | null;
+}
+
+export interface TableStructure {
+  object_id: string;
+  name: string;
+  schema: string | null;
+  columns: ColumnMeta[];
+  indexes: IndexMeta[];
+  foreign_keys: ForeignKeyMeta[];
+  ddl: string | null;
+  row_count_estimate: number | null;
+}
+
+export type SortDirection = "asc" | "desc";
+
+export interface TablePageRequest {
+  connection_id: string;
+  object_id: string;
+  page: number;
+  page_size: number;
+  sort_column: string | null;
+  sort_direction: SortDirection | null;
+  filter: string | null;
+}
+
 export interface KeyValuePair {
   column: string;
   value: CellValue;

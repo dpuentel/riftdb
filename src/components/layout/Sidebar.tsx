@@ -59,7 +59,9 @@ function SchemaTreeBranch({
   const nodes = useWorkspaceStore((s) => s.schemaNodesByKey[cacheKey]);
   const expandedNodeKeys = useWorkspaceStore((s) => s.expandedNodeKeys);
   const toggleNodeExpanded = useWorkspaceStore((s) => s.toggleNodeExpanded);
+  const defaultExplorerLimit = useSettingsStore((s) => s.defaultExplorerLimit);
   const openNewQueryTab = useTabsStore((s) => s.openNewQueryTab);
+  const openTableTab = useTabsStore((s) => s.openTableTab);
   const updateTabQuery = useTabsStore((s) => s.updateTabQuery);
 
   if (!nodes || nodes.length === 0) return null;
@@ -69,42 +71,87 @@ function SchemaTreeBranch({
       {nodes.map((node) => {
         const nodeKey = `${connection.id}:node:${node.id}`;
         const isExpanded = Boolean(expandedNodeKeys[nodeKey]);
+        const isTableLike =
+          node.kind === "table" ||
+          node.kind === "view" ||
+          node.kind === "materialized_view";
+
         return (
           <div key={node.id}>
-            <button
-              type="button"
-              onClick={() => {
-                if (node.has_children) {
-                  void toggleNodeExpanded(nodeKey, connection.id, node.id);
-                } else if (node.kind === "table" || node.kind === "collection") {
-                  const tab = openNewQueryTab(connection);
-                  const preview =
-                    connection.engine === "mongo"
-                      ? `db.${node.name}.find({}).limit(50)`
-                      : `SELECT * FROM ${node.name} LIMIT 100;`;
-                  updateTabQuery(tab.id, preview);
-                }
-              }}
-              style={{ paddingLeft: `${depth * 12 + 8}px` }}
-              className="flex h-6 w-full items-center gap-1.5 rounded-[var(--radius-sm)] pr-2 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] cursor-pointer"
+            <div
+              style={{ paddingLeft: `${depth * 12 + 4}px` }}
+              className="group flex h-6 items-center gap-1 rounded-[var(--radius-sm)] pr-1 hover:bg-[var(--bg-elevated)]"
             >
               {node.has_children ? (
-                isExpanded ? (
-                  <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                ) : (
-                  <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                )
+                <button
+                  type="button"
+                  aria-label={`Expand ${node.name}`}
+                  onClick={() =>
+                    void toggleNodeExpanded(nodeKey, connection.id, node.id)
+                  }
+                  className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  {isExpanded ? (
+                    <ChevronDown className="h-3 w-3" />
+                  ) : (
+                    <ChevronRight className="h-3 w-3" />
+                  )}
+                </button>
               ) : (
-                <span className="w-3 shrink-0" />
+                <span className="w-4 shrink-0" />
               )}
-              <SchemaNodeIcon kind={node.kind} />
-              <span className="truncate">{node.name}</span>
-              {node.detail && (
-                <span className="ml-auto shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
-                  {node.detail}
-                </span>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (isTableLike) {
+                    openTableTab(
+                      connection,
+                      node.id,
+                      node.name,
+                      "data",
+                      defaultExplorerLimit,
+                    );
+                  } else if (node.kind === "collection") {
+                    const tab = openNewQueryTab(connection);
+                    updateTabQuery(tab.id, `db.${node.name}.find({}).limit(50)`);
+                  } else if (node.has_children) {
+                    void toggleNodeExpanded(nodeKey, connection.id, node.id);
+                  }
+                }}
+                className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                <SchemaNodeIcon kind={node.kind} />
+                <span className="truncate">{node.name}</span>
+                {node.detail && (
+                  <span className="ml-auto shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+                    {node.detail}
+                  </span>
+                )}
+              </button>
+
+              {isTableLike && (
+                <Tooltip content="Structure & DDL">
+                  <button
+                    type="button"
+                    aria-label={`Inspect structure of ${node.name}`}
+                    onClick={() =>
+                      openTableTab(
+                        connection,
+                        node.id,
+                        node.name,
+                        "structure",
+                        defaultExplorerLimit,
+                      )
+                    }
+                    className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--text-muted)] opacity-0 group-hover:opacity-100 hover:bg-[var(--bg-surface)] hover:text-[var(--accent)] focus:opacity-100 cursor-pointer"
+                  >
+                    <FileCode2 className="h-3 w-3" />
+                  </button>
+                </Tooltip>
               )}
-            </button>
+            </div>
+
             {node.has_children && isExpanded && (
               <SchemaTreeBranch
                 connection={connection}
