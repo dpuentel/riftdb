@@ -16,6 +16,13 @@ pub async fn test_connection(
         Some(secret_ref) => state.secrets.get(secret_ref)?,
         None => None,
     };
+    if state.connections.has_factory(profile.engine) {
+        let driver = state
+            .connections
+            .get_or_connect(&profile, bundle.as_ref(), None)
+            .await?;
+        return driver.test_connection().await;
+    }
     net::probe_connection(&profile, bundle.as_ref()).await
 }
 
@@ -31,6 +38,15 @@ pub async fn test_connection_draft(
     };
     if !incoming.is_empty() {
         merged.merge_from(incoming);
+    }
+    if state.connections.has_factory(profile.engine) {
+        let driver = state
+            .connections
+            .get_or_connect(&profile, Some(&merged), Some("__draft_probe__"))
+            .await?;
+        let res = driver.test_connection().await;
+        let _ = state.connections.release_tab_session("__draft_probe__").await;
+        return res;
     }
     net::probe_connection(&profile, Some(&merged)).await
 }

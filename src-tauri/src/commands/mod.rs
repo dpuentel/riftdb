@@ -1,4 +1,5 @@
 pub mod net;
+pub mod query;
 pub mod secrets;
 pub mod storage;
 

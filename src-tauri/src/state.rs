@@ -1,3 +1,4 @@
+use crate::drivers::ConnectionManager;
 use crate::error::RiftResult;
 use crate::models::ConnectionProfile;
 use crate::secrets::{SecretBundle, SecretManager};
@@ -6,11 +7,16 @@ use crate::storage::SqliteStore;
 pub struct AppState {
     pub store: SqliteStore,
     pub secrets: SecretManager,
+    pub connections: ConnectionManager,
 }
 
 impl AppState {
     pub fn new(store: SqliteStore, secrets: SecretManager) -> Self {
-        Self { store, secrets }
+        Self {
+            store,
+            secrets,
+            connections: ConnectionManager::new(),
+        }
     }
 
     /// Saves a connection profile to SQLite while isolating all secret fields

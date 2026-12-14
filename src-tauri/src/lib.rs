@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod drivers;
 pub mod error;
 pub mod models;
 pub mod net;
@@ -44,6 +45,11 @@ pub fn run() {
             commands::secrets::lock_encrypted_vault,
             commands::net::test_connection,
             commands::net::test_connection_draft,
+            commands::query::execute_query,
+            commands::query::cancel_query,
+            commands::query::list_schema_nodes,
+            commands::query::describe_object,
+            commands::query::disconnect_connection,
         ])
         .run(tauri::generate_context!())
         .expect("error while running RiftDB Tauri application");

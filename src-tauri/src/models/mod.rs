@@ -14,7 +14,10 @@ pub use query::{
     ColumnMeta, QueryExecutionRequest, QueryExecutionResponse, QueryResult, SafetyAssessment,
     SafetyClassification,
 };
-pub use schema::{SchemaNode, SchemaNodeKind};
+pub use schema::{
+    ForeignKeyMeta, IndexMeta, SchemaNode, SchemaNodeKind, SortDirection, TablePageRequest,
+    TableStructure,
+};
 pub use staging::{KeyValuePair, StagingOperation};
 pub use workspace::{
     utc_now_rfc3339, ConnectionFolder, QueryHistoryEntry, QueryHistoryStatus, SavedQuery,
