@@ -7,6 +7,9 @@
   --code-font-size: 13px;
   --font-ui: "Inter Variable", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
 }
 
 [data-theme="dark"] {
@@ -26,9 +29,13 @@
   --accent-fg: #09090b;
 
   --status-success: #34d399;
+  --status-success-soft: rgba(52, 211, 153, 0.12);
   --status-warning: #fbbf24;
+  --status-warning-soft: rgba(251, 191, 36, 0.12);
   --status-info: #60a5fa;
+  --status-info-soft: rgba(96, 165, 250, 0.12);
   --status-danger: #f87171;
+  --status-danger-soft: rgba(248, 113, 113, 0.12);
   --status-alt: #e879f9;
 
   --engine-postgres: #60a5fa;
@@ -60,9 +67,13 @@
   --accent-fg: #ffffff;
 
   --status-success: #059669;
+  --status-success-soft: rgba(5, 150, 105, 0.1);
   --status-warning: #d97706;
+  --status-warning-soft: rgba(217, 119, 6, 0.1);
   --status-info: #2563eb;
+  --status-info-soft: rgba(37, 99, 235, 0.1);
   --status-danger: #dc2626;
+  --status-danger-soft: rgba(220, 38, 38, 0.1);
   --status-alt: #c026d3;
 
   --engine-postgres: #2563eb;
@@ -86,9 +97,12 @@ html {
   -moz-osx-font-smoothing: grayscale;
 }
 
-body {
+body,
+#root {
   margin: 0;
-  min-height: 100vh;
+  height: 100vh;
+  width: 100vw;
+  overflow: hidden;
   background-color: var(--bg-base);
   color: var(--text-primary);
 }
@@ -101,4 +115,27 @@ pre,
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+*:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-subtle);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-strong);
 }
