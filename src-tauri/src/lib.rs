@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod error;
 pub mod models;
+pub mod secrets;
 pub mod state;
 pub mod storage;
 
