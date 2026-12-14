@@ -1,4 +1,5 @@
 pub mod cancellation;
+pub mod mysql;
 pub mod postgres;
 
 use std::collections::HashMap;
@@ -83,6 +84,8 @@ impl ConnectionManager {
     pub fn with_default_drivers() -> Self {
         let manager = Self::new();
         manager.register_factory(EngineKind::Postgres, postgres::PostgresDriver::factory());
+        manager.register_factory(EngineKind::Mysql, mysql::MysqlDriver::factory());
+        manager.register_factory(EngineKind::Mariadb, mysql::MysqlDriver::factory());
         manager
     }
 

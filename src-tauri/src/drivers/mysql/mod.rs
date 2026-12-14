@@ -1,0 +1,1257 @@
+pub mod ddl;
+pub mod types;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Instant;
+
+use async_trait::async_trait;
+use mysql_async::prelude::Queryable;
+use mysql_async::{
+    ClientIdentity, Conn, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts,
+};
+use secrecy::ExposeSecret;
+use sqlparser::dialect::MySqlDialect;
+use sqlparser::parser::Parser;
+
+use crate::drivers::{DriverFactory, EngineDriver, ExecutionContext, QueryCancellationGuard};
+use crate::error::{sanitize_error_text, RiftError, RiftResult};
+use crate::models::{
+    ColumnMeta, ConnectionProfile, EngineKind, ForeignKeyMeta, IndexMeta,
+    QueryExecutionRequest, QueryExecutionResponse, QueryResult, SchemaNode, SchemaNodeKind,
+    ServerInfo, StagingOperation, TablePageRequest, TableStructure, TlsConfig, TlsMode,
+};
+use crate::net::ssh::{open_ssh_tunnel, SshTunnelGuard};
+use crate::net::tls::{parse_pem_certs_from_bytes, parse_private_key_from_bytes};
+use crate::secrets::{sanitize_with_bundle, SecretBundle};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MysqlDialect {
+    MySql8,
+    MariaDb,
+}
+
+impl MysqlDialect {
+    pub fn from_engine(engine: EngineKind) -> RiftResult<Self> {
+        match engine {
+            EngineKind::Mysql => Ok(Self::MySql8),
+            EngineKind::Mariadb => Ok(Self::MariaDb),
+            other => Err(RiftError::Unsupported(format!(
+                "MysqlDriver does not handle engine {other:?}."
+            ))),
+        }
+    }
+
+    pub fn engine(self) -> EngineKind {
+        match self {
+            Self::MySql8 => EngineKind::Mysql,
+            Self::MariaDb => EngineKind::Mariadb,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MySql8 => "MySQL",
+            Self::MariaDb => "MariaDB",
+        }
+    }
+
+    /// Normalizes MySQL vs MariaDB metadata types (e.g., MariaDB implements `JSON` as `LONGTEXT` + `json_valid(...)`).
+    pub fn normalize_column_type(
+        self,
+        data_type: &str,
+        column_type: &str,
+        has_json_check: bool,
+    ) -> String {
+        if self == Self::MariaDb && has_json_check && data_type.eq_ignore_ascii_case("longtext") {
+            return "json".to_string();
+        }
+        let trimmed = column_type.trim();
+        if !trimmed.is_empty() {
+            trimmed.to_string()
+        } else {
+            data_type.to_string()
+        }
+    }
+}
+
+pub struct MysqlDriver {
+    profile: ConnectionProfile,
+    dialect: MysqlDialect,
+    pool: Pool,
+    _ssh_tunnel: Option<SshTunnelGuard>,
+    secrets: Option<SecretBundle>,
+}
+
+impl MysqlDriver {
+    pub fn factory() -> DriverFactory {
+        Arc::new(|profile, secrets| {
+            Box::pin(async move {
+                let driver = Self::connect(profile, secrets).await?;
+                Ok(Arc::new(driver) as Arc<dyn EngineDriver>)
+            })
+        })
+    }
+
+    pub async fn connect(
+        profile: ConnectionProfile,
+        secrets: Option<SecretBundle>,
+    ) -> RiftResult<Self> {
+        let dialect = MysqlDialect::from_engine(profile.engine)?;
+        let ssl_opts = build_mysql_ssl_opts(&profile.tls, secrets.as_ref())?;
+
+        let (effective_host, effective_port, ssh_tunnel) = if profile.ssh.enabled {
+            let guard = open_ssh_tunnel(
+                &profile.ssh,
+                &profile.host,
+                profile.port,
+                secrets.as_ref(),
+                true,
+            )
+            .await?;
+            let local_port = guard.local_port();
+            ("127.0.0.1".to_string(), local_port, Some(guard))
+        } else {
+            (profile.host.clone(), profile.port, None)
+        };
+
+        let constraints = PoolConstraints::new(1, 16)
+            .ok_or_else(|| RiftError::Internal("Invalid MySQL pool constraints".to_string()))?;
+        let pool_opts = PoolOpts::new().with_constraints(constraints);
+
+        let mut builder = OptsBuilder::default()
+            .ip_or_hostname(effective_host)
+            .tcp_port(effective_port)
+            .user(profile.username.clone())
+            .pass(
+                secrets
+                    .as_ref()
+                    .and_then(|s| s.db_password.as_ref())
+                    .map(|p| p.expose_secret().to_string()),
+            )
+            .db_name(
+                profile
+                    .database_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string),
+            )
+            .prefer_socket(false)
+            .pool_opts(pool_opts);
+
+        if let Some(ssl) = ssl_opts {
+            builder = builder.ssl_opts(ssl);
+        }
+
+        let pool = Pool::new(builder);
+
+        Ok(Self {
+            profile,
+            dialect,
+            pool,
+            _ssh_tunnel: ssh_tunnel,
+            secrets,
+        })
+    }
+
+    fn sanitize(&self, msg: &str) -> String {
+        sanitize_mysql_err(msg, self.secrets.as_ref())
+    }
+
+    async fn get_conn(&self) -> RiftResult<Conn> {
+        self.pool.get_conn().await.map_err(|e| {
+            RiftError::ConnectionFailed(self.sanitize(&format!(
+                "Failed acquiring {} connection: {e}",
+                self.dialect.label()
+            )))
+        })
+    }
+
+    fn register_cancel(&self, ctx: &ExecutionContext, conn_id: u32) -> QueryCancellationGuard {
+        let pool = self.pool.clone();
+        let secrets = self.secrets.clone();
+        let label = self.dialect.label();
+        ctx.cancellation.register(
+            ctx.query_id.clone(),
+            Box::new(move || {
+                Box::pin(async move {
+                    let mut ctrl = pool.get_conn().await.map_err(|e| {
+                        RiftError::QueryExecution(sanitize_mysql_err(
+                            &format!("{label} cancel connection failed: {e}"),
+                            secrets.as_ref(),
+                        ))
+                    })?;
+                    ctrl.query_drop(format!("KILL QUERY {conn_id}"))
+                        .await
+                        .map_err(|e| {
+                            RiftError::QueryExecution(sanitize_mysql_err(
+                                &format!("{label} KILL QUERY {conn_id} failed: {e}"),
+                                secrets.as_ref(),
+                            ))
+                        })
+                })
+            }),
+        )
+    }
+}
+
+pub fn build_mysql_ssl_opts(
+    tls: &TlsConfig,
+    secrets: Option<&SecretBundle>,
+) -> RiftResult<Option<SslOpts>> {
+    if tls.mode == TlsMode::Disable {
+        return Ok(None);
+    }
+
+    let mut ssl_opts = SslOpts::default();
+
+    if let Some(ca_path) = tls
+        .ca_cert_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let ca_bytes = std::fs::read(ca_path).map_err(|e| {
+            RiftError::Validation(format!("Failed reading CA certificate '{ca_path}': {e}"))
+        })?;
+        parse_pem_certs_from_bytes(&ca_bytes)?;
+        ssl_opts = ssl_opts.with_root_certs(vec![ca_bytes.into()]);
+    }
+
+    if let Some(cert_path) = tls
+        .client_cert_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let cert_bytes = std::fs::read(cert_path).map_err(|e| {
+            RiftError::Validation(format!(
+                "Failed reading client certificate '{cert_path}': {e}"
+            ))
+        })?;
+        parse_pem_certs_from_bytes(&cert_bytes)?;
+
+        let key_pem = secrets
+            .and_then(|s| s.tls_client_key.as_ref())
+            .ok_or_else(|| {
+                RiftError::Validation(
+                    "mTLS client certificate requires a TLS client private key.".to_string(),
+                )
+            })?;
+        let key_bytes = key_pem.expose_secret().as_bytes().to_vec();
+        parse_private_key_from_bytes(&key_bytes)?;
+
+        ssl_opts = ssl_opts.with_client_identity(Some(ClientIdentity::new(
+            cert_bytes.into(),
+            key_bytes.into(),
+        )));
+    }
+
+    ssl_opts = match tls.mode {
+        TlsMode::Disable => return Ok(None),
+        TlsMode::Prefer | TlsMode::Require => ssl_opts
+            .with_danger_accept_invalid_certs(true)
+            .with_danger_skip_domain_validation(true),
+        TlsMode::VerifyCa => ssl_opts.with_danger_skip_domain_validation(true),
+        TlsMode::VerifyFull => ssl_opts,
+    };
+
+    Ok(Some(ssl_opts))
+}
+
+fn sanitize_mysql_err(raw: &str, secrets: Option<&SecretBundle>) -> String {
+    match secrets {
+        Some(bundle) => sanitize_with_bundle(raw, bundle),
+        None => sanitize_error_text(raw, &[]),
+    }
+}
+
+#[async_trait]
+impl EngineDriver for MysqlDriver {
+    fn engine(&self) -> EngineKind {
+        self.dialect.engine()
+    }
+
+    async fn test_connection(&self) -> RiftResult<ServerInfo> {
+        let started = Instant::now();
+        let mut conn = self.get_conn().await?;
+        let version: Option<String> = conn
+            .query_first("SELECT VERSION()")
+            .await
+            .map_err(|e| RiftError::ConnectionFailed(self.sanitize(&e.to_string())))?;
+
+        Ok(ServerInfo {
+            engine: self.dialect.engine(),
+            server_version: version.unwrap_or_else(|| format!("{} (unknown)", self.dialect.label())),
+            latency_ms: started.elapsed().as_millis() as u64,
+            tls_active: self.profile.tls.mode != TlsMode::Disable,
+            ssh_tunnel_active: self.profile.ssh.enabled,
+        })
+    }
+
+    async fn list_databases(&self) -> RiftResult<Vec<SchemaNode>> {
+        let mut conn = self.get_conn().await?;
+        let rows: Vec<String> = conn
+            .query(
+                "SELECT SCHEMA_NAME
+                 FROM information_schema.SCHEMATA
+                 WHERE SCHEMA_NAME NOT IN ('information_schema', 'performance_schema', 'mysql', 'sys')
+                 ORDER BY SCHEMA_NAME ASC",
+            )
+            .await
+            .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+        Ok(rows
+            .into_iter()
+            .map(|name| SchemaNode {
+                id: format!("db:{name}"),
+                name,
+                kind: SchemaNodeKind::Database,
+                detail: None,
+                has_children: true,
+                metadata: None,
+            })
+            .collect())
+    }
+
+    async fn list_schema_nodes(&self, parent_id: Option<&str>) -> RiftResult<Vec<SchemaNode>> {
+        let mut conn = self.get_conn().await?;
+
+        match parent_id {
+            None => {
+                let default_db = self
+                    .profile
+                    .database_name
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("");
+                let rows: Vec<String> = conn
+                    .exec(
+                        "SELECT SCHEMA_NAME
+                         FROM information_schema.SCHEMATA
+                         WHERE SCHEMA_NAME NOT IN ('information_schema', 'performance_schema', 'mysql', 'sys')
+                         ORDER BY (SCHEMA_NAME = ?) DESC, SCHEMA_NAME ASC",
+                        (default_db,),
+                    )
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+                Ok(rows
+                    .into_iter()
+                    .map(|name| SchemaNode {
+                        id: format!("db:{name}"),
+                        name,
+                        kind: SchemaNodeKind::Database,
+                        detail: None,
+                        has_children: true,
+                        metadata: None,
+                    })
+                    .collect())
+            }
+            Some(pid) if pid.starts_with("db:") || pid.starts_with("schema:") => {
+                let db = pid
+                    .strip_prefix("db:")
+                    .or_else(|| pid.strip_prefix("schema:"))
+                    .unwrap_or(pid)
+                    .trim();
+
+                let table_rows: Vec<(String, String, Option<u64>)> = conn
+                    .exec(
+                        "SELECT TABLE_NAME, TABLE_TYPE, TABLE_ROWS
+                         FROM information_schema.TABLES
+                         WHERE TABLE_SCHEMA = ?
+                         ORDER BY TABLE_TYPE ASC, TABLE_NAME ASC",
+                        (db,),
+                    )
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+                let mut nodes: Vec<SchemaNode> = table_rows
+                    .into_iter()
+                    .map(|(name, table_type, est_rows)| {
+                        let is_view = table_type.eq_ignore_ascii_case("VIEW");
+                        let (kind, prefix) = if is_view {
+                            (SchemaNodeKind::View, "view")
+                        } else {
+                            (SchemaNodeKind::Table, "table")
+                        };
+                        SchemaNode {
+                            id: format!("{prefix}:{db}.{name}"),
+                            name,
+                            kind,
+                            detail: est_rows.map(|n| format!("~{n} rows")),
+                            has_children: true,
+                            metadata: None,
+                        }
+                    })
+                    .collect();
+
+                let routine_rows: Vec<(String, String)> = conn
+                    .exec(
+                        "SELECT ROUTINE_NAME, ROUTINE_TYPE
+                         FROM information_schema.ROUTINES
+                         WHERE ROUTINE_SCHEMA = ?
+                         ORDER BY ROUTINE_NAME ASC",
+                        (db,),
+                    )
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+                for (name, rtype) in routine_rows {
+                    nodes.push(SchemaNode {
+                        id: format!("routine:{db}.{name}"),
+                        name,
+                        kind: SchemaNodeKind::Function,
+                        detail: Some(rtype.to_ascii_lowercase()),
+                        has_children: false,
+                        metadata: None,
+                    });
+                }
+
+                Ok(nodes)
+            }
+            Some(pid) => {
+                let (db, table) =
+                    ddl::parse_mysql_table_id(pid, self.profile.database_name.as_deref())?;
+                let cols = fetch_mysql_columns(&mut conn, &db, &table, self.dialect)
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+                Ok(cols
+                    .into_iter()
+                    .map(|col| {
+                        let mut detail = col.data_type;
+                        if col.is_primary_key {
+                            detail.push_str(" · PK");
+                        } else if !col.nullable {
+                            detail.push_str(" · NOT NULL");
+                        }
+                        SchemaNode {
+                            id: format!("col:{db}.{table}.{}", col.name),
+                            name: col.name,
+                            kind: SchemaNodeKind::Column,
+                            detail: Some(detail),
+                            has_children: false,
+                            metadata: None,
+                        }
+                    })
+                    .collect())
+            }
+        }
+    }
+
+    async fn describe_object(&self, object_id: &str) -> RiftResult<TableStructure> {
+        let (db, table) =
+            ddl::parse_mysql_table_id(object_id, self.profile.database_name.as_deref())?;
+        let mut conn = self.get_conn().await?;
+
+        let columns = fetch_mysql_columns(&mut conn, &db, &table, self.dialect)
+            .await
+            .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+        if columns.is_empty() {
+            return Err(RiftError::NotFound(format!(
+                "Table or view '{db}.{table}' not found."
+            )));
+        }
+
+        let indexes = fetch_mysql_indexes(&mut conn, &db, &table)
+            .await
+            .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+        let foreign_keys = fetch_mysql_foreign_keys(&mut conn, &db, &table)
+            .await
+            .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+        let row_count_estimate: Option<u64> = conn
+            .exec_first(
+                "SELECT TABLE_ROWS
+                 FROM information_schema.TABLES
+                 WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
+                (&db, &table),
+            )
+            .await
+            .ok()
+            .flatten();
+
+        let ddl_text = fetch_show_create_table(&mut conn, &db, &table)
+            .await
+            .unwrap_or_else(|| {
+                ddl::build_mysql_ddl(&db, &table, &columns, &indexes, &foreign_keys)
+            });
+
+        Ok(TableStructure {
+            object_id: object_id.to_string(),
+            name: table,
+            schema: Some(db),
+            columns,
+            indexes,
+            foreign_keys,
+            ddl: Some(ddl_text),
+            row_count_estimate,
+        })
+    }
+
+    async fn execute_query(
+        &self,
+        ctx: ExecutionContext,
+        request: &QueryExecutionRequest,
+    ) -> RiftResult<QueryExecutionResponse> {
+        let mut conn = self.get_conn().await?;
+        let conn_id = conn.id();
+        let _cancel_guard = self.register_cancel(&ctx, conn_id);
+        let max_rows = ctx.max_rows.max(1);
+
+        if let Some(db) = request
+            .database
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            conn.query_drop(format!("USE {}", ddl::quote_mysql_ident(db)))
+                .await
+                .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+        }
+
+        let split_stmts = Parser::parse_sql(&MySqlDialect {}, &request.query)
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(|stmts| stmts.into_iter().map(|s| s.to_string()).collect::<Vec<_>>());
+
+        let results = if let Some(statements) = split_stmts {
+            let mut out = Vec::with_capacity(statements.len());
+            for (idx, stmt_sql) in statements.iter().enumerate() {
+                let mut res =
+                    execute_mysql_statement(&mut conn, stmt_sql, idx, max_rows, self.dialect)
+                        .await
+                        .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                res.statement_index = idx;
+                out.push(res);
+            }
+            out
+        } else {
+            vec![
+                execute_mysql_statement(&mut conn, &request.query, 0, max_rows, self.dialect)
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?,
+            ]
+        };
+
+        Ok(QueryExecutionResponse {
+            query_id: ctx.query_id,
+            results,
+            safety: None,
+        })
+    }
+
+    async fn fetch_table_page(
+        &self,
+        ctx: ExecutionContext,
+        request: &TablePageRequest,
+    ) -> RiftResult<QueryResult> {
+        let (db, table) = ddl::parse_mysql_table_id(
+            &request.object_id,
+            self.profile.database_name.as_deref(),
+        )?;
+        let mut conn = self.get_conn().await?;
+        let conn_id = conn.id();
+        let _cancel_guard = self.register_cancel(&ctx, conn_id);
+
+        let page_size = request.page_size.clamp(1, 10_000);
+        let sql = ddl::build_mysql_page_sql(
+            &db,
+            &table,
+            request.sort_column.as_deref(),
+            request.sort_direction,
+            request.page,
+            page_size,
+        );
+
+        let mut res = execute_mysql_statement(&mut conn, &sql, 0, page_size, self.dialect)
+            .await
+            .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+        if res.rows.len() > page_size {
+            res.rows.truncate(page_size);
+            res.truncated = true;
+        }
+        Ok(res)
+    }
+
+    async fn apply_staged_ops(&self, _ops: &[StagingOperation]) -> RiftResult<u64> {
+        Err(RiftError::Unsupported(
+            "SQL staging transactional commit will be implemented in T012.".to_string(),
+        ))
+    }
+
+    async fn close(&self) -> RiftResult<()> {
+        self.pool
+            .clone()
+            .disconnect()
+            .await
+            .map_err(|e| RiftError::ConnectionFailed(self.sanitize(&e.to_string())))
+    }
+}
+
+async fn execute_mysql_statement(
+    conn: &mut Conn,
+    sql: &str,
+    statement_index: usize,
+    max_rows: usize,
+    dialect: MysqlDialect,
+) -> Result<QueryResult, mysql_async::Error> {
+    let started = Instant::now();
+    let mut query_res = conn.query_iter(sql).await?;
+
+    let columns_arc = query_res.columns();
+    let has_columns = columns_arc.as_ref().is_some_and(|c| !c.is_empty());
+
+    if !has_columns {
+        let affected = query_res.affected_rows();
+        query_res.drop_result().await?;
+        return Ok(QueryResult {
+            statement_index,
+            columns: Vec::new(),
+            rows: Vec::new(),
+            affected_rows: Some(affected),
+            duration_ms: started.elapsed().as_millis() as u64,
+            truncated: false,
+            notices: Vec::new(),
+        });
+    }
+
+    let raw_cols = columns_arc.unwrap_or_else(|| Arc::from([]));
+    let col_infos: Vec<types::MysqlColumnInfo> =
+        raw_cols.iter().map(types::MysqlColumnInfo::from).collect();
+    let columns: Vec<ColumnMeta> = raw_cols.iter().map(types::mysql_column_to_meta).collect();
+
+    let mut rows = Vec::new();
+    let mut truncated = false;
+
+    while let Some(row) = query_res.next().await? {
+        if rows.len() < max_rows {
+            rows.push(types::mysql_row_to_cells(&row, &col_infos, dialect));
+        } else {
+            truncated = true;
+        }
+    }
+    query_res.drop_result().await?;
+
+    Ok(QueryResult {
+        statement_index,
+        columns,
+        rows,
+        affected_rows: None,
+        duration_ms: started.elapsed().as_millis() as u64,
+        truncated,
+        notices: Vec::new(),
+    })
+}
+
+async fn fetch_mysql_columns(
+    conn: &mut Conn,
+    db: &str,
+    table: &str,
+    dialect: MysqlDialect,
+) -> Result<Vec<ColumnMeta>, mysql_async::Error> {
+    let json_cols: HashSet<String> = if dialect == MysqlDialect::MariaDb {
+        conn.exec::<(String,), _, _>(
+            "SELECT CONSTRAINT_NAME
+             FROM information_schema.CHECK_CONSTRAINTS
+             WHERE CONSTRAINT_SCHEMA = ? AND TABLE_NAME = ?
+               AND LOWER(CHECK_CLAUSE) LIKE '%json_valid%'",
+            (db, table),
+        )
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(c,)| c)
+        .collect()
+    } else {
+        HashSet::new()
+    };
+
+    let fk_cols: HashSet<String> = conn
+        .exec::<(String,), _, _>(
+            "SELECT COLUMN_NAME
+             FROM information_schema.KEY_COLUMN_USAGE
+             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+               AND REFERENCED_TABLE_NAME IS NOT NULL",
+            (db, table),
+        )
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(c,)| c)
+        .collect();
+
+    type MysqlColumnRow = (String, String, String, String, String, Option<String>, String);
+    let rows: Vec<MysqlColumnRow> = conn
+        .exec(
+            "SELECT
+                COLUMN_NAME,
+                DATA_TYPE,
+                COLUMN_TYPE,
+                IS_NULLABLE,
+                COLUMN_KEY,
+                COLUMN_DEFAULT,
+                EXTRA
+             FROM information_schema.COLUMNS
+             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+             ORDER BY ORDINAL_POSITION ASC",
+            (db, table),
+        )
+        .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(
+            |(name, data_type, column_type, is_nullable, column_key, column_default, extra)| {
+                let has_json_check = json_cols.contains(&name);
+                let normalized_type =
+                    dialect.normalize_column_type(&data_type, &column_type, has_json_check);
+                let default_value = column_default.or_else(|| {
+                    if extra.to_ascii_lowercase().contains("auto_increment") {
+                        Some("AUTO_INCREMENT".to_string())
+                    } else {
+                        None
+                    }
+                });
+
+                ColumnMeta {
+                    is_foreign_key: fk_cols.contains(&name),
+                    name,
+                    data_type: normalized_type,
+                    nullable: is_nullable.eq_ignore_ascii_case("YES"),
+                    is_primary_key: column_key.eq_ignore_ascii_case("PRI"),
+                    default_value,
+                }
+            },
+        )
+        .collect())
+}
+
+async fn fetch_mysql_indexes(
+    conn: &mut Conn,
+    db: &str,
+    table: &str,
+) -> Result<Vec<IndexMeta>, mysql_async::Error> {
+    let sql = format!(
+        "SHOW INDEX FROM {}.{}",
+        ddl::quote_mysql_ident(db),
+        ddl::quote_mysql_ident(table)
+    );
+    let rows: Vec<mysql_async::Row> = conn.query(sql).await?;
+
+    struct Acc {
+        unique: bool,
+        is_primary: bool,
+        method: Option<String>,
+        cols: Vec<(u64, String)>,
+    }
+
+    let mut grouped: BTreeMap<String, Acc> = BTreeMap::new();
+    for row in rows {
+        let non_unique: i64 = row.get("Non_unique").unwrap_or(1);
+        let key_name: String = row.get("Key_name").unwrap_or_default();
+        if key_name.is_empty() {
+            continue;
+        }
+        let seq: u64 = row.get("Seq_in_index").unwrap_or(1);
+        let col_name: Option<String> = row.get("Column_name").unwrap_or(None);
+        let index_type: Option<String> = row.get("Index_type").unwrap_or(None);
+
+        let entry = grouped.entry(key_name.clone()).or_insert_with(|| Acc {
+            unique: non_unique == 0,
+            is_primary: key_name.eq_ignore_ascii_case("PRIMARY"),
+            method: index_type.map(|t| t.to_ascii_lowercase()),
+            cols: Vec::new(),
+        });
+        if let Some(c) = col_name {
+            entry.cols.push((seq, c));
+        }
+    }
+
+    let mut out: Vec<IndexMeta> = grouped
+        .into_iter()
+        .map(|(name, mut acc)| {
+            acc.cols.sort_by_key(|(seq, _)| *seq);
+            IndexMeta {
+                name,
+                columns: acc.cols.into_iter().map(|(_, c)| c).collect(),
+                unique: acc.unique,
+                is_primary: acc.is_primary,
+                method: acc.method,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| b.is_primary.cmp(&a.is_primary).then(a.name.cmp(&b.name)));
+    Ok(out)
+}
+
+async fn fetch_mysql_foreign_keys(
+    conn: &mut Conn,
+    db: &str,
+    table: &str,
+) -> Result<Vec<ForeignKeyMeta>, mysql_async::Error> {
+    let rows: Vec<(String, String, String, String, String, String)> = conn
+        .exec(
+            "SELECT
+                kcu.CONSTRAINT_NAME,
+                kcu.COLUMN_NAME,
+                CONCAT(kcu.REFERENCED_TABLE_SCHEMA, '.', kcu.REFERENCED_TABLE_NAME) AS ref_table,
+                kcu.REFERENCED_COLUMN_NAME,
+                COALESCE(rc.DELETE_RULE, 'RESTRICT'),
+                COALESCE(rc.UPDATE_RULE, 'RESTRICT')
+             FROM information_schema.KEY_COLUMN_USAGE kcu
+             LEFT JOIN information_schema.REFERENTIAL_CONSTRAINTS rc
+               ON rc.CONSTRAINT_SCHEMA = kcu.CONSTRAINT_SCHEMA
+              AND rc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
+              AND rc.TABLE_NAME = kcu.TABLE_NAME
+             WHERE kcu.TABLE_SCHEMA = ?
+               AND kcu.TABLE_NAME = ?
+               AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
+             ORDER BY kcu.CONSTRAINT_NAME ASC, kcu.ORDINAL_POSITION ASC",
+            (db, table),
+        )
+        .await?;
+
+    let map_rule = |rule: &str| -> Option<String> {
+        match rule.trim().to_ascii_uppercase().as_str() {
+            "" | "NO ACTION" => None,
+            other => Some(other.to_string()),
+        }
+    };
+
+    let mut out: Vec<ForeignKeyMeta> = Vec::new();
+    let mut index_by_name: HashMap<String, usize> = HashMap::new();
+    for (name, col, ref_table, ref_col, del_rule, upd_rule) in rows {
+        if let Some(&idx) = index_by_name.get(&name) {
+            out[idx].columns.push(col);
+            out[idx].referenced_columns.push(ref_col);
+        } else {
+            index_by_name.insert(name.clone(), out.len());
+            out.push(ForeignKeyMeta {
+                name,
+                columns: vec![col],
+                referenced_table: ref_table,
+                referenced_columns: vec![ref_col],
+                on_delete: map_rule(&del_rule),
+                on_update: map_rule(&upd_rule),
+            });
+        }
+    }
+    Ok(out)
+}
+
+async fn fetch_show_create_table(conn: &mut Conn, db: &str, table: &str) -> Option<String> {
+    let sql = format!(
+        "SHOW CREATE TABLE {}.{}",
+        ddl::quote_mysql_ident(db),
+        ddl::quote_mysql_ident(table)
+    );
+    let row: Option<mysql_async::Row> = conn.query_first(sql).await.ok().flatten();
+    row.and_then(|r| r.get::<String, usize>(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drivers::ConnectionManager;
+    use crate::models::{CellValue, EnvironmentTag, SortDirection, SshConfig};
+    use mysql_async::consts::{ColumnFlags, ColumnType};
+    use mysql_async::Value;
+    use types::{mysql_column_type_name, mysql_value_to_cell, MysqlColumnInfo};
+
+    fn info(col_type: ColumnType, flags: ColumnFlags, column_length: u32, character_set: u16) -> MysqlColumnInfo {
+        MysqlColumnInfo {
+            col_type,
+            flags,
+            column_length,
+            character_set,
+            is_json_alias: false,
+        }
+    }
+
+    #[test]
+    fn quote_mysql_ident_and_parse_table_id_handle_edge_cases() {
+        assert_eq!(ddl::quote_mysql_ident("users"), "`users`");
+        assert_eq!(ddl::quote_mysql_ident("my`table"), "`my``table`");
+        assert_eq!(
+            ddl::quote_mysql_ident("bad`; DROP TABLE x;--"),
+            "`bad``; DROP TABLE x;--`"
+        );
+
+        assert_eq!(
+            ddl::parse_mysql_table_id("table:app.users", None).expect("qualified table"),
+            ("app".to_string(), "users".to_string())
+        );
+        assert_eq!(
+            ddl::parse_mysql_table_id("view:analytics.active_users", None).expect("qualified view"),
+            ("analytics".to_string(), "active_users".to_string())
+        );
+        assert_eq!(
+            ddl::parse_mysql_table_id("orders", Some("shop")).expect("default db"),
+            ("shop".to_string(), "orders".to_string())
+        );
+        assert!(ddl::parse_mysql_table_id("orders", None).is_err());
+        assert!(ddl::parse_mysql_table_id("", Some("shop")).is_err());
+        assert!(ddl::parse_mysql_table_id("shop.", Some("shop")).is_err());
+    }
+
+    #[test]
+    fn mysql_page_sql_builder_quotes_identifiers_and_clamps_limits() {
+        let asc = ddl::build_mysql_page_sql(
+            "app`db",
+            "orders",
+            Some("created_at`; DROP TABLE users;--"),
+            Some(SortDirection::Desc),
+            2,
+            50_000,
+        );
+        assert_eq!(
+            asc,
+            "SELECT * FROM `app``db`.`orders` ORDER BY `created_at``; DROP TABLE users;--` DESC LIMIT 10001 OFFSET 20000"
+        );
+
+        let default_no_sort = ddl::build_mysql_page_sql("shop", "items", None, None, 0, 0);
+        assert_eq!(
+            default_no_sort,
+            "SELECT * FROM `shop`.`items` LIMIT 2 OFFSET 0"
+        );
+    }
+
+    #[test]
+    fn mysql_value_mapping_preserves_lossless_bigint_unsigned_decimal_and_types() {
+        let tiny_bool = info(ColumnType::MYSQL_TYPE_TINY, ColumnFlags::empty(), 1, 63);
+        let tiny_int = info(ColumnType::MYSQL_TYPE_TINY, ColumnFlags::empty(), 4, 63);
+        assert_eq!(
+            mysql_value_to_cell(&Value::NULL, &tiny_bool, MysqlDialect::MySql8),
+            CellValue::Null
+        );
+        assert_eq!(
+            mysql_value_to_cell(&Value::Int(1), &tiny_bool, MysqlDialect::MySql8),
+            CellValue::Bool(true)
+        );
+        assert_eq!(
+            mysql_value_to_cell(&Value::Bytes(b"0".to_vec()), &tiny_bool, MysqlDialect::MySql8),
+            CellValue::Bool(false)
+        );
+        assert_eq!(
+            mysql_value_to_cell(&Value::Bytes(b"1".to_vec()), &tiny_int, MysqlDialect::MySql8),
+            CellValue::Int64("1".to_string())
+        );
+
+        let u64_info = info(ColumnType::MYSQL_TYPE_LONGLONG, ColumnFlags::UNSIGNED_FLAG, 20, 63);
+        assert_eq!(
+            mysql_value_to_cell(&Value::UInt(u64::MAX), &u64_info, MysqlDialect::MySql8),
+            CellValue::Int64("18446744073709551615".to_string())
+        );
+        assert_eq!(
+            mysql_value_to_cell(
+                &Value::Bytes(b"18446744073709551615".to_vec()),
+                &u64_info,
+                MysqlDialect::MySql8
+            ),
+            CellValue::Int64("18446744073709551615".to_string())
+        );
+
+        let i64_info = info(ColumnType::MYSQL_TYPE_LONGLONG, ColumnFlags::empty(), 20, 63);
+        assert_eq!(
+            mysql_value_to_cell(
+                &Value::Int(9_007_199_254_740_993),
+                &i64_info,
+                MysqlDialect::MySql8
+            ),
+            CellValue::Int64("9007199254740993".to_string())
+        );
+
+        let dec_info = info(ColumnType::MYSQL_TYPE_NEWDECIMAL, ColumnFlags::empty(), 38, 63);
+        assert_eq!(
+            mysql_value_to_cell(
+                &Value::Bytes(b"12345678901234567890.000000123456".to_vec()),
+                &dec_info,
+                MysqlDialect::MySql8
+            ),
+            CellValue::Decimal("12345678901234567890.000000123456".to_string())
+        );
+
+        let mysql_json = info(ColumnType::MYSQL_TYPE_JSON, ColumnFlags::empty(), 4294967295, 45);
+        assert_eq!(
+            mysql_value_to_cell(
+                &Value::Bytes(br#"{"k":1}"#.to_vec()),
+                &mysql_json,
+                MysqlDialect::MySql8
+            ),
+            CellValue::Json(r#"{"k":1}"#.to_string())
+        );
+
+        let mut mariadb_json = info(ColumnType::MYSQL_TYPE_LONG_BLOB, ColumnFlags::empty(), 4294967295, 45);
+        mariadb_json.is_json_alias = true;
+        assert_eq!(
+            mysql_value_to_cell(
+                &Value::Bytes(br#"{"ok":true}"#.to_vec()),
+                &mariadb_json,
+                MysqlDialect::MariaDb
+            ),
+            CellValue::Json(r#"{"ok":true}"#.to_string())
+        );
+
+        let utf8_text = info(ColumnType::MYSQL_TYPE_BLOB, ColumnFlags::empty(), 65535, 255);
+        assert_eq!(
+            mysql_value_to_cell(
+                &Value::Bytes(b"hello text".to_vec()),
+                &utf8_text,
+                MysqlDialect::MySql8
+            ),
+            CellValue::String("hello text".to_string())
+        );
+
+        let raw_blob = info(ColumnType::MYSQL_TYPE_BLOB, ColumnFlags::BINARY_FLAG, 65535, 63);
+        assert_eq!(
+            mysql_value_to_cell(
+                &Value::Bytes(vec![0xde, 0xad, 0xbe, 0xef]),
+                &raw_blob,
+                MysqlDialect::MySql8
+            ),
+            CellValue::Bytes {
+                preview: "0xdeadbeef".to_string(),
+                byte_len: 4
+            }
+        );
+
+        let dt_info = info(ColumnType::MYSQL_TYPE_DATETIME, ColumnFlags::empty(), 26, 63);
+        assert_eq!(
+            mysql_value_to_cell(
+                &Value::Date(2026, 12, 14, 19, 30, 5, 123_456),
+                &dt_info,
+                MysqlDialect::MySql8
+            ),
+            CellValue::Temporal("2026-12-14 19:30:05.123456".to_string())
+        );
+
+        let d_info = info(ColumnType::MYSQL_TYPE_DATE, ColumnFlags::empty(), 10, 63);
+        assert_eq!(
+            mysql_value_to_cell(
+                &Value::Date(2026, 12, 14, 0, 0, 0, 0),
+                &d_info,
+                MysqlDialect::MySql8
+            ),
+            CellValue::Temporal("2026-12-14".to_string())
+        );
+
+        let t_info = info(ColumnType::MYSQL_TYPE_TIME, ColumnFlags::empty(), 10, 63);
+        assert_eq!(
+            mysql_value_to_cell(
+                &Value::Time(true, 1, 2, 3, 4, 0),
+                &t_info,
+                MysqlDialect::MySql8
+            ),
+            CellValue::Temporal("-26:03:04".to_string())
+        );
+
+        let bit_info = info(ColumnType::MYSQL_TYPE_BIT, ColumnFlags::UNSIGNED_FLAG, 4, 63);
+        assert_eq!(
+            mysql_value_to_cell(
+                &Value::Bytes(vec![0x05]),
+                &bit_info,
+                MysqlDialect::MySql8
+            ),
+            CellValue::String("b'101'".to_string())
+        );
+
+        let enum_info = info(ColumnType::MYSQL_TYPE_STRING, ColumnFlags::ENUM_FLAG, 16, 45);
+        assert_eq!(
+            mysql_value_to_cell(
+                &Value::Bytes(b"active".to_vec()),
+                &enum_info,
+                MysqlDialect::MySql8
+            ),
+            CellValue::String("active".to_string())
+        );
+        assert_eq!(mysql_column_type_name(&u64_info), "bigint unsigned");
+        assert_eq!(mysql_column_type_name(&enum_info), "enum");
+    }
+
+    #[test]
+    fn mysql_dialect_differences_and_connection_manager_registration() {
+        assert_eq!(
+            MysqlDialect::MariaDb.normalize_column_type("longtext", "longtext", true),
+            "json"
+        );
+        assert_eq!(
+            MysqlDialect::MySql8.normalize_column_type("longtext", "longtext", true),
+            "longtext"
+        );
+        assert_eq!(
+            MysqlDialect::from_engine(EngineKind::Mysql).expect("mysql dialect"),
+            MysqlDialect::MySql8
+        );
+        assert_eq!(
+            MysqlDialect::from_engine(EngineKind::Mariadb).expect("mariadb dialect"),
+            MysqlDialect::MariaDb
+        );
+        assert!(MysqlDialect::from_engine(EngineKind::Postgres).is_err());
+
+        let manager = ConnectionManager::with_default_drivers();
+        assert!(manager.has_factory(EngineKind::Postgres));
+        assert!(manager.has_factory(EngineKind::Mysql));
+        assert!(manager.has_factory(EngineKind::Mariadb));
+    }
+
+    #[test]
+    fn mysql_ssl_opts_rejects_missing_mtls_key_and_handles_modes() {
+        for mode in [
+            TlsMode::Disable,
+            TlsMode::Prefer,
+            TlsMode::Require,
+            TlsMode::VerifyCa,
+            TlsMode::VerifyFull,
+        ] {
+            let tls = TlsConfig {
+                mode,
+                ca_cert_path: None,
+                client_cert_path: None,
+                has_client_key: false,
+            };
+            let built = build_mysql_ssl_opts(&tls, None).expect("tls mode should build");
+            assert_eq!(built.is_some(), mode != TlsMode::Disable);
+        }
+
+        let err = build_mysql_ssl_opts(
+            &TlsConfig {
+                mode: TlsMode::Require,
+                ca_cert_path: None,
+                client_cert_path: Some("nonexistent-client.pem".to_string()),
+                has_client_key: false,
+            },
+            None,
+        )
+        .unwrap_err();
+        assert!(matches!(err, RiftError::Validation(_)));
+    }
+
+    #[test]
+    fn mysql_ddl_fallback_builder_formats_create_table_with_backticks() {
+        let cols = vec![
+            ColumnMeta {
+                name: "id".to_string(),
+                data_type: "bigint unsigned".to_string(),
+                nullable: false,
+                is_primary_key: true,
+                is_foreign_key: false,
+                default_value: Some("AUTO_INCREMENT".to_string()),
+            },
+            ColumnMeta {
+                name: "org_id".to_string(),
+                data_type: "bigint".to_string(),
+                nullable: false,
+                is_primary_key: false,
+                is_foreign_key: true,
+                default_value: None,
+            },
+        ];
+        let indexes = vec![IndexMeta {
+            name: "idx_org".to_string(),
+            columns: vec!["org_id".to_string()],
+            unique: false,
+            is_primary: false,
+            method: Some("btree".to_string()),
+        }];
+        let fks = vec![ForeignKeyMeta {
+            name: "fk_org".to_string(),
+            columns: vec!["org_id".to_string()],
+            referenced_table: "app.orgs".to_string(),
+            referenced_columns: vec!["id".to_string()],
+            on_delete: Some("CASCADE".to_string()),
+            on_update: None,
+        }];
+        let ddl_sql = ddl::build_mysql_ddl("app", "users", &cols, &indexes, &fks);
+        assert!(ddl_sql.contains("CREATE TABLE `app`.`users`"));
+        assert!(ddl_sql.contains("`id` bigint unsigned NOT NULL AUTO_INCREMENT"));
+        assert!(ddl_sql.contains("PRIMARY KEY (`id`)"));
+        assert!(ddl_sql.contains("KEY `idx_org` (`org_id`)"));
+        assert!(ddl_sql.contains(
+            "CONSTRAINT `fk_org` FOREIGN KEY (`org_id`) REFERENCES `app`.`orgs` (`id`) ON DELETE CASCADE"
+        ));
+    }
+
+    async fn run_mysql_integration_smoke(engine: EngineKind, port: u16) {
+        if std::env::var("RIFTDB_INTEGRATION").ok().as_deref() != Some("1") {
+            return;
+        }
+        let profile = ConnectionProfile {
+            id: format!("it-{engine:?}"),
+            workspace_id: "ws-it".to_string(),
+            folder_id: None,
+            name: format!("it-{engine:?}"),
+            engine,
+            environment: EnvironmentTag::Local,
+            host: "127.0.0.1".to_string(),
+            port,
+            database_name: Some("riftdb_test".to_string()),
+            username: Some("riftdb".to_string()),
+            tls: TlsConfig::default(),
+            ssh: SshConfig::default(),
+            read_only: false,
+            secret_ref: None,
+            options: serde_json::json!({}),
+            sort_order: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        let secrets = SecretBundle {
+            db_password: Some(secrecy::SecretString::from("riftdb_dev_password".to_string())),
+            ..Default::default()
+        };
+        let driver = MysqlDriver::connect(profile, Some(secrets))
+            .await
+            .expect("connect");
+        let info = driver.test_connection().await.expect("test_connection");
+        assert_eq!(info.engine, engine);
+        let dbs = driver.list_databases().await.expect("list_databases");
+        assert!(dbs.iter().any(|d| d.name == "riftdb_test"));
+        let _nodes = driver
+            .list_schema_nodes(Some("db:riftdb_test"))
+            .await
+            .expect("list_schema_nodes");
+        let resp = driver
+            .execute_query(
+                ExecutionContext {
+                    query_id: "it-q1".to_string(),
+                    max_rows: 100,
+                    tab_id: None,
+                    cancellation: crate::drivers::CancellationRegistry::new(),
+                },
+                &QueryExecutionRequest {
+                    connection_id: "it".to_string(),
+                    database: None,
+                    query: "SELECT 1 AS num, CAST(18446744073709551615 AS UNSIGNED) AS big_u"
+                        .to_string(),
+                    max_rows: Some(100),
+                    query_id: Some("it-q1".to_string()),
+                    confirmed_destructive_hash: None,
+                },
+            )
+            .await
+            .expect("execute_query");
+        assert_eq!(
+            resp.results[0].rows[0][1],
+            CellValue::Int64("18446744073709551615".to_string())
+        );
+        driver.close().await.expect("close");
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn mysql_integration_smoke() {
+        run_mysql_integration_smoke(EngineKind::Mysql, 13306).await;
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn mariadb_integration_smoke() {
+        run_mysql_integration_smoke(EngineKind::Mariadb, 13307).await;
+    }
+}
