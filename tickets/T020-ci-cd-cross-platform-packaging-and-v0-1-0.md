@@ -2,7 +2,7 @@
 | :--- | :--- |
 | **ID** | T020 |
 | **Phase** | Phase 5 — Quality, Integration & Multi-Platform Release |
-| **Status** | `todo` |
+| **Status** | `done` |
 | **Priority** | P2 |
 | **Dependencies** | T019 |
 | **Area** | DevOps |
@@ -30,9 +30,9 @@ Automate quality checks and multi-platform Tauri v2 builds (Windows, macOS Apple
 - Auto-updater server infrastructure (can be added post-v0.1.0).
 
 ## Acceptance Criteria
-- [ ] CI workflow YAML validates cleanly and covers frontend + Rust lint/test/build checks.
-- [ ] Release matrix covers Windows, macOS (arm64 + x64), and Linux (AppImage + deb).
-- [ ] Local `tauri build` (or dry-run bundle check on host OS) produces a launchable `RiftDB` binary with bundled fonts and icons.
+- [x] CI workflow YAML validates cleanly and covers frontend + Rust lint/test/build checks.
+- [x] Release matrix covers Windows, macOS (arm64 + x64), and Linux (AppImage + deb).
+- [x] Local `tauri build` (or dry-run bundle check on host OS) produces a launchable `RiftDB` binary with bundled fonts and icons.
 
 ## Verification & Tests
 - Validate GitHub Actions YAML syntax and run local `pnpm tauri build` (or host-OS bundle verification) plus full offline test suite.
