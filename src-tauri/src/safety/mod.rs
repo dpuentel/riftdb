@@ -1,3 +1,4 @@
+pub mod mongo;
 pub mod sql;
 
 use crate::error::{RiftError, RiftResult};
@@ -14,7 +15,7 @@ pub fn assess_query(
         EngineKind::Postgres | EngineKind::Mysql | EngineKind::Mariadb => {
             sql::classify_sql(engine, query)
         }
-        EngineKind::Mongo => classify_mongo_baseline(query),
+        EngineKind::Mongo => mongo::classify_mongo(query),
         EngineKind::Redis => classify_redis_baseline(query),
     };
 
@@ -66,35 +67,6 @@ pub fn enforce_safety(
     }
 
     Ok(assessment)
-}
-
-fn classify_mongo_baseline(query: &str) -> (SafetyClassification, Vec<String>, Option<String>) {
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
-        return (SafetyClassification::ReadOnly, Vec::new(), None);
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.contains(".dropdatabase(")
-        || lower.contains(".drop(")
-        || (lower.contains(".deletemany(") && lower.contains("{}"))
-    {
-        return (
-            SafetyClassification::Destructive,
-            vec![trimmed.to_string()],
-            Some("Destructive MongoDB command detected (drop / deleteMany).".to_string()),
-        );
-    }
-    if lower.contains(".insertone(")
-        || lower.contains(".insertmany(")
-        || lower.contains(".updateone(")
-        || lower.contains(".updatemany(")
-        || lower.contains(".replaceone(")
-        || lower.contains(".deleteone(")
-        || lower.contains(".deletemany(")
-    {
-        return (SafetyClassification::Write, vec![trimmed.to_string()], None);
-    }
-    (SafetyClassification::ReadOnly, Vec::new(), None)
 }
 
 fn classify_redis_baseline(query: &str) -> (SafetyClassification, Vec<String>, Option<String>) {

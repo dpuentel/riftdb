@@ -1,4 +1,5 @@
 pub mod cancellation;
+pub mod mongo;
 pub mod mysql;
 pub mod postgres;
 
@@ -86,6 +87,7 @@ impl ConnectionManager {
         manager.register_factory(EngineKind::Postgres, postgres::PostgresDriver::factory());
         manager.register_factory(EngineKind::Mysql, mysql::MysqlDriver::factory());
         manager.register_factory(EngineKind::Mariadb, mysql::MysqlDriver::factory());
+        manager.register_factory(EngineKind::Mongo, mongo::MongoDriver::factory());
         manager
     }
 

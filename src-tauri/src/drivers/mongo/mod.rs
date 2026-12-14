@@ -1,0 +1,1136 @@
+pub mod parser;
+pub mod types;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use mongodb::bson::{doc, Bson, Document};
+use mongodb::options::{
+    ClientOptions, CollectionOptions, Credential, ServerAddress, Tls, TlsOptions,
+    UpdateModifications,
+};
+use mongodb::results::CollectionType;
+use mongodb::Client;
+use secrecy::ExposeSecret;
+
+use crate::drivers::{DriverFactory, EngineDriver, ExecutionContext};
+use crate::error::{sanitize_error_text, RiftError, RiftResult};
+use crate::models::{
+    CellValue, ColumnMeta, ConnectionProfile, EngineKind, IndexMeta, QueryExecutionRequest,
+    QueryExecutionResponse, QueryResult, SchemaNode, SchemaNodeKind, ServerInfo, SortDirection,
+    StagingOperation, TablePageRequest, TableStructure, TlsMode,
+};
+use crate::net::ssh::{open_ssh_tunnel, SshTunnelGuard};
+use crate::secrets::{sanitize_with_bundle, SecretBundle};
+
+use parser::{parse_mql, parse_relaxed_document, ParsedMqlCommand, UpdateSpec};
+use types::{
+    bson_to_cell_value, cell_value_to_bson, documents_to_query_result, parse_mongo_object_id,
+    sample_schema_fields,
+};
+
+const SCHEMA_SAMPLE_LIMIT: i64 = 50;
+
+pub struct MongoDriver {
+    client: Client,
+    profile: ConnectionProfile,
+    secrets: Option<SecretBundle>,
+    _ssh_tunnel: Option<SshTunnelGuard>,
+}
+
+impl MongoDriver {
+    pub fn factory() -> DriverFactory {
+        Arc::new(|profile, secrets| {
+            Box::pin(async move {
+                let driver = Self::connect(profile, secrets).await?;
+                Ok(Arc::new(driver) as Arc<dyn EngineDriver>)
+            })
+        })
+    }
+
+    pub async fn connect(
+        profile: ConnectionProfile,
+        secrets: Option<SecretBundle>,
+    ) -> RiftResult<Self> {
+        let (target_host, target_port, ssh_tunnel) = if profile.ssh.enabled {
+            let guard = open_ssh_tunnel(
+                &profile.ssh,
+                &profile.host,
+                profile.port,
+                secrets.as_ref(),
+                true,
+            )
+            .await?;
+            let local_port = guard.local_port();
+            ("127.0.0.1".to_string(), local_port, Some(guard))
+        } else {
+            (profile.host.clone(), profile.port, None)
+        };
+
+        let client_options =
+            build_client_options(&profile, secrets.as_ref(), &target_host, target_port)?;
+        let client = Client::with_options(client_options)
+            .map_err(|e| RiftError::ConnectionFailed(sanitize_mongo_err(&e.to_string(), secrets.as_ref())))?;
+
+        Ok(Self {
+            client,
+            profile,
+            secrets,
+            _ssh_tunnel: ssh_tunnel,
+        })
+    }
+
+    fn sanitize(&self, raw: &str) -> String {
+        sanitize_mongo_err(raw, self.secrets.as_ref())
+    }
+
+    fn default_database_name<'a>(&'a self, override_db: Option<&'a str>) -> &'a str {
+        override_db
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.profile
+                    .database_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or("test")
+    }
+
+    fn register_kill_op(
+        &self,
+        ctx: &ExecutionContext,
+        comment: String,
+    ) -> crate::drivers::QueryCancellationGuard {
+        let client = self.client.clone();
+        let secrets = self.secrets.clone();
+        ctx.cancellation.register(
+            ctx.query_id.clone(),
+            Box::new(move || {
+                Box::pin(async move {
+                    let admin = client.database("admin");
+                    let current = admin
+                        .run_command(doc! {
+                            "currentOp": 1,
+                            "command.comment": &comment,
+                        })
+                        .await
+                        .map_err(|e| {
+                            RiftError::QueryExecution(sanitize_mongo_err(
+                                &e.to_string(),
+                                secrets.as_ref(),
+                            ))
+                        })?;
+
+                    if let Ok(inprog) = current.get_array("inprog") {
+                        for entry in inprog {
+                            if let Some(op_doc) = entry.as_document() {
+                                if let Some(opid) = op_doc.get("opid") {
+                                    let _ = admin
+                                        .run_command(doc! {
+                                            "killOp": 1,
+                                            "op": opid.clone(),
+                                        })
+                                        .await;
+                                }
+                            }
+                        }
+                    }
+                    Ok(())
+                })
+            }),
+        )
+    }
+}
+
+pub fn build_client_options(
+    profile: &ConnectionProfile,
+    secrets: Option<&SecretBundle>,
+    host: &str,
+    port: u16,
+) -> RiftResult<ClientOptions> {
+    let trimmed_host = host.trim();
+    if trimmed_host.is_empty() {
+        return Err(RiftError::Validation(
+            "MongoDB host cannot be empty.".to_string(),
+        ));
+    }
+
+    let credential = profile
+        .username
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .map(|user| {
+            let password = secrets
+                .and_then(|s| s.db_password.as_ref())
+                .map(|p| p.expose_secret().to_string());
+            let auth_source = profile
+                .options
+                .get("auth_source")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("admin")
+                .to_string();
+
+            Credential::builder()
+                .username(Some(user.to_string()))
+                .password(password)
+                .source(Some(auth_source))
+                .build()
+        });
+
+    let tls = match profile.tls.mode {
+        TlsMode::Disable => Tls::Disabled,
+        TlsMode::Prefer | TlsMode::Require => Tls::Enabled(
+            TlsOptions::builder()
+                .allow_invalid_certificates(Some(true))
+                .ca_file_path(non_empty_path(profile.tls.ca_cert_path.as_deref()))
+                .cert_key_file_path(non_empty_path(profile.tls.client_cert_path.as_deref()))
+                .build(),
+        ),
+        TlsMode::VerifyCa | TlsMode::VerifyFull => Tls::Enabled(
+            TlsOptions::builder()
+                .ca_file_path(non_empty_path(profile.tls.ca_cert_path.as_deref()))
+                .cert_key_file_path(non_empty_path(profile.tls.client_cert_path.as_deref()))
+                .build(),
+        ),
+    };
+
+    let direct_connection = profile
+        .options
+        .get("direct_connection")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+
+    let mut options = ClientOptions::builder()
+        .hosts(vec![ServerAddress::Tcp {
+            host: trimmed_host.to_string(),
+            port: Some(port),
+        }])
+        .app_name(Some("RiftDB".to_string()))
+        .direct_connection(Some(direct_connection))
+        .connect_timeout(Some(Duration::from_secs(10)))
+        .server_selection_timeout(Some(Duration::from_secs(10)))
+        .credential(credential)
+        .tls(Some(tls))
+        .build();
+
+    options.default_database = profile
+        .database_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    Ok(options)
+}
+
+fn non_empty_path(raw: Option<&str>) -> Option<PathBuf> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+fn sanitize_mongo_err(raw: &str, secrets: Option<&SecretBundle>) -> String {
+    match secrets {
+        Some(bundle) => sanitize_with_bundle(raw, bundle),
+        None => sanitize_error_text(raw, &[]),
+    }
+}
+
+async fn collect_cursor_docs(
+    mut cursor: mongodb::Cursor<Document>,
+    limit: usize,
+) -> Result<(Vec<Document>, bool), mongodb::error::Error> {
+    let mut docs = Vec::new();
+    let mut truncated = false;
+
+    while cursor.advance().await? {
+        if docs.len() >= limit {
+            truncated = true;
+            break;
+        }
+        docs.push(cursor.deserialize_current()?);
+    }
+
+    Ok((docs, truncated))
+}
+
+#[async_trait]
+impl EngineDriver for MongoDriver {
+    fn engine(&self) -> EngineKind {
+        EngineKind::Mongo
+    }
+
+    async fn test_connection(&self) -> RiftResult<ServerInfo> {
+        let started = Instant::now();
+        let admin = self.client.database("admin");
+        let version = match admin.run_command(doc! { "buildInfo": 1 }).await {
+            Ok(info) => info
+                .get_str("version")
+                .map(|v| format!("MongoDB {v}"))
+                .unwrap_or_else(|_| "MongoDB".to_string()),
+            Err(_) => {
+                admin
+                    .run_command(doc! { "ping": 1 })
+                    .await
+                    .map_err(|e| RiftError::ConnectionFailed(self.sanitize(&e.to_string())))?;
+                "MongoDB".to_string()
+            }
+        };
+
+        Ok(ServerInfo {
+            engine: EngineKind::Mongo,
+            server_version: version,
+            latency_ms: started.elapsed().as_millis() as u64,
+            tls_active: self.profile.tls.mode != TlsMode::Disable,
+            ssh_tunnel_active: self.profile.ssh.enabled,
+        })
+    }
+
+    async fn list_databases(&self) -> RiftResult<Vec<SchemaNode>> {
+        let mut names = self
+            .client
+            .list_database_names()
+            .await
+            .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+        let default_db = self.profile.database_name.as_deref().map(str::trim);
+        names.sort_by(|a, b| {
+            let a_def = default_db == Some(a.as_str());
+            let b_def = default_db == Some(b.as_str());
+            b_def.cmp(&a_def).then_with(|| a.cmp(b))
+        });
+
+        Ok(names
+            .into_iter()
+            .map(|name| SchemaNode {
+                id: format!("db:{name}"),
+                name,
+                kind: SchemaNodeKind::Database,
+                detail: None,
+                has_children: true,
+                metadata: None,
+            })
+            .collect())
+    }
+
+    async fn list_schema_nodes(&self, parent_id: Option<&str>) -> RiftResult<Vec<SchemaNode>> {
+        match parent_id {
+            None => self.list_databases().await,
+            Some(pid) if pid.starts_with("db:") => {
+                let db_name = pid.trim_start_matches("db:").trim();
+                let db = self.client.database(db_name);
+                let mut cursor = db
+                    .list_collections()
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+                let mut nodes = Vec::new();
+                while cursor
+                    .advance()
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?
+                {
+                    let spec = cursor
+                        .deserialize_current()
+                        .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                    let is_view = matches!(spec.collection_type, CollectionType::View);
+                    let kind = if is_view {
+                        SchemaNodeKind::View
+                    } else {
+                        SchemaNodeKind::Collection
+                    };
+                    let prefix = if is_view { "view" } else { "col" };
+                    nodes.push(SchemaNode {
+                        id: format!("{prefix}:{db_name}.{}", spec.name),
+                        name: spec.name,
+                        kind,
+                        detail: if is_view {
+                            Some("view".to_string())
+                        } else {
+                            None
+                        },
+                        has_children: true,
+                        metadata: None,
+                    });
+                }
+
+                nodes.sort_by(|a, b| a.name.cmp(&b.name));
+                Ok(nodes)
+            }
+            Some(pid) => {
+                let (db_name, coll_name) =
+                    parse_mongo_object_id(pid, self.profile.database_name.as_deref())?;
+                let coll = self
+                    .client
+                    .database(&db_name)
+                    .collection::<Document>(&coll_name);
+
+                let cursor = coll
+                    .find(doc! {})
+                    .limit(SCHEMA_SAMPLE_LIMIT)
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                let (docs, _) = collect_cursor_docs(cursor, SCHEMA_SAMPLE_LIMIT as usize)
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+                let sampled = sample_schema_fields(&docs);
+                Ok(sampled
+                    .into_iter()
+                    .map(|col| {
+                        let detail = if col.is_primary_key {
+                            format!("{} · PK", col.data_type)
+                        } else {
+                            col.data_type
+                        };
+                        SchemaNode {
+                            id: format!("field:{db_name}.{coll_name}.{}", col.name),
+                            name: col.name,
+                            kind: SchemaNodeKind::Column,
+                            detail: Some(detail),
+                            has_children: false,
+                            metadata: None,
+                        }
+                    })
+                    .collect())
+            }
+        }
+    }
+
+    async fn describe_object(&self, object_id: &str) -> RiftResult<TableStructure> {
+        let (db_name, coll_name) =
+            parse_mongo_object_id(object_id, self.profile.database_name.as_deref())?;
+        let coll = self
+            .client
+            .database(&db_name)
+            .collection::<Document>(&coll_name);
+
+        let est_count = coll.estimated_document_count().await.ok();
+
+        let cursor = coll
+            .find(doc! {})
+            .limit(SCHEMA_SAMPLE_LIMIT)
+            .await
+            .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+        let (docs, _) = collect_cursor_docs(cursor, SCHEMA_SAMPLE_LIMIT as usize)
+            .await
+            .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+        let columns = sample_schema_fields(&docs);
+
+        let mut idx_cursor = coll
+            .list_indexes()
+            .await
+            .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+        let mut indexes = Vec::new();
+        while idx_cursor
+            .advance()
+            .await
+            .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?
+        {
+            let idx = idx_cursor
+                .deserialize_current()
+                .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+            let opts = idx.options.as_ref();
+            let name = opts
+                .and_then(|o| o.name.clone())
+                .unwrap_or_else(|| "unnamed_index".to_string());
+            let unique = opts.and_then(|o| o.unique).unwrap_or(false);
+            let cols: Vec<String> = idx.keys.keys().cloned().collect();
+            indexes.push(IndexMeta {
+                is_primary: name == "_id_",
+                name,
+                columns: cols,
+                unique,
+                method: Some("btree".to_string()),
+            });
+        }
+
+        let ddl = format!(
+            "// MongoDB Collection: {db_name}.{coll_name}\n// Sampled {} documents ({} field paths, {} indexes)",
+            docs.len(),
+            columns.len(),
+            indexes.len()
+        );
+
+        Ok(TableStructure {
+            object_id: format!("col:{db_name}.{coll_name}"),
+            name: coll_name,
+            schema: Some(db_name),
+            columns,
+            indexes,
+            foreign_keys: Vec::new(),
+            ddl: Some(ddl),
+            row_count_estimate: est_count,
+        })
+    }
+
+    async fn execute_query(
+        &self,
+        ctx: ExecutionContext,
+        request: &QueryExecutionRequest,
+    ) -> RiftResult<QueryExecutionResponse> {
+        let cmd = parse_mql(&request.query)?;
+        let db_name = self.default_database_name(request.database.as_deref());
+        let db = self.client.database(db_name);
+        let max_rows = ctx.max_rows.clamp(1, 100_000);
+        let comment = format!("riftdb:{}", ctx.query_id);
+        let _cancel_guard = self.register_kill_op(&ctx, comment.clone());
+        let started = Instant::now();
+
+        let result = match cmd {
+            ParsedMqlCommand::Find {
+                collection,
+                filter,
+                projection,
+                sort,
+                limit,
+                skip,
+                count_only,
+            } => {
+                let coll = db.collection::<Document>(&collection);
+                if count_only {
+                    let count = coll
+                        .count_documents(filter)
+                        .comment(Bson::String(comment))
+                        .await
+                        .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                    single_metric_result("count", CellValue::from_u64(count), started)
+                } else {
+                    let effective_limit = limit
+                        .filter(|l| *l > 0)
+                        .map(|l| (l as usize).min(max_rows))
+                        .unwrap_or(max_rows);
+                    let mut action = coll
+                        .find(filter)
+                        .limit((effective_limit + 1) as i64)
+                        .comment(Bson::String(comment));
+                    if let Some(proj) = projection {
+                        action = action.projection(proj);
+                    }
+                    if let Some(s) = sort {
+                        action = action.sort(s);
+                    }
+                    if let Some(sk) = skip {
+                        action = action.skip(sk);
+                    }
+                    let cursor = action
+                        .await
+                        .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                    let (docs, truncated) = collect_cursor_docs(cursor, effective_limit)
+                        .await
+                        .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                    documents_to_query_result(&docs, started.elapsed().as_millis() as u64, truncated)
+                }
+            }
+
+            ParsedMqlCommand::FindOne {
+                collection,
+                filter,
+                projection,
+            } => {
+                let coll = db.collection::<Document>(&collection);
+                let mut action = coll.find(filter).limit(1).comment(Bson::String(comment));
+                if let Some(proj) = projection {
+                    action = action.projection(proj);
+                }
+                let cursor = action
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                let (docs, _) = collect_cursor_docs(cursor, 1)
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                documents_to_query_result(&docs, started.elapsed().as_millis() as u64, false)
+            }
+
+            ParsedMqlCommand::Aggregate {
+                collection,
+                pipeline,
+            } => {
+                let coll = db.collection::<Document>(&collection);
+                let cursor = coll
+                    .aggregate(pipeline)
+                    .comment(Bson::String(comment))
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                let (docs, truncated) = collect_cursor_docs(cursor, max_rows)
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                documents_to_query_result(&docs, started.elapsed().as_millis() as u64, truncated)
+            }
+
+            ParsedMqlCommand::CountDocuments { collection, filter } => {
+                let coll = db.collection::<Document>(&collection);
+                let count = coll
+                    .count_documents(filter)
+                    .comment(Bson::String(comment))
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                single_metric_result("count", CellValue::from_u64(count), started)
+            }
+
+            ParsedMqlCommand::EstimatedDocumentCount { collection } => {
+                let coll = db.collection::<Document>(&collection);
+                let count = coll
+                    .estimated_document_count()
+                    .comment(Bson::String(comment))
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                single_metric_result("estimated_count", CellValue::from_u64(count), started)
+            }
+
+            ParsedMqlCommand::Distinct {
+                collection,
+                field,
+                filter,
+            } => {
+                let coll = db.collection::<Document>(&collection);
+                let vals = coll
+                    .distinct(&field, filter)
+                    .comment(Bson::String(comment))
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                let rows: Vec<Vec<CellValue>> =
+                    vals.iter().map(|v| vec![bson_to_cell_value(v)]).collect();
+                QueryResult {
+                    statement_index: 0,
+                    columns: vec![simple_col(&field, "mixed")],
+                    rows,
+                    affected_rows: None,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    truncated: false,
+                    notices: Vec::new(),
+                }
+            }
+
+            ParsedMqlCommand::InsertOne {
+                collection,
+                document,
+            } => {
+                let coll = db.collection::<Document>(&collection);
+                let res = coll
+                    .insert_one(document)
+                    .comment(Bson::String(comment))
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                QueryResult {
+                    statement_index: 0,
+                    columns: vec![simple_col("inserted_id", "mixed")],
+                    rows: vec![vec![bson_to_cell_value(&res.inserted_id)]],
+                    affected_rows: Some(1),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    truncated: false,
+                    notices: Vec::new(),
+                }
+            }
+
+            ParsedMqlCommand::InsertMany {
+                collection,
+                documents,
+            } => {
+                let coll = db.collection::<Document>(&collection);
+                let res = coll
+                    .insert_many(documents)
+                    .comment(Bson::String(comment))
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                let count = res.inserted_ids.len() as u64;
+                let rows = res
+                    .inserted_ids
+                    .into_values()
+                    .map(|id| vec![bson_to_cell_value(&id)])
+                    .collect();
+                QueryResult {
+                    statement_index: 0,
+                    columns: vec![simple_col("inserted_id", "mixed")],
+                    rows,
+                    affected_rows: Some(count),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    truncated: false,
+                    notices: Vec::new(),
+                }
+            }
+
+            ParsedMqlCommand::UpdateOne {
+                collection,
+                filter,
+                update,
+                upsert,
+            } => {
+                let coll = db.collection::<Document>(&collection);
+                let mods = match update {
+                    UpdateSpec::Document(d) => UpdateModifications::Document(d),
+                    UpdateSpec::Pipeline(p) => UpdateModifications::Pipeline(p),
+                };
+                let res = coll
+                    .update_one(filter, mods)
+                    .upsert(upsert)
+                    .comment(Bson::String(comment))
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                update_summary_result(
+                    res.matched_count,
+                    res.modified_count,
+                    res.upserted_id.as_ref(),
+                    started,
+                )
+            }
+
+            ParsedMqlCommand::UpdateMany {
+                collection,
+                filter,
+                update,
+                upsert,
+            } => {
+                let coll = db.collection::<Document>(&collection);
+                let mods = match update {
+                    UpdateSpec::Document(d) => UpdateModifications::Document(d),
+                    UpdateSpec::Pipeline(p) => UpdateModifications::Pipeline(p),
+                };
+                let res = coll
+                    .update_many(filter, mods)
+                    .upsert(upsert)
+                    .comment(Bson::String(comment))
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                update_summary_result(
+                    res.matched_count,
+                    res.modified_count,
+                    res.upserted_id.as_ref(),
+                    started,
+                )
+            }
+
+            ParsedMqlCommand::ReplaceOne {
+                collection,
+                filter,
+                replacement,
+                upsert,
+            } => {
+                let coll = db.collection::<Document>(&collection);
+                let res = coll
+                    .replace_one(filter, replacement)
+                    .upsert(upsert)
+                    .comment(Bson::String(comment))
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                update_summary_result(
+                    res.matched_count,
+                    res.modified_count,
+                    res.upserted_id.as_ref(),
+                    started,
+                )
+            }
+
+            ParsedMqlCommand::DeleteOne { collection, filter } => {
+                let coll = db.collection::<Document>(&collection);
+                let res = coll
+                    .delete_one(filter)
+                    .comment(Bson::String(comment))
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                delete_summary_result(res.deleted_count, started)
+            }
+
+            ParsedMqlCommand::DeleteMany { collection, filter } => {
+                let coll = db.collection::<Document>(&collection);
+                let res = coll
+                    .delete_many(filter)
+                    .comment(Bson::String(comment))
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                delete_summary_result(res.deleted_count, started)
+            }
+
+            ParsedMqlCommand::GetIndexes { collection } => {
+                let coll = db.collection::<Document>(&collection);
+                let mut cursor = coll
+                    .list_indexes()
+                    .comment(Bson::String(comment))
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                let mut docs = Vec::new();
+                while cursor
+                    .advance()
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?
+                {
+                    let idx = cursor
+                        .deserialize_current()
+                        .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                    let name = idx
+                        .options
+                        .as_ref()
+                        .and_then(|o| o.name.clone())
+                        .unwrap_or_default();
+                    let unique = idx.options.as_ref().and_then(|o| o.unique).unwrap_or(false);
+                    docs.push(doc! {
+                        "name": name,
+                        "key": idx.keys,
+                        "unique": unique,
+                    });
+                }
+                documents_to_query_result(&docs, started.elapsed().as_millis() as u64, false)
+            }
+
+            ParsedMqlCommand::DropCollection { collection } => {
+                let coll = db.collection::<Document>(&collection);
+                coll.drop()
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                QueryResult {
+                    statement_index: 0,
+                    columns: vec![simple_col("dropped_collection", "string")],
+                    rows: vec![vec![CellValue::String(collection)]],
+                    affected_rows: Some(1),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    truncated: false,
+                    notices: Vec::new(),
+                }
+            }
+
+            ParsedMqlCommand::DropDatabase => {
+                db.drop()
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                QueryResult {
+                    statement_index: 0,
+                    columns: vec![simple_col("dropped_database", "string")],
+                    rows: vec![vec![CellValue::String(db_name.to_string())]],
+                    affected_rows: Some(1),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    truncated: false,
+                    notices: Vec::new(),
+                }
+            }
+
+            ParsedMqlCommand::GetCollectionNames => {
+                let names = db
+                    .list_collection_names()
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                let rows = names.into_iter().map(|n| vec![CellValue::String(n)]).collect();
+                QueryResult {
+                    statement_index: 0,
+                    columns: vec![simple_col("collection", "string")],
+                    rows,
+                    affected_rows: None,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    truncated: false,
+                    notices: Vec::new(),
+                }
+            }
+
+            ParsedMqlCommand::DbStats => {
+                let reply = db
+                    .run_command(doc! { "dbStats": 1 })
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                documents_to_query_result(&[reply], started.elapsed().as_millis() as u64, false)
+            }
+
+            ParsedMqlCommand::RunCommand { command, admin } => {
+                let target_db = if admin {
+                    self.client.database("admin")
+                } else {
+                    db
+                };
+                let reply = target_db
+                    .run_command(command)
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                documents_to_query_result(&[reply], started.elapsed().as_millis() as u64, false)
+            }
+        };
+
+        Ok(QueryExecutionResponse {
+            query_id: ctx.query_id,
+            results: vec![result],
+            safety: None,
+        })
+    }
+
+    async fn fetch_table_page(
+        &self,
+        ctx: ExecutionContext,
+        request: &TablePageRequest,
+    ) -> RiftResult<QueryResult> {
+        let (db_name, coll_name) =
+            parse_mongo_object_id(&request.object_id, self.profile.database_name.as_deref())?;
+        let coll = self
+            .client
+            .database(&db_name)
+            .collection::<Document>(&coll_name);
+
+        let filter = match request.filter.as_deref().map(str::trim) {
+            Some(raw) if !raw.is_empty() => parse_relaxed_document(raw)?,
+            _ => doc! {},
+        };
+
+        let page_size = request.page_size.clamp(1, 10_000);
+        let skip = request.page.saturating_mul(page_size as u64);
+        let comment = format!("riftdb:{}", ctx.query_id);
+        let _cancel_guard = self.register_kill_op(&ctx, comment.clone());
+
+        let mut action = coll
+            .find(filter)
+            .skip(skip)
+            .limit((page_size + 1) as i64)
+            .comment(Bson::String(comment));
+
+        if let Some(sort_col) = request
+            .sort_column
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let dir = match request.sort_direction {
+                Some(SortDirection::Desc) => -1_i32,
+                _ => 1_i32,
+            };
+            action = action.sort(doc! { sort_col: dir });
+        }
+
+        let started = Instant::now();
+        let cursor = action
+            .await
+            .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+        let (docs, truncated) = collect_cursor_docs(cursor, page_size)
+            .await
+            .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+        Ok(documents_to_query_result(
+            &docs,
+            started.elapsed().as_millis() as u64,
+            truncated,
+        ))
+    }
+
+    async fn apply_staged_ops(&self, ops: &[StagingOperation]) -> RiftResult<u64> {
+        if ops.is_empty() {
+            return Ok(0);
+        }
+
+        let mut total_affected = 0_u64;
+        for op in ops {
+            match op {
+                StagingOperation::MongoInsert {
+                    collection,
+                    document_ejson,
+                } => {
+                    let (db_name, coll_name) =
+                        parse_mongo_object_id(collection, self.profile.database_name.as_deref())?;
+                    let coll = self
+                        .client
+                        .database(&db_name)
+                        .collection_with_options::<Document>(
+                            &coll_name,
+                            CollectionOptions::default(),
+                        );
+                    let doc = parse_relaxed_document(document_ejson)?;
+                    coll.insert_one(doc)
+                        .await
+                        .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                    total_affected += 1;
+                }
+                StagingOperation::MongoUpdate {
+                    collection,
+                    document_id,
+                    patch_ejson,
+                } => {
+                    let (db_name, coll_name) =
+                        parse_mongo_object_id(collection, self.profile.database_name.as_deref())?;
+                    let coll = self
+                        .client
+                        .database(&db_name)
+                        .collection::<Document>(&coll_name);
+                    let id_bson = cell_value_to_bson(document_id)?;
+                    let patch = parse_relaxed_document(patch_ejson)?;
+                    let update_doc = if patch.keys().any(|k| k.starts_with('$')) {
+                        patch
+                    } else {
+                        doc! { "$set": patch }
+                    };
+                    let res = coll
+                        .update_one(doc! { "_id": id_bson }, update_doc)
+                        .await
+                        .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                    total_affected += res.modified_count.max(res.matched_count);
+                }
+                StagingOperation::MongoDelete {
+                    collection,
+                    document_id,
+                } => {
+                    let (db_name, coll_name) =
+                        parse_mongo_object_id(collection, self.profile.database_name.as_deref())?;
+                    let coll = self
+                        .client
+                        .database(&db_name)
+                        .collection::<Document>(&coll_name);
+                    let id_bson = cell_value_to_bson(document_id)?;
+                    let res = coll
+                        .delete_one(doc! { "_id": id_bson })
+                        .await
+                        .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                    total_affected += res.deleted_count;
+                }
+                other => {
+                    return Err(RiftError::Unsupported(format!(
+                        "MongoDB driver cannot apply staging operation {other:?}."
+                    )));
+                }
+            }
+        }
+        Ok(total_affected)
+    }
+
+    async fn close(&self) -> RiftResult<()> {
+        Ok(())
+    }
+}
+
+fn simple_col(name: &str, data_type: &str) -> ColumnMeta {
+    ColumnMeta {
+        name: name.to_string(),
+        data_type: data_type.to_string(),
+        nullable: true,
+        is_primary_key: false,
+        is_foreign_key: false,
+        default_value: None,
+    }
+}
+
+fn single_metric_result(name: &str, value: CellValue, started: Instant) -> QueryResult {
+    QueryResult {
+        statement_index: 0,
+        columns: vec![simple_col(name, "int64")],
+        rows: vec![vec![value]],
+        affected_rows: None,
+        duration_ms: started.elapsed().as_millis() as u64,
+        truncated: false,
+        notices: Vec::new(),
+    }
+}
+
+fn update_summary_result(
+    matched_count: u64,
+    modified_count: u64,
+    upserted_id: Option<&Bson>,
+    started: Instant,
+) -> QueryResult {
+    QueryResult {
+        statement_index: 0,
+        columns: vec![
+            simple_col("matched_count", "int64"),
+            simple_col("modified_count", "int64"),
+            simple_col("upserted_id", "mixed"),
+        ],
+        rows: vec![vec![
+            CellValue::from_u64(matched_count),
+            CellValue::from_u64(modified_count),
+            upserted_id
+                .map(bson_to_cell_value)
+                .unwrap_or(CellValue::Null),
+        ]],
+        affected_rows: Some(modified_count),
+        duration_ms: started.elapsed().as_millis() as u64,
+        truncated: false,
+        notices: Vec::new(),
+    }
+}
+
+fn delete_summary_result(deleted_count: u64, started: Instant) -> QueryResult {
+    QueryResult {
+        statement_index: 0,
+        columns: vec![simple_col("deleted_count", "int64")],
+        rows: vec![vec![CellValue::from_u64(deleted_count)]],
+        affected_rows: Some(deleted_count),
+        duration_ms: started.elapsed().as_millis() as u64,
+        truncated: false,
+        notices: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drivers::ConnectionManager;
+    use crate::models::{EnvironmentTag, SshConfig, TlsConfig};
+    use secrecy::SecretString;
+
+    fn sample_mongo_profile(tls_mode: TlsMode) -> ConnectionProfile {
+        ConnectionProfile {
+            id: "conn-mg-1".to_string(),
+            workspace_id: "ws-1".to_string(),
+            folder_id: None,
+            name: "Local Mongo".to_string(),
+            engine: EngineKind::Mongo,
+            environment: EnvironmentTag::Local,
+            host: "127.0.0.1".to_string(),
+            port: 27018,
+            database_name: Some("riftdb_test".to_string()),
+            username: Some("riftdb".to_string()),
+            tls: TlsConfig {
+                mode: tls_mode,
+                ca_cert_path: None,
+                client_cert_path: None,
+                has_client_key: false,
+            },
+            ssh: SshConfig::default(),
+            read_only: false,
+            secret_ref: None,
+            options: serde_json::json!({ "auth_source": "admin" }),
+            sort_order: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn builds_mongo_client_options_and_registers_factory() {
+        let manager = ConnectionManager::with_default_drivers();
+        assert!(manager.has_factory(EngineKind::Mongo));
+
+        let profile = sample_mongo_profile(TlsMode::Require);
+        let secrets = SecretBundle {
+            db_password: Some(SecretString::from("pw123")),
+            ..Default::default()
+        };
+        let opts = build_client_options(&profile, Some(&secrets), "127.0.0.1", 27018)
+            .expect("client options");
+        assert_eq!(opts.direct_connection, Some(true));
+        assert_eq!(opts.default_database.as_deref(), Some("riftdb_test"));
+        assert!(matches!(opts.tls, Some(Tls::Enabled(_))));
+        let cred = opts.credential.expect("credential");
+        assert_eq!(cred.username.as_deref(), Some("riftdb"));
+        assert_eq!(cred.source.as_deref(), Some("admin"));
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires docker-compose.dev.yml mongo running and RIFTDB_INTEGRATION=1"]
+    async fn mongo_integration_smoke() {
+        if std::env::var("RIFTDB_INTEGRATION").ok().as_deref() != Some("1") {
+            return;
+        }
+        let mut profile = sample_mongo_profile(TlsMode::Disable);
+        profile.port = 27018;
+        let secrets = SecretBundle {
+            db_password: Some(SecretString::from("riftdb_dev_password")),
+            ..Default::default()
+        };
+
+        let driver = MongoDriver::connect(profile, Some(secrets))
+            .await
+            .expect("connect mongo");
+        let info = driver.test_connection().await.expect("test connection");
+        assert!(info.server_version.contains("MongoDB"));
+        let dbs = driver.list_databases().await.expect("list dbs");
+        assert!(!dbs.is_empty());
+    }
+}
