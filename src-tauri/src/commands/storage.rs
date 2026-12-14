@@ -26,6 +26,19 @@ pub struct SaveConnectionPayload {
     pub tls_client_key: Option<SecretString>,
 }
 
+impl SaveConnectionPayload {
+    pub fn into_bundle_and_profile(self) -> (ConnectionProfile, SecretBundle) {
+        let bundle = SecretBundle {
+            db_password: self.password,
+            ssh_password: self.ssh_password,
+            ssh_passphrase: self.ssh_passphrase,
+            ssh_private_key: self.ssh_private_key,
+            tls_client_key: self.tls_client_key,
+        };
+        (self.profile, bundle)
+    }
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub fn list_workspaces(state: State<'_, AppState>) -> RiftResult<Vec<Workspace>> {
     state.store.list_workspaces()
@@ -84,14 +97,8 @@ pub fn save_connection(
     state: State<'_, AppState>,
     payload: SaveConnectionPayload,
 ) -> RiftResult<ConnectionProfile> {
-    let incoming = SecretBundle {
-        db_password: payload.password,
-        ssh_password: payload.ssh_password,
-        ssh_passphrase: payload.ssh_passphrase,
-        ssh_private_key: payload.ssh_private_key,
-        tls_client_key: payload.tls_client_key,
-    };
-    state.save_connection_with_secrets(payload.profile, incoming)
+    let (profile, incoming) = payload.into_bundle_and_profile();
+    state.save_connection_with_secrets(profile, incoming)
 }
 
 #[tauri::command(rename_all = "snake_case")]

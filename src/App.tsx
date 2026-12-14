@@ -5,7 +5,7 @@ import {
   TopBar,
   WorkspacePane,
 } from "@/components/layout";
-import { CommandPalette, SettingsModal } from "@/components/modals";
+import { CommandPalette, ConnectionModal, SettingsModal } from "@/components/modals";
 import { ToastContainer, TooltipProvider } from "@/components/ui";
 import { matchesChord } from "@/lib/shortcuts";
 import {
@@ -14,10 +14,14 @@ import {
   useToastStore,
   useWorkspaceStore,
 } from "@/stores";
+import type { ConnectionProfile } from "@/types";
 
 export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [connectionModalOpen, setConnectionModalOpen] = useState(false);
+  const [editingConnection, setEditingConnection] =
+    useState<ConnectionProfile | null>(null);
 
   const sidebarFilterRef = useRef<HTMLInputElement>(null);
 
@@ -105,7 +109,17 @@ export function App() {
         />
 
         <div className="flex min-h-0 flex-1 overflow-hidden">
-          <Sidebar ref={sidebarFilterRef} />
+          <Sidebar
+            ref={sidebarFilterRef}
+            onNewConnection={() => {
+              setEditingConnection(null);
+              setConnectionModalOpen(true);
+            }}
+            onEditConnection={(conn) => {
+              setEditingConnection(conn);
+              setConnectionModalOpen(true);
+            }}
+          />
           <WorkspacePane />
         </div>
 
@@ -115,6 +129,15 @@ export function App() {
           open={paletteOpen}
           onOpenChange={setPaletteOpen}
           onOpenSettings={() => setSettingsOpen(true)}
+          onNewConnection={() => {
+            setEditingConnection(null);
+            setConnectionModalOpen(true);
+          }}
+        />
+        <ConnectionModal
+          open={connectionModalOpen}
+          onOpenChange={setConnectionModalOpen}
+          initialConnection={editingConnection}
         />
         <SettingsModal open={settingsOpen} onOpenChange={setSettingsOpen} />
         <ToastContainer />

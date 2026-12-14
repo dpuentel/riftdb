@@ -1,17 +1,20 @@
 import { create } from "zustand";
 import {
   createWorkspace,
+  deleteConnection,
   listConnections,
   listFolders,
   listQueryHistory,
   listSavedQueries,
   listSchemaNodes,
   listWorkspaces,
+  saveConnection,
 } from "@/lib/tauri";
 import type {
   ConnectionFolder,
   ConnectionProfile,
   QueryHistoryEntry,
+  SaveConnectionPayload,
   SavedQuery,
   SchemaNode,
   Workspace,
@@ -40,6 +43,10 @@ interface WorkspaceState {
   hydrateWorkspace: () => Promise<void>;
   selectWorkspace: (workspaceId: string) => Promise<void>;
   createNewWorkspace: (name: string) => Promise<Workspace>;
+  saveWorkspaceConnection: (
+    payload: SaveConnectionPayload,
+  ) => Promise<ConnectionProfile>;
+  removeWorkspaceConnection: (connectionId: string) => Promise<void>;
   loadSchemaNodes: (
     connectionId: string,
     parentId?: string | null,
@@ -112,6 +119,25 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set((state) => ({ workspaces: [...state.workspaces, ws] }));
     await get().selectWorkspace(ws.id);
     return ws;
+  },
+
+  saveWorkspaceConnection: async (payload) => {
+    const saved = await saveConnection(payload);
+    set((state) => {
+      const exists = state.connections.some((c) => c.id === saved.id);
+      const connections = exists
+        ? state.connections.map((c) => (c.id === saved.id ? saved : c))
+        : [...state.connections, saved];
+      return { connections };
+    });
+    return saved;
+  },
+
+  removeWorkspaceConnection: async (connectionId) => {
+    await deleteConnection(connectionId);
+    set((state) => ({
+      connections: state.connections.filter((c) => c.id !== connectionId),
+    }));
   },
 
   loadSchemaNodes: async (connectionId, parentId = null) => {

@@ -705,6 +705,38 @@ export async function testConnection(
   };
 }
 
+export async function testConnectionDraft(
+  payload: SaveConnectionPayload,
+): Promise<ServerInfo> {
+  if (isTauriRuntime()) {
+    return callTauri<ServerInfo>("test_connection_draft", { payload });
+  }
+  const { profile } = payload;
+  if (!profile.host.trim()) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "Host cannot be empty.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  if (profile.ssh.enabled && !profile.ssh.host?.trim()) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "SSH bastion host is required.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  return {
+    engine: profile.engine,
+    server_version: mockEngineVersion(profile.engine),
+    latency_ms: profile.ssh.enabled ? 18 : 5,
+    tls_active: profile.tls.mode !== "disable",
+    ssh_tunnel_active: profile.ssh.enabled,
+  };
+}
+
 export async function listSchemaNodes(
   connectionId: string,
   parentId: string | null = null,

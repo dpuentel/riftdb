@@ -8,12 +8,15 @@ import {
   Key,
   Layers,
   Lock,
+  Pencil,
+  Plus,
   Search,
   Table2,
 } from "lucide-react";
 import { forwardRef, useRef } from "react";
 import { EngineBadge, EnvBadge } from "@/components/ui/Badges";
 import { Input } from "@/components/ui/Input";
+import { Tooltip } from "@/components/ui/Tooltip";
 import {
   schemaCacheKey,
   useSettingsStore,
@@ -116,7 +119,13 @@ function SchemaTreeBranch({
   );
 }
 
-export const Sidebar = forwardRef<HTMLInputElement>(function Sidebar(_props, ref) {
+export interface SidebarProps {
+  onNewConnection: () => void;
+  onEditConnection: (connection: ConnectionProfile) => void;
+}
+
+export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
+  function Sidebar({ onNewConnection, onEditConnection }, ref) {
   const sidebarVisible = useSettingsStore((s) => s.sidebarVisible);
   const sidebarWidth = useSettingsStore((s) => s.sidebarWidth);
   const setSidebarWidth = useSettingsStore((s) => s.setSidebarWidth);
@@ -203,9 +212,21 @@ export const Sidebar = forwardRef<HTMLInputElement>(function Sidebar(_props, ref
         <section>
           <div className="mb-1 flex items-center justify-between px-1.5 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
             <span>Connections</span>
-            <span className="tabular-nums font-mono">
-              {filteredConnections.length}
-            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="tabular-nums font-mono">
+                {filteredConnections.length}
+              </span>
+              <Tooltip content="New Connection">
+                <button
+                  type="button"
+                  aria-label="New Connection"
+                  onClick={onNewConnection}
+                  className="inline-flex h-4 w-4 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--accent)] cursor-pointer"
+                >
+                  <Plus className="h-3 w-3" />
+                </button>
+              </Tooltip>
+            </div>
           </div>
           <div className="flex flex-col gap-0.5">
             {filteredConnections.map((conn) => {
@@ -213,7 +234,7 @@ export const Sidebar = forwardRef<HTMLInputElement>(function Sidebar(_props, ref
               const isExpanded = Boolean(expandedNodeKeys[rootKey]);
               return (
                 <div key={conn.id}>
-                  <div className="flex h-7 items-center gap-1 rounded-[var(--radius-sm)] px-1 hover:bg-[var(--bg-elevated)]">
+                  <div className="group flex h-7 items-center gap-1 rounded-[var(--radius-sm)] px-1 hover:bg-[var(--bg-elevated)]">
                     <button
                       type="button"
                       aria-label={`Expand ${conn.name}`}
@@ -253,6 +274,16 @@ export const Sidebar = forwardRef<HTMLInputElement>(function Sidebar(_props, ref
                         <EnvBadge environment={conn.environment} />
                       </span>
                     </button>
+                    <Tooltip content={`Edit ${conn.name}`}>
+                      <button
+                        type="button"
+                        aria-label={`Edit ${conn.name}`}
+                        onClick={() => onEditConnection(conn)}
+                        className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-muted)] opacity-0 group-hover:opacity-100 hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] focus:opacity-100 cursor-pointer"
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                    </Tooltip>
                   </div>
 
                   {isExpanded && (

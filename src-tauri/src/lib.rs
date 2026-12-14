@@ -41,6 +41,8 @@ pub fn run() {
             commands::secrets::enable_encrypted_vault,
             commands::secrets::unlock_encrypted_vault,
             commands::secrets::lock_encrypted_vault,
+            commands::net::test_connection,
+            commands::net::test_connection_draft,
         ])
         .run(tauri::generate_context!())
         .expect("error while running RiftDB Tauri application");

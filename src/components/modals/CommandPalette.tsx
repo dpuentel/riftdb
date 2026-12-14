@@ -17,12 +17,14 @@ export interface CommandPaletteProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onOpenSettings: () => void;
+  onNewConnection: () => void;
 }
 
 export function CommandPalette({
   open,
   onOpenChange,
   onOpenSettings,
+  onNewConnection,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -37,6 +39,12 @@ export function CommandPalette({
 
   const items = useMemo<CommandPaletteItem[]>(() => {
     const actionItems: CommandPaletteItem[] = [
+      {
+        id: "action.new-connection",
+        group: "Actions",
+        label: "New Connection",
+        onSelect: () => onNewConnection(),
+      },
       {
         id: "action.new-tab",
         group: "Actions",
@@ -95,6 +103,7 @@ export function CommandPalette({
     toggleSidebar,
     toggleTheme,
     onOpenSettings,
+    onNewConnection,
   ]);
 
   const filtered = useMemo(() => {
