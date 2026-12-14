@@ -33,6 +33,10 @@ import {
 } from "react";
 import type { EngineKind } from "@/types";
 import {
+  createMongoAutocompleteSource,
+  type MongoSchemaCatalog,
+} from "./mongoAutocomplete";
+import {
   createSqlAutocompleteSource,
   extractStatementAtCursor,
   type SqlSchemaCatalog,
@@ -47,6 +51,7 @@ export interface QueryEditorProps {
   value: string;
   engine: EngineKind | null;
   catalog: SqlSchemaCatalog;
+  mongoCatalog?: MongoSchemaCatalog;
   placeholderText?: string;
   onChange: (value: string) => void;
   onRun?: (sqlText: string) => void;
@@ -154,6 +159,7 @@ export const QueryEditor = forwardRef<QueryEditorHandle, QueryEditorProps>(
       value,
       engine,
       catalog,
+      mongoCatalog = { collections: [] },
       placeholderText = "Write SQL, MongoDB MQL, or Redis commands...",
       onChange,
       onRun,
@@ -169,6 +175,8 @@ export const QueryEditor = forwardRef<QueryEditorHandle, QueryEditorProps>(
 
     const catalogRef = useRef<SqlSchemaCatalog>(catalog);
     catalogRef.current = catalog;
+    const mongoCatalogRef = useRef<MongoSchemaCatalog>(mongoCatalog);
+    mongoCatalogRef.current = mongoCatalog;
 
     const callbacksRef = useRef({
       onChange,
@@ -208,7 +216,14 @@ export const QueryEditor = forwardRef<QueryEditorHandle, QueryEditorProps>(
 
     const buildLanguageExtension = useMemo(
       () => (targetEngine: EngineKind | null) => {
-        if (targetEngine === "mongo" || targetEngine === "redis") {
+        if (targetEngine === "mongo") {
+          return [
+            EditorState.languageData.of(() => [
+              { autocomplete: createMongoAutocompleteSource(mongoCatalogRef) },
+            ]),
+          ];
+        }
+        if (targetEngine === "redis") {
           return [];
         }
         const lang = sql({ dialect: getSqlDialect(targetEngine) });

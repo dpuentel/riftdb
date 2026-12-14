@@ -27,6 +27,11 @@ import {
   type DataGridStagingProps,
   type SelectedCellTarget,
 } from "./DataGrid";
+import {
+  MongoViewer,
+  type MongoQuickBarProps,
+  type MongoStagingProps,
+} from "./MongoViewer";
 
 export interface TablePaginationState {
   page: number;
@@ -52,6 +57,8 @@ export interface ResultsPaneProps {
   onExport?: () => void;
   pagination?: TablePaginationState;
   staging?: DataGridStagingProps;
+  mongoQuickBar?: MongoQuickBarProps;
+  mongoStaging?: MongoStagingProps;
 }
 
 const PAGE_SIZE_OPTIONS = [100, 250, 500, 1000, 2500] as const;
@@ -70,6 +77,8 @@ export function ResultsPane({
   onExport,
   pagination,
   staging,
+  mongoQuickBar,
+  mongoStaging,
 }: ResultsPaneProps) {
   const pushToast = useToastStore((s) => s.pushToast);
   const [selectedCell, setSelectedCell] = useState<SelectedCellTarget | null>(
@@ -292,21 +301,39 @@ export function ResultsPane({
           </div>
         ) : activeResult ? (
           <>
-            <DataGrid
-              result={activeResult}
-              engine={engine}
-              tableName={tableName}
-              sortColumn={sortColumn}
-              sortDirection={sortDirection}
-              onSort={onSort}
-              selectedCell={selectedCell}
-              onSelectCell={(target) => setSelectedCell(target)}
-              onInspectCell={(target) => {
-                setSelectedCell(target);
-                setInspectorOpen(true);
-              }}
-              staging={staging}
-            />
+            {engine === "mongo" ? (
+              <MongoViewer
+                result={activeResult}
+                collectionName={tableName}
+                sortColumn={sortColumn}
+                sortDirection={sortDirection}
+                onSort={onSort}
+                selectedCell={selectedCell}
+                onSelectCell={(target) => setSelectedCell(target)}
+                onInspectCell={(target) => {
+                  setSelectedCell(target);
+                  setInspectorOpen(true);
+                }}
+                quickBar={mongoQuickBar}
+                mongoStaging={mongoStaging}
+              />
+            ) : (
+              <DataGrid
+                result={activeResult}
+                engine={engine}
+                tableName={tableName}
+                sortColumn={sortColumn}
+                sortDirection={sortDirection}
+                onSort={onSort}
+                selectedCell={selectedCell}
+                onSelectCell={(target) => setSelectedCell(target)}
+                onInspectCell={(target) => {
+                  setSelectedCell(target);
+                  setInspectorOpen(true);
+                }}
+                staging={staging}
+              />
+            )}
             {inspectorOpen && selectedCell && (
               <CellInspector
                 target={selectedCell}

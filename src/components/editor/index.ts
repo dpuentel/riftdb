@@ -1,5 +1,13 @@
 export { HistoryDrawer, type HistoryDrawerProps } from "./HistoryDrawer";
 export {
+  buildMongoCatalogFromNodes,
+  createMongoAutocompleteSource,
+  getMongoCompletionsAt,
+  type MongoCollectionSuggestion,
+  type MongoFieldSuggestion,
+  type MongoSchemaCatalog,
+} from "./mongoAutocomplete";
+export {
   QueryEditor,
   type QueryEditorHandle,
   type QueryEditorProps,

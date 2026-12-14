@@ -61,9 +61,7 @@ function SchemaTreeBranch({
   const expandedNodeKeys = useWorkspaceStore((s) => s.expandedNodeKeys);
   const toggleNodeExpanded = useWorkspaceStore((s) => s.toggleNodeExpanded);
   const defaultExplorerLimit = useSettingsStore((s) => s.defaultExplorerLimit);
-  const openNewQueryTab = useTabsStore((s) => s.openNewQueryTab);
   const openTableTab = useTabsStore((s) => s.openTableTab);
-  const updateTabQuery = useTabsStore((s) => s.updateTabQuery);
 
   if (!nodes || nodes.length === 0) return null;
 
@@ -75,7 +73,8 @@ function SchemaTreeBranch({
         const isTableLike =
           node.kind === "table" ||
           node.kind === "view" ||
-          node.kind === "materialized_view";
+          node.kind === "materialized_view" ||
+          node.kind === "collection";
 
         return (
           <div key={node.id}>
@@ -113,9 +112,6 @@ function SchemaTreeBranch({
                       "data",
                       defaultExplorerLimit,
                     );
-                  } else if (node.kind === "collection") {
-                    const tab = openNewQueryTab(connection);
-                    updateTabQuery(tab.id, `db.${node.name}.find({}).limit(50)`);
                   } else if (node.has_children) {
                     void toggleNodeExpanded(nodeKey, connection.id, node.id);
                   }

@@ -206,3 +206,14 @@ progress.rift-progress::-moz-progress-bar {
     translate: 100cqi;
   }
 }
+
+.rift-view-tab {
+  position: relative;
+}
+
+.rift-view-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 2px solid var(--accent);
+}

@@ -1,7 +1,20 @@
+pub mod mongo;
 pub mod sql;
 
 use crate::error::{RiftError, RiftResult};
 use crate::models::{ConnectionProfile, EngineKind, EnvironmentTag, StagingOperation};
+
+pub fn preview_staged_batch(engine: EngineKind, ops: &[StagingOperation]) -> RiftResult<Vec<String>> {
+    match engine {
+        EngineKind::Postgres | EngineKind::Mysql | EngineKind::Mariadb => {
+            sql::preview_sql_batch(engine, ops)
+        }
+        EngineKind::Mongo => mongo::preview_mongo_batch(ops),
+        EngineKind::Redis => Err(RiftError::Unsupported(format!(
+            "Staging preview for {engine:?} is not yet supported."
+        ))),
+    }
+}
 
 /// Validates read-only restrictions and `Staging`/`Prod` destructive confirmations
 /// for staged operations before touching any driver.
@@ -23,11 +36,14 @@ pub fn enforce_staging_safety(
         )));
     }
 
-    let preview = sql::preview_sql_batch(profile.engine, ops)?;
+    let preview = preview_staged_batch(profile.engine, ops)?;
 
-    let has_delete = ops
-        .iter()
-        .any(|op| matches!(op, StagingOperation::SqlDelete { .. }));
+    let has_delete = ops.iter().any(|op| {
+        matches!(
+            op,
+            StagingOperation::SqlDelete { .. } | StagingOperation::MongoDelete { .. }
+        )
+    });
 
     if has_delete && matches!(profile.environment, EnvironmentTag::Staging | EnvironmentTag::Prod)
     {

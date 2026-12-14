@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  buildMongoCatalogFromNodes,
   buildSchemaCatalogFromNodes,
   HistoryDrawer,
   QueryEditor,
@@ -24,7 +25,11 @@ import {
   ExportModal,
   SaveQueryModal,
 } from "@/components/modals";
-import { ResultsPane, StructureView } from "@/components/results";
+import {
+  buildMqlFromQuickBar,
+  ResultsPane,
+  StructureView,
+} from "@/components/results";
 import { StagingDrawer } from "@/components/staging";
 import { EngineBadge, EnvBadge } from "@/components/ui/Badges";
 import { Button } from "@/components/ui/Button";
@@ -76,6 +81,9 @@ export function WorkspacePane() {
     (s) => s.updateStagedInsertCell,
   );
   const stageRowDelete = useStagingStore((s) => s.stageRowDelete);
+  const stageMongoUpdate = useStagingStore((s) => s.stageMongoUpdate);
+  const stageMongoInsert = useStagingStore((s) => s.stageMongoInsert);
+  const stageMongoDelete = useStagingStore((s) => s.stageMongoDelete);
   const discardEntry = useStagingStore((s) => s.discardEntry);
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -100,6 +108,15 @@ export function WorkspacePane() {
   const sqlCatalog = useMemo(
     () =>
       buildSchemaCatalogFromNodes(
+        activeTab?.connectionId ?? null,
+        schemaNodesByKey,
+      ),
+    [activeTab?.connectionId, schemaNodesByKey],
+  );
+
+  const mongoCatalog = useMemo(
+    () =>
+      buildMongoCatalogFromNodes(
         activeTab?.connectionId ?? null,
         schemaNodesByKey,
       ),
@@ -138,7 +155,7 @@ export function WorkspacePane() {
               page_size: activeTab.tablePageSize,
               sort_column: activeTab.tableSortColumn,
               sort_direction: activeTab.tableSortDirection,
-              filter: null,
+              filter: activeTab.tableFilter,
             },
             activeTab.id,
           ),
@@ -183,6 +200,7 @@ export function WorkspacePane() {
     activeTab?.tablePageSize,
     activeTab?.tableSortColumn,
     activeTab?.tableSortDirection,
+    activeTab?.tableFilter,
   ]);
 
   if (!activeTab) {
@@ -233,13 +251,14 @@ export function WorkspacePane() {
       activeConnection?.engine === "postgres" ||
       activeConnection?.engine === "mysql" ||
       activeConnection?.engine === "mariadb";
+    const isMongoEngine = activeConnection?.engine === "mongo";
 
     let lockReason: string | null = null;
     if (activeConnection?.read_only) {
       lockReason = "Read-Only connection — inline editing disabled";
-    } else if (!isSqlEngine) {
-      lockReason = "Inline SQL staging is unavailable for this engine";
-    } else if (effectivePkCols.length === 0) {
+    } else if (!isSqlEngine && !isMongoEngine) {
+      lockReason = "Inline staging is unavailable for this engine";
+    } else if (isSqlEngine && effectivePkCols.length === 0) {
       lockReason = "No Primary Key — inline editing disabled";
     }
 
@@ -250,6 +269,10 @@ export function WorkspacePane() {
       : (activeTab.objectId ?? activeTab.title);
 
     const handleAddRow = () => {
+      if (isMongoEngine) {
+        stageMongoInsert(activeTab.id, qualifiedTable, "{}");
+        return;
+      }
       const cols =
         activeTab.tableResult?.columns ??
         activeTab.tableStructure?.columns ??
@@ -311,7 +334,7 @@ export function WorkspacePane() {
             {editable && (
               <Button variant="ghost" size="xs" onClick={handleAddRow}>
                 <Plus className="h-3 w-3" />
-                Add Row
+                {isMongoEngine ? "Add Doc" : "Add Row"}
               </Button>
             )}
 
@@ -384,16 +407,20 @@ export function WorkspacePane() {
                 variant="ghost"
                 size="xs"
                 onClick={() => {
-                  const sqlTab = openNewQueryTab(activeConnection);
-                  const qualified = activeTab.title;
+                  const queryTab = openNewQueryTab(activeConnection);
                   updateTabQuery(
-                    sqlTab.id,
-                    `SELECT * FROM ${qualified} LIMIT 500;`,
+                    queryTab.id,
+                    isMongoEngine
+                      ? buildMqlFromQuickBar(activeTab.title, {
+                          filter: activeTab.tableFilter ?? "{}",
+                          limit: activeTab.tablePageSize,
+                        })
+                      : `SELECT * FROM ${activeTab.title} LIMIT 500;`,
                   );
                 }}
               >
                 <Terminal className="h-3 w-3" />
-                SQL
+                {isMongoEngine ? "MQL" : "SQL"}
               </Button>
             )}
           </div>
@@ -434,6 +461,88 @@ export function WorkspacePane() {
                 onUpdateStagedInsertCell: (entryId, column, value) =>
                   updateStagedInsertCell(activeTab.id, entryId, column, value),
               }}
+              mongoQuickBar={
+                isMongoEngine
+                  ? {
+                      filter: activeTab.tableFilter ?? "{}",
+                      projection: "",
+                      sort: activeTab.tableSortColumn
+                        ? `{ "${activeTab.tableSortColumn}": ${activeTab.tableSortDirection === "desc" ? -1 : 1} }`
+                        : "",
+                      limit: activeTab.tablePageSize,
+                      onApply: ({ filter, projection, sort, limit }) => {
+                        const normalizedFilter = filter.trim() || "{}";
+                        if (projection.trim() || sort.trim()) {
+                          const mql = buildMqlFromQuickBar(activeTab.title, {
+                            filter: normalizedFilter,
+                            projection,
+                            sort,
+                            limit,
+                          });
+                          void (async () => {
+                            if (!activeTab.connectionId) return;
+                            setTabTableState(activeTab.id, {
+                              running: true,
+                              lastError: null,
+                            });
+                            try {
+                              const resp = await executeQuery({
+                                connection_id: activeTab.connectionId,
+                                database: activeTab.database,
+                                query: mql,
+                                max_rows: limit,
+                                query_id: null,
+                                confirmed_destructive_hash: null,
+                              });
+                              setTabTableState(activeTab.id, {
+                                running: false,
+                                tableResult: resp.results[0] ?? null,
+                                lastError: null,
+                              });
+                            } catch (err) {
+                              const msg =
+                                err instanceof RiftIpcError
+                                  ? err.payload.message
+                                  : err instanceof Error
+                                    ? err.message
+                                    : String(err);
+                              setTabTableState(activeTab.id, {
+                                running: false,
+                                lastError: msg,
+                              });
+                            }
+                          })();
+                        } else {
+                          setTabTableState(activeTab.id, {
+                            tableFilter: normalizedFilter === "{}" ? null : normalizedFilter,
+                            tablePageSize: limit,
+                            tablePage: 0,
+                          });
+                        }
+                      },
+                      onOpenMql: (mql) => {
+                        if (!activeConnection) return;
+                        const queryTab = openNewQueryTab(activeConnection);
+                        updateTabQuery(queryTab.id, mql);
+                      },
+                    }
+                  : undefined
+              }
+              mongoStaging={
+                isMongoEngine
+                  ? {
+                      editable,
+                      collection: qualifiedTable,
+                      stagedEntries,
+                      onStageMongoUpdate: (input) =>
+                        stageMongoUpdate(activeTab.id, input),
+                      onStageMongoDelete: (input) =>
+                        stageMongoDelete(activeTab.id, input),
+                      onDiscardEntry: (entryId) =>
+                        discardEntry(activeTab.id, entryId),
+                    }
+                  : undefined
+              }
               pagination={{
                 page: activeTab.tablePage,
                 pageSize: activeTab.tablePageSize,
@@ -673,6 +782,27 @@ export function WorkspacePane() {
                 History
               </Button>
 
+              {activeConnection?.engine === "mongo" &&
+                (entriesByTab[activeTab.id]?.length ?? 0) > 0 && (
+                  <Tooltip
+                    content="Review Staged Changes"
+                    shortcutAction="staging.review"
+                  >
+                    <Button
+                      variant="primary"
+                      size="xs"
+                      onClick={() => setDrawerOpen(!drawerOpen)}
+                      aria-label="Review Changes"
+                    >
+                      <GitCommitHorizontal className="h-3 w-3" />
+                      Review Changes
+                      <span className="tabular-nums rounded bg-[var(--bg-base)] px-1 font-mono text-[10px] text-[var(--text-primary)]">
+                        {entriesByTab[activeTab.id]?.length ?? 0}
+                      </span>
+                    </Button>
+                  </Tooltip>
+                )}
+
               {activeTab.running ? (
                 <Tooltip content="Cancel Query" shortcutAction="query.cancel">
                   <Button
@@ -708,6 +838,7 @@ export function WorkspacePane() {
             value={activeTab.query}
             engine={activeTab.engine}
             catalog={sqlCatalog}
+            mongoCatalog={mongoCatalog}
             onChange={(val) => updateTabQuery(activeTab.id, val)}
             onRun={(sqlText) => void runSql(sqlText)}
             onRunSelection={(sqlText) => void runSql(sqlText)}
@@ -737,10 +868,46 @@ export function WorkspacePane() {
           engine={activeConnection?.engine ?? null}
           tableName={activeTab.title}
           onExport={() => setExportModalOpen(true)}
+          mongoStaging={
+            activeConnection?.engine === "mongo" &&
+            /\bdb\.(?:getCollection\(\s*['"]([^'"]+)['"]\s*\)|([A-Za-z_$][A-Za-z0-9_$.]*))\./.test(
+              activeTab.query,
+            )
+              ? {
+                  editable: !activeConnection.read_only,
+                  collection:
+                    /\bdb\.getCollection\(\s*['"]([^'"]+)['"]\s*\)/.exec(
+                      activeTab.query,
+                    )?.[1] ??
+                    /\bdb\.([A-Za-z_$][A-Za-z0-9_$.]*)\./.exec(
+                      activeTab.query,
+                    )?.[1] ??
+                    activeTab.title,
+                  stagedEntries: entriesByTab[activeTab.id] ?? EMPTY_STAGED,
+                  onStageMongoUpdate: (input) =>
+                    stageMongoUpdate(activeTab.id, input),
+                  onStageMongoDelete: (input) =>
+                    stageMongoDelete(activeTab.id, input),
+                  onDiscardEntry: (entryId) =>
+                    discardEntry(activeTab.id, entryId),
+                }
+              : undefined
+          }
         />
       </div>
 
       {historyOpen && <HistoryDrawer onClose={() => setHistoryOpen(false)} />}
+      {drawerOpen && activeConnection?.engine === "mongo" && (
+        <StagingDrawer
+          tabId={activeTab.id}
+          connectionId={activeTab.connectionId}
+          engine={activeTab.engine}
+          environment={activeTab.environment}
+          readOnly={activeConnection.read_only}
+          onClose={() => setDrawerOpen(false)}
+          onApplied={() => void runSql(activeTab.query)}
+        />
+      )}
 
       <SaveQueryModal
         open={saveModalOpen}

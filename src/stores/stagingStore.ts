@@ -12,6 +12,7 @@ export interface StagedEntry {
   rowKey: string;
   rowIndex?: number;
   column?: string;
+  originalFieldValues?: Record<string, CellValue>;
   operation: StagingOperation;
 }
 
@@ -27,6 +28,21 @@ export interface StageCellUpdateInput {
 export interface StageRowDeleteInput {
   table: string;
   primaryKey: KeyValuePair[];
+  rowIndex?: number;
+}
+
+export interface StageMongoUpdateInput {
+  collection: string;
+  documentId: CellValue;
+  fieldPath: string;
+  oldValue: CellValue;
+  newValue: CellValue;
+  rowIndex?: number;
+}
+
+export interface StageMongoDeleteInput {
+  collection: string;
+  documentId: CellValue;
   rowIndex?: number;
 }
 
@@ -48,6 +64,13 @@ interface StagingState {
     newValue: CellValue,
   ) => void;
   stageRowDelete: (tabId: string, input: StageRowDeleteInput) => void;
+  stageMongoUpdate: (tabId: string, input: StageMongoUpdateInput) => void;
+  stageMongoInsert: (
+    tabId: string,
+    collection: string,
+    documentEjson: string,
+  ) => string;
+  stageMongoDelete: (tabId: string, input: StageMongoDeleteInput) => void;
   discardEntry: (tabId: string, entryId: string) => void;
   discardAll: (tabId: string) => void;
   setDrawerOpen: (open: boolean) => void;
@@ -62,6 +85,48 @@ export function buildRowKey(primaryKey: KeyValuePair[]): string {
   return JSON.stringify(
     primaryKey.map((pk) => [pk.column, pk.value]),
   );
+}
+
+export function buildMongoDocKey(
+  collection: string,
+  documentId: CellValue,
+): string {
+  return JSON.stringify(["mongo", collection, documentId]);
+}
+
+function cellValueToEjsonValue(cell: CellValue): unknown {
+  switch (cell.kind) {
+    case "null":
+      return null;
+    case "bool":
+      return cell.value;
+    case "int64": {
+      const n = Number(cell.value);
+      return Number.isSafeInteger(n) ? n : { $numberLong: cell.value };
+    }
+    case "float64":
+      return cell.value;
+    case "decimal":
+      return { $numberDecimal: cell.value };
+    case "string":
+      return cell.value;
+    case "object_id":
+      return { $oid: cell.value };
+    case "uuid":
+      return { $uuid: cell.value };
+    case "temporal":
+      return { $date: cell.value };
+    case "json":
+      try {
+        return JSON.parse(cell.value);
+      } catch {
+        return cell.value;
+      }
+    case "array":
+      return cell.value.map(cellValueToEjsonValue);
+    case "bytes":
+      return cell.value.preview;
+  }
 }
 
 function syncTabStagedCount(tabId: string, count: number): void {
@@ -207,6 +272,150 @@ export const useStagingStore = create<StagingState>((set, get) => ({
               kind: "sql_delete" as const,
               table: input.table,
               primary_key: input.primaryKey,
+            },
+          },
+        ];
+
+    set((state) => ({
+      entriesByTab: { ...state.entriesByTab, [tabId]: next },
+    }));
+    syncTabStagedCount(tabId, next.length);
+  },
+
+  stageMongoUpdate: (tabId, input) => {
+    const rowKey = buildMongoDocKey(input.collection, input.documentId);
+    const current = get().entriesByTab[tabId] ?? [];
+    const existingIdx = current.findIndex(
+      (e) =>
+        e.kind === "update" &&
+        e.rowKey === rowKey &&
+        e.operation.kind === "mongo_update",
+    );
+
+    let next: StagedEntry[];
+    if (existingIdx >= 0) {
+      const existing = current[existingIdx]!;
+      const originals = {
+        ...(existing.originalFieldValues ?? {}),
+      };
+      const originalOld =
+        originals[input.fieldPath] !== undefined
+          ? originals[input.fieldPath]!
+          : input.oldValue;
+      originals[input.fieldPath] = originalOld;
+
+      let patchObj: Record<string, unknown> = {};
+      if (existing.operation.kind === "mongo_update") {
+        try {
+          const parsed = JSON.parse(existing.operation.patch_ejson);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            patchObj = parsed as Record<string, unknown>;
+          }
+        } catch {
+          patchObj = {};
+        }
+      }
+
+      if (cellValuesEqual(input.newValue, originalOld)) {
+        delete patchObj[input.fieldPath];
+      } else {
+        patchObj[input.fieldPath] = cellValueToEjsonValue(input.newValue);
+      }
+
+      if (Object.keys(patchObj).length === 0) {
+        next = current.filter((_, i) => i !== existingIdx);
+      } else {
+        const updatedOp: StagingOperation = {
+          kind: "mongo_update",
+          collection: input.collection,
+          document_id: input.documentId,
+          patch_ejson: JSON.stringify(patchObj),
+        };
+        next = current.map((e, i) =>
+          i === existingIdx
+            ? {
+                ...e,
+                originalFieldValues: originals,
+                operation: updatedOp,
+              }
+            : e,
+        );
+      }
+    } else {
+      if (cellValuesEqual(input.newValue, input.oldValue)) {
+        return;
+      }
+      const entry: StagedEntry = {
+        id: `stg-${++stageSeq}`,
+        tabId,
+        kind: "update",
+        rowKey,
+        rowIndex: input.rowIndex,
+        column: input.fieldPath,
+        originalFieldValues: { [input.fieldPath]: input.oldValue },
+        operation: {
+          kind: "mongo_update",
+          collection: input.collection,
+          document_id: input.documentId,
+          patch_ejson: JSON.stringify({
+            [input.fieldPath]: cellValueToEjsonValue(input.newValue),
+          }),
+        },
+      };
+      next = [...current, entry];
+    }
+
+    set((state) => ({
+      entriesByTab: { ...state.entriesByTab, [tabId]: next },
+    }));
+    syncTabStagedCount(tabId, next.length);
+  },
+
+  stageMongoInsert: (tabId, collection, documentEjson) => {
+    const id = `stg-${++stageSeq}`;
+    const entry: StagedEntry = {
+      id,
+      tabId,
+      kind: "insert",
+      rowKey: `mongo-insert:${id}`,
+      operation: {
+        kind: "mongo_insert",
+        collection,
+        document_ejson: documentEjson,
+      },
+    };
+    const current = get().entriesByTab[tabId] ?? [];
+    const next = [...current, entry];
+    set((state) => ({
+      entriesByTab: { ...state.entriesByTab, [tabId]: next },
+    }));
+    syncTabStagedCount(tabId, next.length);
+    return id;
+  },
+
+  stageMongoDelete: (tabId, input) => {
+    const rowKey = buildMongoDocKey(input.collection, input.documentId);
+    const current = get().entriesByTab[tabId] ?? [];
+    const alreadyDeleted = current.some(
+      (e) => e.kind === "delete" && e.rowKey === rowKey,
+    );
+
+    const next = alreadyDeleted
+      ? current.filter((e) => !(e.kind === "delete" && e.rowKey === rowKey))
+      : [
+          ...current.filter(
+            (e) => !(e.kind === "update" && e.rowKey === rowKey),
+          ),
+          {
+            id: `stg-${++stageSeq}`,
+            tabId,
+            kind: "delete" as const,
+            rowKey,
+            rowIndex: input.rowIndex,
+            operation: {
+              kind: "mongo_delete" as const,
+              collection: input.collection,
+              document_id: input.documentId,
             },
           },
         ];

@@ -57,6 +57,27 @@ function summarizeEntry(entry: StagedEntry): {
           .map((pk) => `${pk.column}=${formatCellValue(pk.value)}`)
           .join(" AND "),
       };
+    case "mongo_update":
+      return {
+        badge: "UPDATE",
+        badgeClass:
+          "border-[var(--status-warning)] bg-[var(--status-warning-soft)] text-[var(--status-warning)]",
+        detail: `_id=${formatCellValue(op.document_id)} · ${op.patch_ejson}`,
+      };
+    case "mongo_insert":
+      return {
+        badge: "INSERT",
+        badgeClass:
+          "border-[var(--status-success)] bg-[var(--status-success-soft)] text-[var(--status-success)]",
+        detail: `${op.collection} · ${op.document_ejson}`,
+      };
+    case "mongo_delete":
+      return {
+        badge: "DELETE",
+        badgeClass:
+          "border-[var(--status-danger)] bg-[var(--status-danger-soft)] text-[var(--status-danger)]",
+        detail: `${op.collection} · _id=${formatCellValue(op.document_id)}`,
+      };
     default:
       return {
         badge: "OP",
@@ -72,6 +93,7 @@ const EMPTY_ENTRIES: StagedEntry[] = [];
 export function StagingDrawer({
   tabId,
   connectionId,
+  engine = null,
   environment = null,
   readOnly = false,
   onClose,
@@ -127,9 +149,13 @@ export function StagingDrawer({
     };
   }, [connectionId, entries]);
 
+  const isSql =
+    engine !== "mongo" && engine !== "redis";
   const previewSqlText =
     previewStatements.length > 0
-      ? `BEGIN;\n${previewStatements.join("\n")}\nCOMMIT;`
+      ? isSql
+        ? `BEGIN;\n${previewStatements.join("\n")}\nCOMMIT;`
+        : previewStatements.join("\n")
       : "";
 
   const handleApply = async (confirmedHash: string | null = null) => {
@@ -149,7 +175,9 @@ export function StagingDrawer({
       pushToast({
         variant: "success",
         title: "Staged changes committed",
-        description: `${affected.toLocaleString()} row(s) updated inside transaction.`,
+        description: isSql
+          ? `${affected.toLocaleString()} row(s) updated inside transaction.`
+          : `${affected.toLocaleString()} document(s) modified.`,
       });
       void refreshHistory();
       onApplied?.();
@@ -309,7 +337,9 @@ export function StagingDrawer({
         {entries.length > 0 && (
           <div>
             <h3 className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-              Transactional SQL Preview
+              {engine === "mongo"
+                ? "MQL Mutation Preview"
+                : "Transactional SQL Preview"}
             </h3>
             {previewError ? (
               <div className="rounded-[var(--radius-sm)] border border-[var(--status-danger)] bg-[var(--status-danger-soft)] p-2 font-mono text-[11px] text-[var(--status-danger)]">

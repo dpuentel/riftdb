@@ -33,6 +33,7 @@ export interface WorkspaceTab {
   tablePageSize: number;
   tableSortColumn: string | null;
   tableSortDirection: SortDirection | null;
+  tableFilter: string | null;
   tableResult: QueryResult | null;
   tableStructure: TableStructure | null;
   tableViewMode: "data" | "structure";
@@ -84,6 +85,7 @@ interface TabsState {
         | "tablePageSize"
         | "tableSortColumn"
         | "tableSortDirection"
+        | "tableFilter"
         | "tableResult"
         | "tableStructure"
         | "tableViewMode"
@@ -138,6 +140,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       tablePageSize: 500,
       tableSortColumn: null,
       tableSortDirection: null,
+      tableFilter: null,
       tableResult: null,
       tableStructure: null,
       tableViewMode: "data",
@@ -172,6 +175,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       tablePageSize: 500,
       tableSortColumn: null,
       tableSortDirection: null,
+      tableFilter: null,
       tableResult: null,
       tableStructure: null,
       tableViewMode: "data",
@@ -228,6 +232,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       tablePageSize: defaultPageSize,
       tableSortColumn: null,
       tableSortDirection: null,
+      tableFilter: null,
       tableResult: null,
       tableStructure: null,
       tableViewMode: initialMode,

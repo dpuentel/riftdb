@@ -405,7 +405,7 @@ function mockSchemaNodes(
             name: "events",
             kind: "collection",
             detail: "~1,240 docs",
-            has_children: false,
+            has_children: true,
             metadata: null,
           },
         ];
@@ -451,6 +451,75 @@ function mockSchemaNodes(
         name: "amount",
         kind: "column",
         detail: "numeric(30,12)",
+        has_children: false,
+        metadata: null,
+      },
+    ];
+  }
+
+  if (parentId.includes(":col:")) {
+    return [
+      {
+        id: `${parentId}:field:_id`,
+        name: "_id",
+        kind: "column",
+        detail: "object_id · PK",
+        has_children: false,
+        metadata: null,
+      },
+      {
+        id: `${parentId}:field:type`,
+        name: "type",
+        kind: "column",
+        detail: "string",
+        has_children: false,
+        metadata: null,
+      },
+      {
+        id: `${parentId}:field:user.email`,
+        name: "user.email",
+        kind: "column",
+        detail: "string",
+        has_children: false,
+        metadata: null,
+      },
+      {
+        id: `${parentId}:field:user.plan`,
+        name: "user.plan",
+        kind: "column",
+        detail: "string",
+        has_children: false,
+        metadata: null,
+      },
+      {
+        id: `${parentId}:field:user.address.zip`,
+        name: "user.address.zip",
+        kind: "column",
+        detail: "string",
+        has_children: false,
+        metadata: null,
+      },
+      {
+        id: `${parentId}:field:amount`,
+        name: "amount",
+        kind: "column",
+        detail: "decimal128",
+        has_children: false,
+        metadata: null,
+      },
+      {
+        id: `${parentId}:field:tags`,
+        name: "tags",
+        kind: "column",
+        detail: "array",
+        has_children: false,
+        metadata: null,
+      },
+      {
+        id: `${parentId}:field:created_at`,
+        name: "created_at",
+        kind: "column",
+        detail: "datetime",
         has_children: false,
         metadata: null,
       },
@@ -810,6 +879,76 @@ export async function describeObject(
     });
   }
   const { schema, name } = parseMockObjectName(objectId, conn.engine);
+  if (conn.engine === "mongo") {
+    const dbName = conn.database_name ?? "events";
+    return {
+      object_id: objectId,
+      name,
+      schema: dbName,
+      columns: [
+        {
+          name: "_id",
+          data_type: "object_id",
+          nullable: false,
+          is_primary_key: true,
+          is_foreign_key: false,
+          default_value: null,
+        },
+        {
+          name: "type",
+          data_type: "string",
+          nullable: false,
+          is_primary_key: false,
+          is_foreign_key: false,
+          default_value: null,
+        },
+        {
+          name: "user.email",
+          data_type: "string",
+          nullable: true,
+          is_primary_key: false,
+          is_foreign_key: false,
+          default_value: null,
+        },
+        {
+          name: "user.plan",
+          data_type: "string",
+          nullable: true,
+          is_primary_key: false,
+          is_foreign_key: false,
+          default_value: null,
+        },
+        {
+          name: "amount",
+          data_type: "decimal128",
+          nullable: false,
+          is_primary_key: false,
+          is_foreign_key: false,
+          default_value: null,
+        },
+      ],
+      indexes: [
+        {
+          name: "_id_",
+          columns: ["_id"],
+          unique: true,
+          is_primary: true,
+          method: "btree",
+        },
+        {
+          name: "idx_type_created_at",
+          columns: ["type", "created_at"],
+          unique: false,
+          is_primary: false,
+          method: "btree",
+        },
+      ],
+      foreign_keys: [],
+      ddl: `// MongoDB Collection: ${dbName}.${name}\n// Sampled 50 documents (8 field paths, 2 indexes)`,
+      row_count_estimate: 1240,
+    };
+  }
+
   const q = conn.engine === "postgres" ? '"' : "`";
   const ddl =
     conn.engine === "postgres"
@@ -919,6 +1058,93 @@ export async function fetchTablePage(
   const totalMockRows = 75;
   const start = request.page * pageSize;
   const count = Math.max(0, Math.min(pageSize, totalMockRows - start));
+
+  if (conn.engine === "mongo") {
+    const mongoCols = [
+      {
+        name: "_id",
+        data_type: "object_id",
+        nullable: false,
+        is_primary_key: true,
+        is_foreign_key: false,
+        default_value: null,
+      },
+      {
+        name: "type",
+        data_type: "string",
+        nullable: false,
+        is_primary_key: false,
+        is_foreign_key: false,
+        default_value: null,
+      },
+      {
+        name: "amount",
+        data_type: "decimal128",
+        nullable: false,
+        is_primary_key: false,
+        is_foreign_key: false,
+        default_value: null,
+      },
+      {
+        name: "created_at",
+        data_type: "datetime",
+        nullable: false,
+        is_primary_key: false,
+        is_foreign_key: false,
+        default_value: null,
+      },
+      {
+        name: "user",
+        data_type: "object",
+        nullable: false,
+        is_primary_key: false,
+        is_foreign_key: false,
+        default_value: null,
+      },
+      {
+        name: "tags",
+        data_type: "array",
+        nullable: true,
+        is_primary_key: false,
+        is_foreign_key: false,
+        default_value: null,
+      },
+    ];
+    const mongoRows: CellValue[][] = Array.from({ length: count }, (_, idx) => {
+      const seq = start + idx + 1;
+      const oidHex = `65f1a9b2c3d4e5f6a7b8${seq.toString(16).padStart(4, "0")}`;
+      return [
+        { kind: "object_id", value: oidHex },
+        { kind: "string", value: seq % 2 === 0 ? "checkout.paid" : "order.created" },
+        { kind: "decimal", value: `${seq * 15}.50` },
+        { kind: "temporal", value: "2026-12-14T18:00:00Z" },
+        {
+          kind: "json",
+          value: JSON.stringify({
+            email: `user${seq}@riftdb.dev`,
+            plan: seq % 3 === 0 ? "enterprise" : "pro",
+            address: { zip: String(10000 + seq) },
+          }),
+        },
+        {
+          kind: "array",
+          value: [
+            { kind: "string", value: "billing" },
+            { kind: "int64", value: String(seq) },
+          ],
+        },
+      ];
+    });
+    return {
+      statement_index: 0,
+      columns: mongoCols,
+      rows: mongoRows,
+      affected_rows: null,
+      duration_ms: 9,
+      truncated: start + count < totalMockRows,
+      notices: [],
+    };
+  }
 
   const columns = [
     {
@@ -1046,6 +1272,35 @@ function mockSqlLiteral(cell: CellValue): string {
   }
 }
 
+function formatMockMongoId(cell: CellValue): string {
+  switch (cell.kind) {
+    case "object_id":
+      return `ObjectId("${cell.value}")`;
+    case "int64":
+      return `NumberLong("${cell.value}")`;
+    case "decimal":
+      return `NumberDecimal("${cell.value}")`;
+    case "uuid":
+      return `UUID("${cell.value}")`;
+    case "temporal":
+      return `ISODate("${cell.value}")`;
+    case "string":
+      return JSON.stringify(cell.value);
+    default:
+      return JSON.stringify("value" in cell ? cell.value : null);
+  }
+}
+
+function formatMockMongoTarget(collection: string): string {
+  const stripped = collection.replace(/^(?:col|view):/, "").trim();
+  const coll = stripped.includes(".")
+    ? stripped.slice(stripped.indexOf(".") + 1)
+    : stripped;
+  return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(coll)
+    ? `db.${coll}`
+    : `db.getCollection(${JSON.stringify(coll)})`;
+}
+
 function mockBuildStagingPreview(
   engine: EngineKind,
   operations: StagingOperation[],
@@ -1083,6 +1338,28 @@ function mockBuildStagingPreview(
           )
           .join(" AND ");
         return `DELETE FROM ${tbl} WHERE ${where};`;
+      }
+      case "mongo_insert": {
+        const target = formatMockMongoTarget(op.collection);
+        return `${target}.insertOne(${op.document_ejson});`;
+      }
+      case "mongo_update": {
+        const target = formatMockMongoTarget(op.collection);
+        const idLit = formatMockMongoId(op.document_id);
+        let patchStr = op.patch_ejson;
+        try {
+          const parsed = JSON.parse(op.patch_ejson) as Record<string, unknown>;
+          const hasOp = Object.keys(parsed).some((k) => k.startsWith("$"));
+          patchStr = JSON.stringify(hasOp ? parsed : { $set: parsed });
+        } catch {
+          // Keep raw relaxed string if not strict JSON
+        }
+        return `${target}.updateOne({ "_id": ${idLit} }, ${patchStr});`;
+      }
+      case "mongo_delete": {
+        const target = formatMockMongoTarget(op.collection);
+        const idLit = formatMockMongoId(op.document_id);
+        return `${target}.deleteOne({ "_id": ${idLit} });`;
       }
       default:
         return JSON.stringify(op);
@@ -1153,7 +1430,9 @@ export async function applyStagedChanges(
   }
 
   const preview = mockBuildStagingPreview(conn.engine, operations);
-  const hasDelete = operations.some((op) => op.kind === "sql_delete");
+  const hasDelete = operations.some(
+    (op) => op.kind === "sql_delete" || op.kind === "mongo_delete",
+  );
   if (
     hasDelete &&
     (conn.environment === "staging" || conn.environment === "prod")
@@ -1176,7 +1455,10 @@ export async function applyStagedChanges(
     connection_id: conn.id,
     engine: conn.engine,
     database_name: conn.database_name,
-    body: `BEGIN;\n${preview.join("\n")}\nCOMMIT;`,
+    body:
+      conn.engine === "mongo" || conn.engine === "redis"
+        ? preview.join("\n")
+        : `BEGIN;\n${preview.join("\n")}\nCOMMIT;`,
     duration_ms: 9,
     row_count: operations.length,
     status: "success",
@@ -1296,6 +1578,105 @@ export async function executeQuery(
         truncated: false,
         notices: [],
       })),
+      safety: {
+        classification: destructive
+          ? "destructive"
+          : mutating
+            ? "write"
+            : "read_only",
+        requires_confirmation: false,
+        statement_hash: null,
+        reason: null,
+        matched_statements: [],
+      },
+    };
+  }
+
+  if (conn.engine === "mongo") {
+    return {
+      query_id: queryId,
+      results: [
+        {
+          statement_index: 0,
+          columns: [
+            {
+              name: "_id",
+              data_type: "object_id",
+              nullable: false,
+              is_primary_key: true,
+              is_foreign_key: false,
+              default_value: null,
+            },
+            {
+              name: "type",
+              data_type: "string",
+              nullable: false,
+              is_primary_key: false,
+              is_foreign_key: false,
+              default_value: null,
+            },
+            {
+              name: "amount",
+              data_type: "decimal128",
+              nullable: false,
+              is_primary_key: false,
+              is_foreign_key: false,
+              default_value: null,
+            },
+            {
+              name: "created_at",
+              data_type: "datetime",
+              nullable: false,
+              is_primary_key: false,
+              is_foreign_key: false,
+              default_value: null,
+            },
+            {
+              name: "user",
+              data_type: "object",
+              nullable: false,
+              is_primary_key: false,
+              is_foreign_key: false,
+              default_value: null,
+            },
+            {
+              name: "tags",
+              data_type: "array",
+              nullable: true,
+              is_primary_key: false,
+              is_foreign_key: false,
+              default_value: null,
+            },
+          ],
+          rows: [
+            [
+              { kind: "object_id", value: "65f1a9b2c3d4e5f6a7b8c9d0" },
+              { kind: "string", value: "checkout.paid" },
+              { kind: "decimal", value: "129.95" },
+              { kind: "temporal", value: "2026-12-14T18:00:00Z" },
+              {
+                kind: "json",
+                value: JSON.stringify({
+                  email: "alice@riftdb.dev",
+                  plan: "pro",
+                  address: { zip: "10001" },
+                }),
+              },
+              {
+                kind: "array",
+                value: [
+                  { kind: "string", value: "billing" },
+                  { kind: "int64", value: "1" },
+                ],
+              },
+            ],
+          ],
+          affected_rows: null,
+          duration_ms: 11,
+          truncated: false,
+          notices: [],
+        },
+      ],
       safety: {
         classification: destructive
           ? "destructive"

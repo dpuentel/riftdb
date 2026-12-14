@@ -6,6 +6,20 @@ export {
   type SelectedCellTarget,
 } from "./DataGrid";
 export {
+  MongoViewer,
+  type MongoQuickBarProps,
+  type MongoStagingProps,
+  type MongoViewerProps,
+  type MongoViewMode,
+} from "./MongoViewer";
+export {
+  buildMongoEjsonString,
+  buildMongoTreeRows,
+  buildMqlFromQuickBar,
+  flattenMongoResultForTable,
+  queryResultToMongoDocs,
+} from "./mongoUtils";
+export {
   ResultsPane,
   type ResultsPaneProps,
   type TablePaginationState,

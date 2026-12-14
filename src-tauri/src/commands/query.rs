@@ -157,7 +157,7 @@ pub async fn preview_staged_changes(
     operations: Vec<StagingOperation>,
 ) -> RiftResult<Vec<String>> {
     let profile = state.store.get_connection(&connection_id)?;
-    crate::staging::sql::preview_sql_batch(profile.engine, &operations)
+    crate::staging::preview_staged_batch(profile.engine, &operations)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -188,7 +188,10 @@ pub async fn apply_staged_changes(
     let started = std::time::Instant::now();
     let outcome = driver.apply_staged_ops(&operations).await;
 
-    let body = format!("BEGIN;\n{}\nCOMMIT;", preview.join("\n"));
+    let body = match profile.engine {
+        crate::models::EngineKind::Mongo | crate::models::EngineKind::Redis => preview.join("\n"),
+        _ => format!("BEGIN;\n{}\nCOMMIT;", preview.join("\n")),
+    };
     let duration_ms = started.elapsed().as_millis() as u64;
 
     match outcome {
