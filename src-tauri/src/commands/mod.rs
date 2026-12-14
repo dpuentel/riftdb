@@ -9,6 +9,7 @@ pub struct AppHealth {
 
 #[tauri::command]
 pub fn health_check() -> AppHealth {
+    tracing::debug!("health_check invoked");
     AppHealth {
         app_name: "RiftDB",
         version: env!("CARGO_PKG_VERSION"),
