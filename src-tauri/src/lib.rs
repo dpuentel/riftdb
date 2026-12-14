@@ -1,12 +1,40 @@
 pub mod commands;
 pub mod error;
 pub mod models;
+pub mod state;
 pub mod storage;
+
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![commands::health_check])
+        .setup(|app| {
+            let data_dir = app.path().app_data_dir()?;
+            let store = storage::SqliteStore::open(&data_dir.join("riftdb.sqlite"))?;
+            app.manage(state::AppState::new(store));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::health_check,
+            commands::storage::list_workspaces,
+            commands::storage::create_workspace,
+            commands::storage::rename_workspace,
+            commands::storage::delete_workspace,
+            commands::storage::list_folders,
+            commands::storage::save_folder,
+            commands::storage::delete_folder,
+            commands::storage::list_connections,
+            commands::storage::save_connection,
+            commands::storage::delete_connection,
+            commands::storage::list_saved_queries,
+            commands::storage::save_query,
+            commands::storage::delete_saved_query,
+            commands::storage::list_query_history,
+            commands::storage::clear_query_history,
+            commands::storage::get_preferences,
+            commands::storage::set_preference,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running RiftDB Tauri application");
 }

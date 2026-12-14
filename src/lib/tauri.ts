@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppHealth,
+  ConnectionFolder,
   ConnectionProfile,
   EngineKind,
   QueryExecutionRequest,
@@ -74,9 +75,11 @@ async function callTauri<T>(
 
 interface MockState {
   workspaces: Workspace[];
+  folders: ConnectionFolder[];
   connections: ConnectionProfile[];
   savedQueries: SavedQuery[];
   history: QueryHistoryEntry[];
+  preferences: Record<string, unknown>;
   cancelledQueryIds: Set<string>;
 }
 
@@ -93,6 +96,7 @@ function createInitialMockState(): MockState {
         updated_at: NOW,
       },
     ],
+    folders: [],
     connections: [
       {
         id: "conn-pg-local",
@@ -274,6 +278,7 @@ function createInitialMockState(): MockState {
       },
     ],
     history: [],
+    preferences: {},
     cancelledQueryIds: new Set<string>(),
   };
 }
@@ -479,6 +484,138 @@ export async function createWorkspace(name: string): Promise<Workspace> {
   };
   mockState.workspaces.push(ws);
   return structuredClone(ws);
+}
+
+export async function renameWorkspace(
+  workspaceId: string,
+  name: string,
+): Promise<Workspace> {
+  if (isTauriRuntime()) {
+    return callTauri<Workspace>("rename_workspace", {
+      workspace_id: workspaceId,
+      name,
+    });
+  }
+  const trimmed = name.trim();
+  if (!trimmed) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "Workspace name cannot be empty.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  const ws = mockState.workspaces.find((w) => w.id === workspaceId);
+  if (!ws) {
+    throw new RiftIpcError({
+      code: "NOT_FOUND",
+      message: `Workspace '${workspaceId}' not found.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  ws.name = trimmed;
+  ws.updated_at = NOW;
+  return structuredClone(ws);
+}
+
+export async function deleteWorkspace(workspaceId: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return callTauri<void>("delete_workspace", { workspace_id: workspaceId });
+  }
+  if (mockState.workspaces.length <= 1) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "Cannot delete the last remaining workspace.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  const exists = mockState.workspaces.some((w) => w.id === workspaceId);
+  if (!exists) {
+    throw new RiftIpcError({
+      code: "NOT_FOUND",
+      message: `Workspace '${workspaceId}' not found.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  mockState.workspaces = mockState.workspaces.filter(
+    (w) => w.id !== workspaceId,
+  );
+  mockState.folders = mockState.folders.filter(
+    (f) => f.workspace_id !== workspaceId,
+  );
+  mockState.connections = mockState.connections.filter(
+    (c) => c.workspace_id !== workspaceId,
+  );
+  mockState.savedQueries = mockState.savedQueries.filter(
+    (q) => q.workspace_id !== workspaceId,
+  );
+  mockState.history = mockState.history.filter(
+    (h) => h.workspace_id !== workspaceId,
+  );
+}
+
+export async function listFolders(
+  workspaceId: string,
+): Promise<ConnectionFolder[]> {
+  if (isTauriRuntime()) {
+    return callTauri<ConnectionFolder[]>("list_folders", {
+      workspace_id: workspaceId,
+    });
+  }
+  return structuredClone(
+    mockState.folders.filter((f) => f.workspace_id === workspaceId),
+  );
+}
+
+export async function saveFolder(
+  folder: ConnectionFolder,
+): Promise<ConnectionFolder> {
+  if (isTauriRuntime()) {
+    return callTauri<ConnectionFolder>("save_folder", { folder });
+  }
+  const trimmed = folder.name.trim();
+  if (!trimmed) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "Folder name cannot be empty.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  const saved: ConnectionFolder = {
+    ...structuredClone(folder),
+    id: folder.id || `folder-${mockState.folders.length + 1}`,
+    name: trimmed,
+  };
+  const idx = mockState.folders.findIndex((f) => f.id === saved.id);
+  if (idx >= 0) {
+    mockState.folders[idx] = saved;
+  } else {
+    mockState.folders.push(saved);
+  }
+  return structuredClone(saved);
+}
+
+export async function deleteFolder(folderId: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return callTauri<void>("delete_folder", { folder_id: folderId });
+  }
+  const exists = mockState.folders.some((f) => f.id === folderId);
+  if (!exists) {
+    throw new RiftIpcError({
+      code: "NOT_FOUND",
+      message: `Folder '${folderId}' not found.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  mockState.folders = mockState.folders.filter((f) => f.id !== folderId);
+  mockState.connections = mockState.connections.map((c) =>
+    c.folder_id === folderId ? { ...c, folder_id: null } : c,
+  );
 }
 
 export async function listConnections(
@@ -728,17 +865,111 @@ export async function listSavedQueries(
   );
 }
 
+export async function saveQuery(query: SavedQuery): Promise<SavedQuery> {
+  if (isTauriRuntime()) {
+    return callTauri<SavedQuery>("save_query", { query });
+  }
+  const trimmed = query.title.trim();
+  if (!trimmed) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "Query title cannot be empty.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  const saved: SavedQuery = {
+    ...structuredClone(query),
+    id: query.id || `sq-${mockState.savedQueries.length + 1}`,
+    title: trimmed,
+    created_at: query.created_at || NOW,
+    updated_at: NOW,
+  };
+  const idx = mockState.savedQueries.findIndex((q) => q.id === saved.id);
+  if (idx >= 0) {
+    mockState.savedQueries[idx] = saved;
+  } else {
+    mockState.savedQueries.unshift(saved);
+  }
+  return structuredClone(saved);
+}
+
+export async function deleteSavedQuery(queryId: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return callTauri<void>("delete_saved_query", { query_id: queryId });
+  }
+  const exists = mockState.savedQueries.some((q) => q.id === queryId);
+  if (!exists) {
+    throw new RiftIpcError({
+      code: "NOT_FOUND",
+      message: `Saved query '${queryId}' not found.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  mockState.savedQueries = mockState.savedQueries.filter(
+    (q) => q.id !== queryId,
+  );
+}
+
 export async function listQueryHistory(
   workspaceId: string,
+  search?: string,
+  limit = 100,
+  offset = 0,
 ): Promise<QueryHistoryEntry[]> {
   if (isTauriRuntime()) {
     return callTauri<QueryHistoryEntry[]>("list_query_history", {
       workspace_id: workspaceId,
+      search: search ?? null,
+      limit,
+      offset,
     });
   }
-  return structuredClone(
-    mockState.history.filter((h) => h.workspace_id === workspaceId),
+  const q = search?.trim().toLowerCase() ?? "";
+  const filtered = mockState.history.filter((h) => {
+    if (h.workspace_id !== workspaceId) return false;
+    if (!q) return true;
+    return (
+      h.body.toLowerCase().includes(q) ||
+      (h.database_name?.toLowerCase().includes(q) ?? false)
+    );
+  });
+  return structuredClone(filtered.slice(offset, offset + limit));
+}
+
+export async function clearQueryHistory(workspaceId: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return callTauri<void>("clear_query_history", {
+      workspace_id: workspaceId,
+    });
+  }
+  mockState.history = mockState.history.filter(
+    (h) => h.workspace_id !== workspaceId,
   );
+}
+
+export async function getPreferences(): Promise<Record<string, unknown>> {
+  if (isTauriRuntime()) {
+    return callTauri<Record<string, unknown>>("get_preferences");
+  }
+  return structuredClone(mockState.preferences);
+}
+
+export async function setPreference(key: string, value: unknown): Promise<void> {
+  if (isTauriRuntime()) {
+    return callTauri<void>("set_preference", { key, value });
+  }
+  const trimmed = key.trim();
+  if (!trimmed) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "Preference key cannot be empty.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  mockState.preferences[trimmed] = structuredClone(value);
 }
 
 export async function listenToEvent<T>(

@@ -2,18 +2,28 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   __resetMockBackend,
   cancelQuery,
+  clearQueryHistory,
   createWorkspace,
   deleteConnection,
+  deleteFolder,
+  deleteSavedQuery,
+  deleteWorkspace,
   executeQuery,
+  getPreferences,
   healthCheck,
   isTauriRuntime,
   listConnections,
+  listFolders,
   listQueryHistory,
   listSavedQueries,
   listSchemaNodes,
   listWorkspaces,
+  renameWorkspace,
   RiftIpcError,
   saveConnection,
+  saveFolder,
+  saveQuery,
+  setPreference,
   testConnection,
 } from "./tauri";
 
@@ -152,6 +162,79 @@ describe("tauri centralized IPC bridge (offline fallback)", () => {
       }),
     ).rejects.toMatchObject({
       payload: { code: "QUERY_CANCELLED" },
+    });
+  });
+
+  it("supports workspace rename/delete, folders, saved queries, history search/clear, and preferences", async () => {
+    const ops = await createWorkspace("Ops");
+    const renamed = await renameWorkspace(ops.id, "Platform Ops");
+    expect(renamed.name).toBe("Platform Ops");
+
+    const folder = await saveFolder({
+      id: "",
+      workspace_id: ops.id,
+      parent_id: null,
+      name: "Cluster A",
+      sort_order: 0,
+    });
+    expect(await listFolders(ops.id)).toHaveLength(1);
+
+    const baseConns = await listConnections("ws-default");
+    await saveConnection({
+      profile: {
+        ...baseConns[0]!,
+        id: "conn-ops-1",
+        workspace_id: ops.id,
+        folder_id: folder.id,
+      },
+    });
+    await deleteFolder(folder.id);
+    const afterFolderDelete = await listConnections(ops.id);
+    expect(afterFolderDelete[0]?.folder_id).toBeNull();
+
+    const saved = await saveQuery({
+      id: "",
+      workspace_id: "ws-default",
+      connection_id: "conn-pg-local",
+      folder_name: null,
+      title: "Health Check",
+      engine: "postgres",
+      body: "SELECT 1;",
+      created_at: "",
+      updated_at: "",
+    });
+    expect(await listSavedQueries("ws-default")).toHaveLength(2);
+    await deleteSavedQuery(saved.id);
+    expect(await listSavedQueries("ws-default")).toHaveLength(1);
+
+    await executeQuery({
+      connection_id: "conn-pg-local",
+      database: "riftdb_dev",
+      query: "SELECT * FROM invoices;",
+      max_rows: null,
+      query_id: null,
+      confirmed_destructive_hash: null,
+    });
+    await executeQuery({
+      connection_id: "conn-pg-local",
+      database: "riftdb_dev",
+      query: "SELECT * FROM users;",
+      max_rows: null,
+      query_id: null,
+      confirmed_destructive_hash: null,
+    });
+
+    const filteredHistory = await listQueryHistory("ws-default", "invoices");
+    expect(filteredHistory).toHaveLength(1);
+    await clearQueryHistory("ws-default");
+    expect(await listQueryHistory("ws-default")).toHaveLength(0);
+
+    await setPreference("theme", "light");
+    expect(await getPreferences()).toEqual({ theme: "light" });
+
+    await deleteWorkspace(ops.id);
+    await expect(deleteWorkspace("ws-default")).rejects.toMatchObject({
+      payload: { code: "VALIDATION_ERROR" },
     });
   });
 });

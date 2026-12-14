@@ -1,3 +1,5 @@
+pub mod storage;
+
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
