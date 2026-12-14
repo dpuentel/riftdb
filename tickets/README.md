@@ -57,7 +57,7 @@ Incremental engineering roadmap for **RiftDB** (`com.riftdb.app`).
 
 | ID | Title | Area | Priority | Status | Dependencies |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| [T019](./T019-integration-test-suite-and-perf-a11y-audit.md) | Opt-in 5-engine + SSH integration test suite, performance & a11y audit | Both | P1 | `todo` | T012, T014, T016, T018 |
+| [T019](./T019-integration-test-suite-and-perf-a11y-audit.md) | Opt-in 5-engine + SSH integration test suite, performance & a11y audit | Both | P1 | `done` | T012, T014, T016, T018 |
 | [T020](./T020-ci-cd-cross-platform-packaging-and-v0-1-0.md) | GitHub Actions CI/CD, Windows/macOS/Linux bundles & v0.1.0 release readiness | DevOps | P2 | `todo` | T019 |
 
 ---
