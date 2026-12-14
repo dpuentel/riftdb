@@ -15,7 +15,7 @@ impl AppState {
         Self {
             store,
             secrets,
-            connections: ConnectionManager::new(),
+            connections: ConnectionManager::with_default_drivers(),
         }
     }
 

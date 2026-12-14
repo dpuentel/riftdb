@@ -1,4 +1,5 @@
 pub mod cancellation;
+pub mod postgres;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -77,6 +78,12 @@ impl ConnectionManager {
             cancellation: CancellationRegistry::new(),
             factories: StdRwLock::new(HashMap::new()),
         }
+    }
+
+    pub fn with_default_drivers() -> Self {
+        let manager = Self::new();
+        manager.register_factory(EngineKind::Postgres, postgres::PostgresDriver::factory());
+        manager
     }
 
     pub fn register_factory(&self, engine: EngineKind, factory: DriverFactory) {
