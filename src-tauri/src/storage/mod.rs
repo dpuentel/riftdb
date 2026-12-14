@@ -1,0 +1,981 @@
+pub mod migrations;
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Mutex;
+
+use rusqlite::{params, Connection, OptionalExtension};
+
+use crate::error::{RiftError, RiftResult};
+use crate::models::{
+    utc_now_rfc3339, ConnectionFolder, ConnectionProfile, EngineKind, EnvironmentTag,
+    QueryHistoryEntry, SavedQuery, SshConfig, TlsConfig, Workspace,
+};
+
+pub struct SqliteStore {
+    conn: Mutex<Connection>,
+}
+
+impl SqliteStore {
+    pub fn open(path: &Path) -> RiftResult<Self> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    RiftError::Storage(format!("Failed creating storage directory: {e}"))
+                })?;
+            }
+        }
+
+        let mut conn = Connection::open(path)
+            .map_err(|e| RiftError::Storage(format!("Failed opening SQLite database: {e}")))?;
+
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA foreign_keys = ON;
+             PRAGMA busy_timeout = 5000;",
+        )
+        .map_err(|e| RiftError::Storage(format!("Failed applying SQLite pragmas: {e}")))?;
+
+        migrations::run_migrations(&mut conn)?;
+        let store = Self {
+            conn: Mutex::new(conn),
+        };
+        store.seed_default_workspace_if_empty()?;
+        Ok(store)
+    }
+
+    pub fn open_in_memory() -> RiftResult<Self> {
+        let mut conn = Connection::open_in_memory()
+            .map_err(|e| RiftError::Storage(format!("Failed opening in-memory SQLite: {e}")))?;
+        conn.execute_batch("PRAGMA foreign_keys = ON;")
+            .map_err(|e| RiftError::Storage(format!("Failed applying SQLite pragmas: {e}")))?;
+        migrations::run_migrations(&mut conn)?;
+        let store = Self {
+            conn: Mutex::new(conn),
+        };
+        store.seed_default_workspace_if_empty()?;
+        Ok(store)
+    }
+
+    fn lock_conn(&self) -> RiftResult<std::sync::MutexGuard<'_, Connection>> {
+        self.conn
+            .lock()
+            .map_err(|_| RiftError::Storage("SQLite mutex poisoned".to_string()))
+    }
+
+    fn seed_default_workspace_if_empty(&self) -> RiftResult<()> {
+        let conn = self.lock_conn()?;
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM workspaces", [], |row| row.get(0))
+            .map_err(map_db_err)?;
+        if count == 0 {
+            let now = utc_now_rfc3339();
+            conn.execute(
+                "INSERT INTO workspaces (id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    uuid::Uuid::new_v4().to_string(),
+                    "Default Workspace",
+                    now,
+                    now
+                ],
+            )
+            .map_err(map_db_err)?;
+        }
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Workspaces
+    // -----------------------------------------------------------------------
+
+    pub fn list_workspaces(&self) -> RiftResult<Vec<Workspace>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, created_at, updated_at
+                 FROM workspaces
+                 ORDER BY created_at ASC, name ASC",
+            )
+            .map_err(map_db_err)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(Workspace {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    created_at: row.get(2)?,
+                    updated_at: row.get(3)?,
+                })
+            })
+            .map_err(map_db_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(map_db_err)
+    }
+
+    pub fn create_workspace(&self, name: &str) -> RiftResult<Workspace> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(RiftError::Validation(
+                "Workspace name cannot be empty.".to_string(),
+            ));
+        }
+        let now = utc_now_rfc3339();
+        let ws = Workspace {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: trimmed.to_string(),
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO workspaces (id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?4)",
+            params![ws.id, ws.name, ws.created_at, ws.updated_at],
+        )
+        .map_err(map_db_err)?;
+        Ok(ws)
+    }
+
+    pub fn rename_workspace(&self, workspace_id: &str, name: &str) -> RiftResult<Workspace> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(RiftError::Validation(
+                "Workspace name cannot be empty.".to_string(),
+            ));
+        }
+        let now = utc_now_rfc3339();
+        let conn = self.lock_conn()?;
+        let updated = conn
+            .execute(
+                "UPDATE workspaces SET name = ?1, updated_at = ?2 WHERE id = ?3",
+                params![trimmed, now, workspace_id],
+            )
+            .map_err(map_db_err)?;
+        if updated == 0 {
+            return Err(RiftError::NotFound(format!(
+                "Workspace '{workspace_id}' not found."
+            )));
+        }
+        conn.query_row(
+            "SELECT id, name, created_at, updated_at FROM workspaces WHERE id = ?1",
+            [workspace_id],
+            |row| {
+                Ok(Workspace {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    created_at: row.get(2)?,
+                    updated_at: row.get(3)?,
+                })
+            },
+        )
+        .map_err(map_db_err)
+    }
+
+    pub fn delete_workspace(&self, workspace_id: &str) -> RiftResult<()> {
+        let conn = self.lock_conn()?;
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM workspaces", [], |row| row.get(0))
+            .map_err(map_db_err)?;
+        if count <= 1 {
+            return Err(RiftError::Validation(
+                "Cannot delete the last remaining workspace.".to_string(),
+            ));
+        }
+        let deleted = conn
+            .execute("DELETE FROM workspaces WHERE id = ?1", [workspace_id])
+            .map_err(map_db_err)?;
+        if deleted == 0 {
+            return Err(RiftError::NotFound(format!(
+                "Workspace '{workspace_id}' not found."
+            )));
+        }
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Connection Folders
+    // -----------------------------------------------------------------------
+
+    pub fn list_folders(&self, workspace_id: &str) -> RiftResult<Vec<ConnectionFolder>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, workspace_id, parent_id, name, sort_order
+                 FROM connection_folders
+                 WHERE workspace_id = ?1
+                 ORDER BY sort_order ASC, name ASC",
+            )
+            .map_err(map_db_err)?;
+        let rows = stmt
+            .query_map([workspace_id], |row| {
+                Ok(ConnectionFolder {
+                    id: row.get(0)?,
+                    workspace_id: row.get(1)?,
+                    parent_id: row.get(2)?,
+                    name: row.get(3)?,
+                    sort_order: row.get(4)?,
+                })
+            })
+            .map_err(map_db_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(map_db_err)
+    }
+
+    pub fn save_folder(&self, folder: &ConnectionFolder) -> RiftResult<ConnectionFolder> {
+        let trimmed = folder.name.trim();
+        if trimmed.is_empty() {
+            return Err(RiftError::Validation(
+                "Folder name cannot be empty.".to_string(),
+            ));
+        }
+        let mut saved = folder.clone();
+        if saved.id.trim().is_empty() {
+            saved.id = uuid::Uuid::new_v4().to_string();
+        }
+        saved.name = trimmed.to_string();
+
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO connection_folders (id, workspace_id, parent_id, name, sort_order)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET
+               parent_id = excluded.parent_id,
+               name = excluded.name,
+               sort_order = excluded.sort_order",
+            params![
+                saved.id,
+                saved.workspace_id,
+                saved.parent_id,
+                saved.name,
+                saved.sort_order
+            ],
+        )
+        .map_err(map_db_err)?;
+        Ok(saved)
+    }
+
+    pub fn delete_folder(&self, folder_id: &str) -> RiftResult<()> {
+        let conn = self.lock_conn()?;
+        let deleted = conn
+            .execute("DELETE FROM connection_folders WHERE id = ?1", [folder_id])
+            .map_err(map_db_err)?;
+        if deleted == 0 {
+            return Err(RiftError::NotFound(format!(
+                "Folder '{folder_id}' not found."
+            )));
+        }
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Connections (Zero Secrets)
+    // -----------------------------------------------------------------------
+
+    pub fn list_connections(&self, workspace_id: &str) -> RiftResult<Vec<ConnectionProfile>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, workspace_id, folder_id, name, engine, environment, host, port,
+                        database_name, username, tls_config_json, ssh_config_json, read_only,
+                        secret_ref, options_json, sort_order, created_at, updated_at
+                 FROM connections
+                 WHERE workspace_id = ?1
+                 ORDER BY sort_order ASC, name ASC",
+            )
+            .map_err(map_db_err)?;
+        let rows = stmt
+            .query_map([workspace_id], map_connection_row)
+            .map_err(map_db_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(map_db_err)
+    }
+
+    pub fn get_connection(&self, connection_id: &str) -> RiftResult<ConnectionProfile> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT id, workspace_id, folder_id, name, engine, environment, host, port,
+                    database_name, username, tls_config_json, ssh_config_json, read_only,
+                    secret_ref, options_json, sort_order, created_at, updated_at
+             FROM connections
+             WHERE id = ?1",
+            [connection_id],
+            map_connection_row,
+        )
+        .optional()
+        .map_err(map_db_err)?
+        .ok_or_else(|| RiftError::NotFound(format!("Connection '{connection_id}' not found.")))
+    }
+
+    pub fn save_connection(&self, profile: &ConnectionProfile) -> RiftResult<ConnectionProfile> {
+        let trimmed_name = profile.name.trim();
+        if trimmed_name.is_empty() {
+            return Err(RiftError::Validation(
+                "Connection name cannot be empty.".to_string(),
+            ));
+        }
+
+        let now = utc_now_rfc3339();
+        let mut saved = profile.clone();
+        if saved.id.trim().is_empty() {
+            saved.id = uuid::Uuid::new_v4().to_string();
+        }
+        if saved.created_at.trim().is_empty() {
+            saved.created_at = now.clone();
+        }
+        saved.name = trimmed_name.to_string();
+        saved.updated_at = now;
+
+        let engine_str = serialize_enum(&saved.engine)?;
+        let env_str = serialize_enum(&saved.environment)?;
+        let tls_json = serde_json::to_string(&saved.tls).map_err(map_json_err)?;
+        let ssh_json = serde_json::to_string(&saved.ssh).map_err(map_json_err)?;
+        let options_json = serde_json::to_string(&saved.options).map_err(map_json_err)?;
+
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO connections (
+                id, workspace_id, folder_id, name, engine, environment, host, port,
+                database_name, username, tls_config_json, ssh_config_json, read_only,
+                secret_ref, options_json, sort_order, created_at, updated_at
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+             ON CONFLICT(id) DO UPDATE SET
+                workspace_id = excluded.workspace_id,
+                folder_id = excluded.folder_id,
+                name = excluded.name,
+                engine = excluded.engine,
+                environment = excluded.environment,
+                host = excluded.host,
+                port = excluded.port,
+                database_name = excluded.database_name,
+                username = excluded.username,
+                tls_config_json = excluded.tls_config_json,
+                ssh_config_json = excluded.ssh_config_json,
+                read_only = excluded.read_only,
+                secret_ref = excluded.secret_ref,
+                options_json = excluded.options_json,
+                sort_order = excluded.sort_order,
+                updated_at = excluded.updated_at",
+            params![
+                saved.id,
+                saved.workspace_id,
+                saved.folder_id,
+                saved.name,
+                engine_str,
+                env_str,
+                saved.host,
+                i64::from(saved.port),
+                saved.database_name,
+                saved.username,
+                tls_json,
+                ssh_json,
+                i64::from(saved.read_only),
+                saved.secret_ref,
+                options_json,
+                saved.sort_order,
+                saved.created_at,
+                saved.updated_at,
+            ],
+        )
+        .map_err(map_db_err)?;
+
+        Ok(saved)
+    }
+
+    pub fn delete_connection(&self, connection_id: &str) -> RiftResult<Option<String>> {
+        let conn = self.lock_conn()?;
+        let secret_ref: Option<String> = conn
+            .query_row(
+                "SELECT secret_ref FROM connections WHERE id = ?1",
+                [connection_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_db_err)?
+            .flatten();
+
+        let deleted = conn
+            .execute("DELETE FROM connections WHERE id = ?1", [connection_id])
+            .map_err(map_db_err)?;
+        if deleted == 0 {
+            return Err(RiftError::NotFound(format!(
+                "Connection '{connection_id}' not found."
+            )));
+        }
+        Ok(secret_ref)
+    }
+
+    // -----------------------------------------------------------------------
+    // Saved Queries
+    // -----------------------------------------------------------------------
+
+    pub fn list_saved_queries(&self, workspace_id: &str) -> RiftResult<Vec<SavedQuery>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, workspace_id, connection_id, folder_name, title, engine, body,
+                        created_at, updated_at
+                 FROM saved_queries
+                 WHERE workspace_id = ?1
+                 ORDER BY updated_at DESC, title ASC",
+            )
+            .map_err(map_db_err)?;
+        let rows = stmt
+            .query_map([workspace_id], |row| {
+                let engine_str: String = row.get(5)?;
+                let engine: EngineKind = serde_json::from_value(serde_json::Value::String(
+                    engine_str,
+                ))
+                .map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        5,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?;
+                Ok(SavedQuery {
+                    id: row.get(0)?,
+                    workspace_id: row.get(1)?,
+                    connection_id: row.get(2)?,
+                    folder_name: row.get(3)?,
+                    title: row.get(4)?,
+                    engine,
+                    body: row.get(6)?,
+                    created_at: row.get(7)?,
+                    updated_at: row.get(8)?,
+                })
+            })
+            .map_err(map_db_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(map_db_err)
+    }
+
+    pub fn save_query(&self, query: &SavedQuery) -> RiftResult<SavedQuery> {
+        let trimmed_title = query.title.trim();
+        if trimmed_title.is_empty() {
+            return Err(RiftError::Validation(
+                "Query title cannot be empty.".to_string(),
+            ));
+        }
+        let now = utc_now_rfc3339();
+        let mut saved = query.clone();
+        if saved.id.trim().is_empty() {
+            saved.id = uuid::Uuid::new_v4().to_string();
+        }
+        if saved.created_at.trim().is_empty() {
+            saved.created_at = now.clone();
+        }
+        saved.title = trimmed_title.to_string();
+        saved.updated_at = now;
+
+        let engine_str = serialize_enum(&saved.engine)?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO saved_queries (
+                id, workspace_id, connection_id, folder_name, title, engine, body,
+                created_at, updated_at
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(id) DO UPDATE SET
+                connection_id = excluded.connection_id,
+                folder_name = excluded.folder_name,
+                title = excluded.title,
+                engine = excluded.engine,
+                body = excluded.body,
+                updated_at = excluded.updated_at",
+            params![
+                saved.id,
+                saved.workspace_id,
+                saved.connection_id,
+                saved.folder_name,
+                saved.title,
+                engine_str,
+                saved.body,
+                saved.created_at,
+                saved.updated_at,
+            ],
+        )
+        .map_err(map_db_err)?;
+        Ok(saved)
+    }
+
+    pub fn delete_saved_query(&self, query_id: &str) -> RiftResult<()> {
+        let conn = self.lock_conn()?;
+        let deleted = conn
+            .execute("DELETE FROM saved_queries WHERE id = ?1", [query_id])
+            .map_err(map_db_err)?;
+        if deleted == 0 {
+            return Err(RiftError::NotFound(format!(
+                "Saved query '{query_id}' not found."
+            )));
+        }
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Query History (With Search & Retention Cap)
+    // -----------------------------------------------------------------------
+
+    pub fn record_query_history(
+        &self,
+        entry: &QueryHistoryEntry,
+        max_entries: usize,
+    ) -> RiftResult<()> {
+        let engine_str = serialize_enum(&entry.engine)?;
+        let status_str = serialize_enum(&entry.status)?;
+        let conn = self.lock_conn()?;
+
+        conn.execute(
+            "INSERT INTO query_history (
+                id, workspace_id, connection_id, engine, database_name, body,
+                duration_ms, row_count, status, error_summary, executed_at
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                entry.id,
+                entry.workspace_id,
+                entry.connection_id,
+                engine_str,
+                entry.database_name,
+                entry.body,
+                entry.duration_ms.min(i64::MAX as u64) as i64,
+                entry.row_count.map(|v| v.min(i64::MAX as u64) as i64),
+                status_str,
+                entry.error_summary,
+                entry.executed_at,
+            ],
+        )
+        .map_err(map_db_err)?;
+
+        if max_entries > 0 {
+            conn.execute(
+                "DELETE FROM query_history
+                 WHERE workspace_id = ?1
+                   AND id NOT IN (
+                       SELECT id FROM query_history
+                       WHERE workspace_id = ?1
+                       ORDER BY executed_at DESC, rowid DESC
+                       LIMIT ?2
+                   )",
+                params![entry.workspace_id, max_entries as i64],
+            )
+            .map_err(map_db_err)?;
+        }
+
+        Ok(())
+    }
+
+    pub fn list_query_history(
+        &self,
+        workspace_id: &str,
+        search: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> RiftResult<Vec<QueryHistoryEntry>> {
+        let conn = self.lock_conn()?;
+        let effective_limit = limit.clamp(1, 500) as i64;
+        let effective_offset = offset as i64;
+
+        let trimmed_search = search.map(str::trim).filter(|s| !s.is_empty());
+        let like_pattern = trimmed_search.map(|s| format!("%{s}%"));
+
+        let sql = if like_pattern.is_some() {
+            "SELECT id, workspace_id, connection_id, engine, database_name, body,
+                    duration_ms, row_count, status, error_summary, executed_at
+             FROM query_history
+             WHERE workspace_id = ?1
+               AND (body LIKE ?2 OR COALESCE(database_name, '') LIKE ?2)
+             ORDER BY executed_at DESC, rowid DESC
+             LIMIT ?3 OFFSET ?4"
+        } else {
+            "SELECT id, workspace_id, connection_id, engine, database_name, body,
+                    duration_ms, row_count, status, error_summary, executed_at
+             FROM query_history
+             WHERE workspace_id = ?1
+             ORDER BY executed_at DESC, rowid DESC
+             LIMIT ?2 OFFSET ?3"
+        };
+
+        let mut stmt = conn.prepare(sql).map_err(map_db_err)?;
+        let rows = if let Some(pattern) = like_pattern {
+            stmt.query_map(
+                params![workspace_id, pattern, effective_limit, effective_offset],
+                map_history_row,
+            )
+            .map_err(map_db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_db_err)?
+        } else {
+            stmt.query_map(
+                params![workspace_id, effective_limit, effective_offset],
+                map_history_row,
+            )
+            .map_err(map_db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_db_err)?
+        };
+
+        Ok(rows)
+    }
+
+    pub fn clear_query_history(&self, workspace_id: &str) -> RiftResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "DELETE FROM query_history WHERE workspace_id = ?1",
+            [workspace_id],
+        )
+        .map_err(map_db_err)?;
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Preferences
+    // -----------------------------------------------------------------------
+
+    pub fn get_preference(&self, key: &str) -> RiftResult<Option<serde_json::Value>> {
+        let conn = self.lock_conn()?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value_json FROM preferences WHERE key = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_db_err)?;
+        match raw {
+            Some(json_str) => Ok(Some(
+                serde_json::from_str(&json_str).map_err(map_json_err)?,
+            )),
+            None => Ok(None),
+        }
+    }
+
+    pub fn list_preferences(&self) -> RiftResult<HashMap<String, serde_json::Value>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare("SELECT key, value_json FROM preferences ORDER BY key ASC")
+            .map_err(map_db_err)?;
+        let rows = stmt
+            .query_map([], |row| {
+                let key: String = row.get(0)?;
+                let value_json: String = row.get(1)?;
+                Ok((key, value_json))
+            })
+            .map_err(map_db_err)?;
+
+        let mut map = HashMap::new();
+        for pair in rows {
+            let (key, value_json) = pair.map_err(map_db_err)?;
+            let val: serde_json::Value =
+                serde_json::from_str(&value_json).map_err(map_json_err)?;
+            map.insert(key, val);
+        }
+        Ok(map)
+    }
+
+    pub fn set_preference(&self, key: &str, value: &serde_json::Value) -> RiftResult<()> {
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
+            return Err(RiftError::Validation(
+                "Preference key cannot be empty.".to_string(),
+            ));
+        }
+        let encoded = serde_json::to_string(value).map_err(map_json_err)?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO preferences (key, value_json, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET
+               value_json = excluded.value_json,
+               updated_at = excluded.updated_at",
+            params![trimmed, encoded, utc_now_rfc3339()],
+        )
+        .map_err(map_db_err)?;
+        Ok(())
+    }
+}
+
+fn map_db_err(err: rusqlite::Error) -> RiftError {
+    RiftError::Storage(format!("SQLite error: {err}"))
+}
+
+fn map_json_err(err: serde_json::Error) -> RiftError {
+    RiftError::Storage(format!("JSON serialization error in storage: {err}"))
+}
+
+fn serialize_enum<T: serde::Serialize>(val: &T) -> RiftResult<String> {
+    match serde_json::to_value(val).map_err(map_json_err)? {
+        serde_json::Value::String(s) => Ok(s),
+        other => Err(RiftError::Storage(format!(
+            "Expected string enum serialization, got {other}"
+        ))),
+    }
+}
+
+fn decode_col_json<T: serde::de::DeserializeOwned>(
+    col_idx: usize,
+    raw: &str,
+) -> rusqlite::Result<T> {
+    serde_json::from_str(raw).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(col_idx, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
+
+fn decode_col_enum<T: serde::de::DeserializeOwned>(
+    col_idx: usize,
+    raw: String,
+) -> rusqlite::Result<T> {
+    serde_json::from_value(serde_json::Value::String(raw)).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(col_idx, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
+
+fn map_connection_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConnectionProfile> {
+    let engine_str: String = row.get(4)?;
+    let env_str: String = row.get(5)?;
+    let port_i64: i64 = row.get(7)?;
+    let tls_json: String = row.get(10)?;
+    let ssh_json: String = row.get(11)?;
+    let read_only_i64: i64 = row.get(12)?;
+    let options_json: String = row.get(14)?;
+
+    let engine: EngineKind = decode_col_enum(4, engine_str)?;
+    let environment: EnvironmentTag = decode_col_enum(5, env_str)?;
+    let tls: TlsConfig = decode_col_json(10, &tls_json)?;
+    let ssh: SshConfig = decode_col_json(11, &ssh_json)?;
+    let options: serde_json::Value = decode_col_json(14, &options_json)?;
+
+    Ok(ConnectionProfile {
+        id: row.get(0)?,
+        workspace_id: row.get(1)?,
+        folder_id: row.get(2)?,
+        name: row.get(3)?,
+        engine,
+        environment,
+        host: row.get(6)?,
+        port: u16::try_from(port_i64).unwrap_or(engine.default_port()),
+        database_name: row.get(8)?,
+        username: row.get(9)?,
+        tls,
+        ssh,
+        read_only: read_only_i64 != 0,
+        secret_ref: row.get(13)?,
+        options,
+        sort_order: row.get(15)?,
+        created_at: row.get(16)?,
+        updated_at: row.get(17)?,
+    })
+}
+
+fn map_history_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueryHistoryEntry> {
+    let engine_str: String = row.get(3)?;
+    let status_str: String = row.get(8)?;
+    let duration_i64: i64 = row.get(6)?;
+    let row_count_i64: Option<i64> = row.get(7)?;
+
+    Ok(QueryHistoryEntry {
+        id: row.get(0)?,
+        workspace_id: row.get(1)?,
+        connection_id: row.get(2)?,
+        engine: decode_col_enum(3, engine_str)?,
+        database_name: row.get(4)?,
+        body: row.get(5)?,
+        duration_ms: duration_i64.max(0) as u64,
+        row_count: row_count_i64.map(|v| v.max(0) as u64),
+        status: decode_col_enum(8, status_str)?,
+        error_summary: row.get(9)?,
+        executed_at: row.get(10)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::QueryHistoryStatus;
+
+    fn sample_connection(ws_id: &str, folder_id: Option<String>, name: &str) -> ConnectionProfile {
+        ConnectionProfile {
+            id: uuid::Uuid::new_v4().to_string(),
+            workspace_id: ws_id.to_string(),
+            folder_id,
+            name: name.to_string(),
+            engine: EngineKind::Postgres,
+            environment: EnvironmentTag::Dev,
+            host: "localhost".to_string(),
+            port: 5432,
+            database_name: Some("rift_dev".to_string()),
+            username: Some("rift".to_string()),
+            tls: TlsConfig::default(),
+            ssh: SshConfig::default(),
+            read_only: false,
+            secret_ref: Some("sec-ref-uuid".to_string()),
+            options: serde_json::json!({"max_rows": 500}),
+            sort_order: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn migrations_are_idempotent_and_connections_table_has_no_secret_columns() {
+        let dir = std::env::temp_dir().join(format!("riftdb-test-{}", uuid::Uuid::new_v4()));
+        let db_path = dir.join("riftdb.sqlite");
+
+        {
+            let store = SqliteStore::open(&db_path).expect("open sqlite store");
+            let conn = store.lock_conn().expect("lock");
+            let mode: String = conn
+                .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                .expect("read journal_mode");
+            assert_eq!(mode.to_lowercase(), "wal");
+
+            let mut stmt = conn
+                .prepare("PRAGMA table_info(connections)")
+                .expect("table_info");
+            let cols: Vec<String> = stmt
+                .query_map([], |r| r.get::<_, String>(1))
+                .expect("cols")
+                .collect::<Result<Vec<_>, _>>()
+                .expect("collect");
+
+            for forbidden in ["password", "ssh_password", "ssh_private_key", "passphrase", "client_key"] {
+                assert!(
+                    !cols.iter().any(|c| c == forbidden),
+                    "connections table must never contain secret column {forbidden}"
+                );
+            }
+            assert!(cols.iter().any(|c| c == "secret_ref"));
+        }
+
+        // Re-opening runs migrations idempotently and preserves seeded default workspace
+        {
+            let store = SqliteStore::open(&db_path).expect("re-open sqlite store");
+            assert_eq!(store.list_workspaces().expect("list").len(), 1);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn workspaces_folders_connections_and_cascades_work() {
+        let store = SqliteStore::open_in_memory().expect("open in-memory");
+        let default_ws = store.list_workspaces().expect("default").remove(0);
+
+        let ops_ws = store.create_workspace("Ops").expect("create Ops");
+        let renamed = store
+            .rename_workspace(&ops_ws.id, "Production Ops")
+            .expect("rename");
+        assert_eq!(renamed.name, "Production Ops");
+
+        let folder = store
+            .save_folder(&ConnectionFolder {
+                id: String::new(),
+                workspace_id: ops_ws.id.clone(),
+                parent_id: None,
+                name: "Core".to_string(),
+                sort_order: 1,
+            })
+            .expect("save folder");
+
+        let conn_a = store
+            .save_connection(&sample_connection(
+                &ops_ws.id,
+                Some(folder.id.clone()),
+                "pg-primary",
+            ))
+            .expect("save conn_a");
+
+        // Deleting folder sets folder_id = NULL without deleting connection
+        store.delete_folder(&folder.id).expect("delete folder");
+        let fetched = store.get_connection(&conn_a.id).expect("get conn_a");
+        assert_eq!(fetched.folder_id, None);
+
+        // Deleting connection returns its secret_ref for SecretStore cleanup
+        let conn_b = store
+            .save_connection(&sample_connection(&ops_ws.id, None, "pg-replica"))
+            .expect("save conn_b");
+        let removed_ref = store.delete_connection(&conn_b.id).expect("delete conn_b");
+        assert_eq!(removed_ref.as_deref(), Some("sec-ref-uuid"));
+
+        // Deleting workspace cascades remaining connections cleanly
+        store.delete_workspace(&ops_ws.id).expect("delete workspace");
+        assert!(store.list_connections(&ops_ws.id).expect("list").is_empty());
+
+        // Cannot delete the final remaining workspace
+        let err = store.delete_workspace(&default_ws.id).unwrap_err();
+        assert!(matches!(err, RiftError::Validation(_)));
+    }
+
+    #[test]
+    fn saved_queries_history_search_retention_and_preferences_work() {
+        let store = SqliteStore::open_in_memory().expect("open in-memory");
+        let ws = store.list_workspaces().expect("ws").remove(0);
+
+        let sq = store
+            .save_query(&SavedQuery {
+                id: String::new(),
+                workspace_id: ws.id.clone(),
+                connection_id: None,
+                folder_name: Some("Audit".to_string()),
+                title: "Active Users".to_string(),
+                engine: EngineKind::Postgres,
+                body: "SELECT * FROM users WHERE active = true;".to_string(),
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .expect("save query");
+        assert_eq!(store.list_saved_queries(&ws.id).expect("list").len(), 1);
+        store.delete_saved_query(&sq.id).expect("delete query");
+        assert!(store.list_saved_queries(&ws.id).expect("list").is_empty());
+
+        for idx in 1..=5 {
+            store
+                .record_query_history(
+                    &QueryHistoryEntry {
+                        id: format!("h-{idx}"),
+                        workspace_id: ws.id.clone(),
+                        connection_id: None,
+                        engine: EngineKind::Postgres,
+                        database_name: Some("app".to_string()),
+                        body: if idx == 4 {
+                            "SELECT * FROM invoices;".to_string()
+                        } else {
+                            format!("SELECT {idx};")
+                        },
+                        duration_ms: idx * 5,
+                        row_count: Some(idx),
+                        status: QueryHistoryStatus::Success,
+                        error_summary: None,
+                        executed_at: format!("2026-12-14T18:00:0{idx}Z"),
+                    },
+                    3,
+                )
+                .expect("record history");
+        }
+
+        // Retention cap kept the latest 3 entries (h-5, h-4, h-3)
+        let recent = store
+            .list_query_history(&ws.id, None, 10, 0)
+            .expect("list history");
+        assert_eq!(recent.len(), 3);
+        assert_eq!(recent[0].id, "h-5");
+
+        let filtered = store
+            .list_query_history(&ws.id, Some("invoices"), 10, 0)
+            .expect("search history");
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].id, "h-4");
+
+        store.clear_query_history(&ws.id).expect("clear history");
+        assert!(store
+            .list_query_history(&ws.id, None, 10, 0)
+            .expect("empty")
+            .is_empty());
+
+        store
+            .set_preference("ui.font_size", &serde_json::json!(14))
+            .expect("set pref");
+        assert_eq!(
+            store.get_preference("ui.font_size").expect("get pref"),
+            Some(serde_json::json!(14))
+        );
+        assert_eq!(
+            store.list_preferences().expect("list prefs").get("ui.font_size"),
+            Some(&serde_json::json!(14))
+        );
+    }
+}
