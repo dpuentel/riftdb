@@ -2,7 +2,7 @@
 | :--- | :--- |
 | **ID** | T016 |
 | **Phase** | Phase 4 — NoSQL Engines (MongoDB & Redis) |
-| **Status** | `todo` |
+| **Status** | `done` |
 | **Priority** | P1 |
 | **Dependencies** | T013, T015 |
 | **Area** | Both |
@@ -27,9 +27,9 @@ Build the MongoDB workspace experience inside RiftDB's unified IDE: switchable `
 - Schema validation rule editor (`$jsonSchema` validator wizard).
 
 ## Acceptance Criteria
-- [ ] Users can toggle between `Table`, `JSON Tree`, and `Raw EJSON` views on any MongoDB query or collection result without re-querying.
-- [ ] MQL autocomplete suggests collection names, sampled fields, and `$` operators.
-- [ ] Editing a document field or deleting a document stages the `_id`-targeted MQL mutation and previews it in `StagingDrawer` before execution.
+- [x] Users can toggle between `Table`, `JSON Tree`, and `Raw EJSON` views on any MongoDB query or collection result without re-querying.
+- [x] MQL autocomplete suggests collection names, sampled fields, and `$` operators.
+- [x] Editing a document field or deleting a document stages the `_id`-targeted MQL mutation and previews it in `StagingDrawer` before execution.
 
 ## Verification & Tests
 - Vitest tests for document flattening, `JSON Tree` expand/collapse & type rendering, MQL autocomplete suggestions, and `_id` staging preview generation.
