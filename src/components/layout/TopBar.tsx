@@ -24,11 +24,13 @@ import {
 export interface TopBarProps {
   onOpenCommandPalette: () => void;
   onOpenSettings: () => void;
+  onOpenWorkspacePortability?: () => void;
 }
 
 export function TopBar({
   onOpenCommandPalette,
   onOpenSettings,
+  onOpenWorkspacePortability,
 }: TopBarProps) {
   const workspaces = useWorkspaceStore((s) => s.workspaces);
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
@@ -131,6 +133,17 @@ export function TopBar({
                   )}
                 </DropdownMenu.Item>
               ))}
+              {onOpenWorkspacePortability && (
+                <>
+                  <DropdownMenu.Separator className="my-1 h-px bg-[var(--border-subtle)]" />
+                  <DropdownMenu.Item
+                    onSelect={onOpenWorkspacePortability}
+                    className="flex cursor-pointer items-center rounded-[var(--radius-sm)] px-2 py-1.5 text-[var(--text-secondary)] outline-none data-[highlighted]:bg-[var(--bg-surface)] data-[highlighted]:text-[var(--text-primary)]"
+                  >
+                    Export / Import Workspace...
+                  </DropdownMenu.Item>
+                </>
+              )}
             </DropdownMenu.Content>
           </DropdownMenu.Portal>
         </DropdownMenu.Root>

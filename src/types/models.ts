@@ -301,3 +301,80 @@ export interface SecretStoreStatus {
   vault_exists: boolean;
   vault_unlocked: boolean;
 }
+
+export type ExportFormat = "csv" | "json" | "ndjson" | "sql_insert";
+
+export type Int64JsonMode = "string" | "raw_number";
+
+export interface ExportOptions {
+  format: ExportFormat;
+  output_path: string;
+  csv_delimiter: string;
+  csv_include_header: boolean;
+  json_int64_mode: Int64JsonMode;
+  json_pretty: boolean;
+  sql_table_name: string;
+  sql_engine: EngineKind;
+  sql_batch_size: number;
+}
+
+export type ExportSource =
+  | {
+      kind: "table";
+      connection_id: string;
+      object_id: string;
+      sort_column: string | null;
+      sort_direction: SortDirection | null;
+      filter: string | null;
+    }
+  | {
+      kind: "query";
+      connection_id: string;
+      database: string | null;
+      query: string;
+      max_rows: number | null;
+    }
+  | {
+      kind: "rows";
+      columns: ColumnMeta[];
+      rows: CellValue[][];
+    };
+
+export interface ExportRequest {
+  export_id: string | null;
+  source: ExportSource;
+  options: ExportOptions;
+}
+
+export interface ExportProgressEvent {
+  export_id: string;
+  rows_written: number;
+  bytes_written: number;
+  done: boolean;
+  cancelled: boolean;
+}
+
+export interface ExportSummary {
+  export_id: string;
+  output_path: string;
+  rows_written: number;
+  bytes_written: number;
+  duration_ms: number;
+}
+
+export type WorkspaceImportMode =
+  | {
+      kind: "new_workspace";
+      name_override: string | null;
+    }
+  | {
+      kind: "merge_into_workspace";
+      target_workspace_id: string;
+    };
+
+export interface WorkspaceImportSummary {
+  workspace: Workspace;
+  folders_imported: number;
+  connections_imported: number;
+  saved_queries_imported: number;
+}

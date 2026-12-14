@@ -5,7 +5,12 @@ import {
   TopBar,
   WorkspacePane,
 } from "@/components/layout";
-import { CommandPalette, ConnectionModal, SettingsModal } from "@/components/modals";
+import {
+  CommandPalette,
+  ConnectionModal,
+  SettingsModal,
+  type SettingsTab,
+} from "@/components/modals";
 import { ToastContainer, TooltipProvider } from "@/components/ui";
 import { matchesChord } from "@/lib/shortcuts";
 import {
@@ -20,6 +25,7 @@ import type { ConnectionProfile } from "@/types";
 export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
   const [connectionModalOpen, setConnectionModalOpen] = useState(false);
   const [editingConnection, setEditingConnection] =
     useState<ConnectionProfile | null>(null);
@@ -109,7 +115,14 @@ export function App() {
       <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-base)] text-[var(--text-primary)]">
         <TopBar
           onOpenCommandPalette={() => setPaletteOpen(true)}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenSettings={() => {
+            setSettingsTab("appearance");
+            setSettingsOpen(true);
+          }}
+          onOpenWorkspacePortability={() => {
+            setSettingsTab("workspaces");
+            setSettingsOpen(true);
+          }}
         />
 
         <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -132,7 +145,14 @@ export function App() {
         <CommandPalette
           open={paletteOpen}
           onOpenChange={setPaletteOpen}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenSettings={() => {
+            setSettingsTab("appearance");
+            setSettingsOpen(true);
+          }}
+          onOpenWorkspacePortability={() => {
+            setSettingsTab("workspaces");
+            setSettingsOpen(true);
+          }}
           onNewConnection={() => {
             setEditingConnection(null);
             setConnectionModalOpen(true);
@@ -143,7 +163,11 @@ export function App() {
           onOpenChange={setConnectionModalOpen}
           initialConnection={editingConnection}
         />
-        <SettingsModal open={settingsOpen} onOpenChange={setSettingsOpen} />
+        <SettingsModal
+          open={settingsOpen}
+          onOpenChange={setSettingsOpen}
+          initialTab={settingsTab}
+        />
         <ToastContainer />
       </div>
     </TooltipProvider>

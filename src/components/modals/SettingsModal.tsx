@@ -1,8 +1,16 @@
-import { RotateCcw } from "lucide-react";
-import { useState } from "react";
+import {
+  Copy,
+  Download,
+  FileUp,
+  RotateCcw,
+  ShieldCheck,
+  Upload,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { ResizableDialog } from "@/components/ui/ResizableDialog";
+import { copyTextToClipboard } from "@/lib/formatters";
 import {
   eventToChord,
   findShortcutConflict,
@@ -11,20 +19,33 @@ import {
   type ShortcutActionId,
 } from "@/lib/shortcuts";
 import {
+  exportWorkspaceBundle,
+  isTauriRuntime,
+  pickOpenPath,
+  pickSavePath,
+  RiftIpcError,
+} from "@/lib/tauri";
+import {
   useSettingsStore,
   useToastStore,
+  useWorkspaceStore,
   type ThemePreference,
 } from "@/stores";
+
+export type SettingsTab = "appearance" | "execution" | "shortcuts" | "workspaces";
 
 export interface SettingsModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  initialTab?: SettingsTab;
 }
 
-type SettingsTab = "appearance" | "execution" | "shortcuts";
-
-export function SettingsModal({ open, onOpenChange }: SettingsModalProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>("appearance");
+export function SettingsModal({
+  open,
+  onOpenChange,
+  initialTab = "appearance",
+}: SettingsModalProps) {
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [recordingId, setRecordingId] = useState<ShortcutActionId | null>(null);
 
   const theme = useSettingsStore((s) => s.theme);
@@ -41,6 +62,25 @@ export function SettingsModal({ open, onOpenChange }: SettingsModalProps) {
   const setShortcut = useSettingsStore((s) => s.setShortcut);
   const resetShortcuts = useSettingsStore((s) => s.resetShortcuts);
   const pushToast = useToastStore((s) => s.pushToast);
+
+  const workspaces = useWorkspaceStore((s) => s.workspaces);
+  const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
+  const importWorkspace = useWorkspaceStore((s) => s.importWorkspace);
+
+  const [exportWorkspaceId, setExportWorkspaceId] = useState<string>("");
+  const [importMode, setImportMode] = useState<"new" | "merge">("new");
+  const [nameOverride, setNameOverride] = useState<string>("");
+  const [importJsonText, setImportJsonText] = useState<string>("");
+  const [importPath, setImportPath] = useState<string | null>(null);
+  const [portabilityBusy, setPortabilityBusy] = useState<boolean>(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (open) {
+      setActiveTab(initialTab);
+      setExportWorkspaceId(activeWorkspaceId ?? workspaces[0]?.id ?? "");
+    }
+  }, [open, initialTab, activeWorkspaceId, workspaces]);
 
   const handleShortcutRecord = (
     actionId: ShortcutActionId,
@@ -70,13 +110,184 @@ export function SettingsModal({ open, onOpenChange }: SettingsModalProps) {
     setRecordingId(null);
   };
 
+  const handleExportWorkspaceFile = async () => {
+    const targetId = exportWorkspaceId || activeWorkspaceId || workspaces[0]?.id;
+    if (!targetId) return;
+    const ws = workspaces.find((w) => w.id === targetId);
+    const defaultFileName = `${
+      (ws?.name ?? "workspace")
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, "-") || "workspace"
+    }.riftdb.json`;
+
+    setPortabilityBusy(true);
+    try {
+      let outputPath: string | null = null;
+      if (isTauriRuntime()) {
+        outputPath = await pickSavePath({
+          title: "Export Sanitized Workspace JSON",
+          defaultPath: defaultFileName,
+          filters: [{ name: "RiftDB Workspace JSON", extensions: ["json"] }],
+        });
+        if (!outputPath) {
+          return;
+        }
+      }
+
+      const json = await exportWorkspaceBundle(targetId, outputPath);
+      if (
+        !isTauriRuntime() &&
+        typeof document !== "undefined" &&
+        typeof URL.createObjectURL === "function"
+      ) {
+        const blob = new Blob([json], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = defaultFileName;
+        anchor.click();
+        URL.revokeObjectURL(url);
+      }
+
+      pushToast({
+        variant: "success",
+        title: "Workspace exported",
+        description: outputPath
+          ? `Sanitized bundle saved to ${outputPath} (zero secrets included).`
+          : `Sanitized JSON exported for "${ws?.name ?? targetId}" (zero secrets included).`,
+      });
+    } catch (err) {
+      pushToast({
+        variant: "error",
+        title: "Workspace export failed",
+        description:
+          err instanceof RiftIpcError
+            ? err.payload.message
+            : err instanceof Error
+              ? err.message
+              : String(err),
+      });
+    } finally {
+      setPortabilityBusy(false);
+    }
+  };
+
+  const handleCopyWorkspaceJson = async () => {
+    const targetId = exportWorkspaceId || activeWorkspaceId || workspaces[0]?.id;
+    if (!targetId) return;
+    setPortabilityBusy(true);
+    try {
+      const json = await exportWorkspaceBundle(targetId, null);
+      const copied = await copyTextToClipboard(json);
+      setImportJsonText(json);
+      pushToast({
+        variant: copied ? "success" : "info",
+        title: copied
+          ? "Copied sanitized workspace JSON"
+          : "Generated sanitized workspace JSON",
+        description:
+          "All passwords, SSH keys, passphrases, and secret refs stripped.",
+      });
+    } catch (err) {
+      pushToast({
+        variant: "error",
+        title: "Workspace export failed",
+        description:
+          err instanceof RiftIpcError
+            ? err.payload.message
+            : err instanceof Error
+              ? err.message
+              : String(err),
+      });
+    } finally {
+      setPortabilityBusy(false);
+    }
+  };
+
+  const handlePickImportFile = async () => {
+    if (isTauriRuntime()) {
+      const selected = await pickOpenPath({
+        title: "Import Workspace JSON",
+        filters: [{ name: "RiftDB Workspace JSON", extensions: ["json"] }],
+      });
+      if (selected) {
+        setImportPath(selected);
+      }
+      return;
+    }
+    fileInputRef.current?.click();
+  };
+
+  const handleBrowserFileSelected = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    setImportPath(null);
+    setImportJsonText(text);
+    e.target.value = "";
+  };
+
+  const handleImportWorkspace = async () => {
+    const mergeTarget = activeWorkspaceId ?? workspaces[0]?.id;
+    if (importMode === "merge" && !mergeTarget) {
+      pushToast({
+        variant: "warning",
+        title: "No active workspace",
+        description: "Select or create a workspace before merging.",
+      });
+      return;
+    }
+
+    setPortabilityBusy(true);
+    try {
+      const summary = await importWorkspace({
+        jsonContent: importPath ? null : importJsonText,
+        inputPath: importPath,
+        mode:
+          importMode === "new"
+            ? {
+                kind: "new_workspace",
+                name_override: nameOverride.trim() || null,
+              }
+            : {
+                kind: "merge_into_workspace",
+                target_workspace_id: mergeTarget ?? "",
+              },
+      });
+      setImportPath(null);
+      setImportJsonText("");
+      setNameOverride("");
+      pushToast({
+        variant: "success",
+        title: `Imported into "${summary.workspace.name}"`,
+        description: `${summary.connections_imported} connection(s), ${summary.folders_imported} folder(s), and ${summary.saved_queries_imported} saved quer${summary.saved_queries_imported === 1 ? "y" : "ies"} added. Credentials must be re-entered on first connect.`,
+      });
+    } catch (err) {
+      pushToast({
+        variant: "error",
+        title: "Workspace import failed",
+        description:
+          err instanceof RiftIpcError
+            ? err.payload.message
+            : err instanceof Error
+              ? err.message
+              : String(err),
+      });
+    } finally {
+      setPortabilityBusy(false);
+    }
+  };
+
   return (
     <ResizableDialog
       modalId="settings-modal"
       open={open}
       onOpenChange={onOpenChange}
       heading="Settings"
-      description="Customize RiftDB appearance, execution safety limits, and keyboard shortcuts."
+      description="Customize RiftDB appearance, execution safety limits, keyboard shortcuts, and workspace portability."
       defaultWidth={640}
       defaultHeight={480}
     >
@@ -87,6 +298,7 @@ export function SettingsModal({ open, onOpenChange }: SettingsModalProps) {
               ["appearance", "Appearance"],
               ["execution", "Execution"],
               ["shortcuts", "Shortcuts"],
+              ["workspaces", "Workspaces"],
             ] as const
           ).map(([id, label]) => (
             <Button
@@ -280,6 +492,151 @@ export function SettingsModal({ open, onOpenChange }: SettingsModalProps) {
                   </div>
                 );
               })}
+            </div>
+          </div>
+        )}
+
+        {activeTab === "workspaces" && (
+          <div className="space-y-4 text-xs">
+            <div className="flex items-start gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2.5 text-[11px] text-[var(--text-secondary)]">
+              <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />
+              <span>
+                Sanitized portability (
+                <code className="font-mono">riftdb.workspace.v1</code>): exports
+                omit all passwords, SSH keys, passphrases, TLS client keys, and
+                secret references.
+              </span>
+            </div>
+
+            {/* Export Workspace */}
+            <div className="space-y-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3">
+              <div className="font-medium text-[var(--text-primary)]">
+                Export Workspace JSON
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="Workspace to export"
+                  value={exportWorkspaceId}
+                  onChange={(e) => setExportWorkspaceId(e.target.value)}
+                  className="h-7 min-w-48 flex-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)]"
+                >
+                  {workspaces.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name}
+                    </option>
+                  ))}
+                </select>
+
+                <Button
+                  type="button"
+                  variant="default"
+                  size="xs"
+                  disabled={portabilityBusy}
+                  onClick={() => void handleCopyWorkspaceJson()}
+                >
+                  <Copy className="h-3 w-3" />
+                  Copy Sanitized JSON
+                </Button>
+
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="xs"
+                  disabled={portabilityBusy}
+                  onClick={() => void handleExportWorkspaceFile()}
+                >
+                  <Download className="h-3 w-3" />
+                  Export JSON File
+                </Button>
+              </div>
+            </div>
+
+            {/* Import Workspace */}
+            <div className="space-y-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3">
+              <div className="flex items-center justify-between">
+                <span className="font-medium text-[var(--text-primary)]">
+                  Import Workspace JSON
+                </span>
+                <div className="flex items-center gap-1">
+                  <Button
+                    type="button"
+                    variant={importMode === "new" ? "primary" : "default"}
+                    size="xs"
+                    onClick={() => setImportMode("new")}
+                  >
+                    New Workspace
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={importMode === "merge" ? "primary" : "default"}
+                    size="xs"
+                    onClick={() => setImportMode("merge")}
+                  >
+                    Merge into Active
+                  </Button>
+                </div>
+              </div>
+
+              {importMode === "new" && (
+                <Input
+                  aria-label="Imported workspace name override"
+                  value={nameOverride}
+                  onChange={(e) => setNameOverride(e.target.value)}
+                  placeholder="Optional workspace name override"
+                />
+              )}
+
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="default"
+                  size="xs"
+                  disabled={portabilityBusy}
+                  onClick={() => void handlePickImportFile()}
+                >
+                  <FileUp className="h-3 w-3" />
+                  Load JSON File
+                </Button>
+                {importPath && (
+                  <span className="truncate font-mono text-[11px] text-[var(--text-secondary)]">
+                    {importPath}
+                  </span>
+                )}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  className="hidden"
+                  onChange={(e) => void handleBrowserFileSelected(e)}
+                />
+              </div>
+
+              <textarea
+                aria-label="Workspace JSON bundle"
+                value={importJsonText}
+                onChange={(e) => {
+                  setImportPath(null);
+                  setImportJsonText(e.target.value);
+                }}
+                rows={5}
+                placeholder='Paste "riftdb.workspace.v1" JSON here or load a file above...'
+                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[11px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+              />
+
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="xs"
+                  disabled={
+                    portabilityBusy || (!importPath && !importJsonText.trim())
+                  }
+                  onClick={() => void handleImportWorkspace()}
+                >
+                  <Upload className="h-3 w-3" />
+                  Import Workspace
+                </Button>
+              </div>
             </div>
           </div>
         )}

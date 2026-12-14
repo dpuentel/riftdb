@@ -1,4 +1,5 @@
 pub mod migrations;
+pub mod portability;
 
 use std::collections::HashMap;
 use std::path::Path;

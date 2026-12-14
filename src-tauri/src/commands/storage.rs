@@ -1,15 +1,18 @@
 use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
 
 use secrecy::SecretString;
 use serde::Deserialize;
 use tauri::State;
 
-use crate::error::RiftResult;
+use crate::error::{RiftError, RiftResult};
 use crate::models::{
     ConnectionFolder, ConnectionProfile, QueryHistoryEntry, SavedQuery, Workspace,
 };
 use crate::secrets::SecretBundle;
 use crate::state::AppState;
+use crate::storage::portability::{WorkspaceImportMode, WorkspaceImportSummary};
 
 #[derive(Deserialize)]
 pub struct SaveConnectionPayload {
@@ -157,4 +160,51 @@ pub fn set_preference(
     value: serde_json::Value,
 ) -> RiftResult<()> {
     state.store.set_preference(&key, &value)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn export_workspace_bundle(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    output_path: Option<String>,
+) -> RiftResult<String> {
+    let json = state.store.export_workspace_json(&workspace_id)?;
+    if let Some(path_str) = output_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let out_path = Path::new(path_str);
+        if let Some(parent) = out_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| {
+                    RiftError::Storage(format!("Failed creating workspace export directory: {e}"))
+                })?;
+            }
+        }
+        fs::write(out_path, json.as_bytes()).map_err(|e| {
+            RiftError::Storage(format!("Failed writing workspace bundle file: {e}"))
+        })?;
+    }
+    Ok(json)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn import_workspace_bundle(
+    state: State<'_, AppState>,
+    json_content: Option<String>,
+    input_path: Option<String>,
+    mode: WorkspaceImportMode,
+) -> RiftResult<WorkspaceImportSummary> {
+    let raw_json = if let Some(path_str) =
+        input_path.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    {
+        fs::read_to_string(path_str).map_err(|e| {
+            RiftError::Storage(format!("Failed reading workspace bundle file: {e}"))
+        })?
+    } else if let Some(content) = json_content.filter(|s| !s.trim().is_empty()) {
+        content
+    } else {
+        return Err(RiftError::Validation(
+            "Provide workspace JSON content or an input file path.".to_string(),
+        ));
+    };
+
+    state.store.import_workspace_json(&raw_json, mode)
 }

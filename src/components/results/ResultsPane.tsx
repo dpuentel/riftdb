@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Download,
   Lock,
   PanelRight,
   X,
@@ -48,6 +49,7 @@ export interface ResultsPaneProps {
   sortColumn?: string | null;
   sortDirection?: SortDirection | null;
   onSort?: (columnName: string) => void;
+  onExport?: () => void;
   pagination?: TablePaginationState;
   staging?: DataGridStagingProps;
 }
@@ -65,6 +67,7 @@ export function ResultsPane({
   sortColumn = null,
   sortDirection = null,
   onSort,
+  onExport,
   pagination,
   staging,
 }: ResultsPaneProps) {
@@ -248,6 +251,18 @@ export function ResultsPane({
                   </DropdownMenu.Content>
                 </DropdownMenu.Portal>
               </DropdownMenu.Root>
+
+              {onExport && (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={onExport}
+                  aria-label="Export dataset"
+                >
+                  <Download className="h-3 w-3" />
+                  Export
+                </Button>
+              )}
 
               <Button
                 variant={inspectorOpen ? "default" : "ghost"}

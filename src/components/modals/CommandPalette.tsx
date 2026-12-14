@@ -17,6 +17,7 @@ export interface CommandPaletteProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onOpenSettings: () => void;
+  onOpenWorkspacePortability?: () => void;
   onNewConnection: () => void;
 }
 
@@ -24,6 +25,7 @@ export function CommandPalette({
   open,
   onOpenChange,
   onOpenSettings,
+  onOpenWorkspacePortability,
   onNewConnection,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
@@ -72,6 +74,16 @@ export function CommandPalette({
         shortcutAction: "settings.open",
         onSelect: () => onOpenSettings(),
       },
+      ...(onOpenWorkspacePortability
+        ? [
+            {
+              id: "action.workspace-portability",
+              group: "Actions" as const,
+              label: "Export / Import Workspace JSON",
+              onSelect: () => onOpenWorkspacePortability(),
+            },
+          ]
+        : []),
     ];
 
     const connItems: CommandPaletteItem[] = connections.map((c) => ({
@@ -103,6 +115,7 @@ export function CommandPalette({
     toggleSidebar,
     toggleTheme,
     onOpenSettings,
+    onOpenWorkspacePortability,
     onNewConnection,
   ]);
 

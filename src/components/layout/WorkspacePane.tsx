@@ -19,7 +19,11 @@ import {
   QueryEditor,
   type QueryEditorHandle,
 } from "@/components/editor";
-import { DestructiveGuardModal, SaveQueryModal } from "@/components/modals";
+import {
+  DestructiveGuardModal,
+  ExportModal,
+  SaveQueryModal,
+} from "@/components/modals";
 import { ResultsPane, StructureView } from "@/components/results";
 import { StagingDrawer } from "@/components/staging";
 import { EngineBadge, EnvBadge } from "@/components/ui/Badges";
@@ -79,6 +83,7 @@ export function WorkspacePane() {
 
   const [historyOpen, setHistoryOpen] = useState(false);
   const [saveModalOpen, setSaveModalOpen] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
   const [destructivePrompt, setDestructivePrompt] = useState<{
     sqlText: string;
     statementHash: string;
@@ -413,6 +418,7 @@ export function WorkspacePane() {
               sortColumn={activeTab.tableSortColumn}
               sortDirection={activeTab.tableSortDirection}
               onSort={handleSortColumn}
+              onExport={() => setExportModalOpen(true)}
               staging={{
                 editable,
                 lockReason,
@@ -465,6 +471,25 @@ export function WorkspacePane() {
             />
           )}
         </div>
+
+        <ExportModal
+          open={exportModalOpen}
+          onOpenChange={setExportModalOpen}
+          defaultTableName={qualifiedTable}
+          engine={activeTab.engine}
+          columns={activeTab.tableResult?.columns ?? []}
+          rows={activeTab.tableResult?.rows ?? []}
+          tableSource={
+            activeTab.connectionId && activeTab.objectId
+              ? {
+                  connectionId: activeTab.connectionId,
+                  objectId: activeTab.objectId,
+                  sortColumn: activeTab.tableSortColumn,
+                  sortDirection: activeTab.tableSortDirection,
+                }
+              : null
+          }
+        />
       </main>
     );
   }
@@ -711,6 +736,7 @@ export function WorkspacePane() {
           error={activeTab.lastError}
           engine={activeConnection?.engine ?? null}
           tableName={activeTab.title}
+          onExport={() => setExportModalOpen(true)}
         />
       </div>
 
@@ -748,6 +774,30 @@ export function WorkspacePane() {
             );
           }
         }}
+      />
+
+      <ExportModal
+        open={exportModalOpen}
+        onOpenChange={setExportModalOpen}
+        defaultTableName={activeTab.title}
+        engine={activeConnection?.engine ?? null}
+        columns={
+          activeTab.lastResponse?.results[activeTab.activeResultIndex]
+            ?.columns ?? []
+        }
+        rows={
+          activeTab.lastResponse?.results[activeTab.activeResultIndex]?.rows ??
+          []
+        }
+        querySource={
+          activeTab.connectionId && activeTab.query.trim()
+            ? {
+                connectionId: activeTab.connectionId,
+                database: activeTab.database,
+                query: activeTab.query,
+              }
+            : null
+        }
       />
     </main>
   );

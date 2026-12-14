@@ -4,6 +4,7 @@ import {
   createWorkspace,
   deleteConnection,
   deleteSavedQuery,
+  importWorkspaceBundle,
   listConnections,
   listFolders,
   listQueryHistory,
@@ -21,6 +22,8 @@ import type {
   SavedQuery,
   SchemaNode,
   Workspace,
+  WorkspaceImportMode,
+  WorkspaceImportSummary,
 } from "@/types";
 
 export function schemaCacheKey(
@@ -65,6 +68,11 @@ interface WorkspaceState {
   clearWorkspaceHistory: () => Promise<void>;
   saveWorkspaceQuery: (query: SavedQuery) => Promise<SavedQuery>;
   removeWorkspaceQuery: (queryId: string) => Promise<void>;
+  importWorkspace: (params: {
+    jsonContent?: string | null;
+    inputPath?: string | null;
+    mode: WorkspaceImportMode;
+  }) => Promise<WorkspaceImportSummary>;
 }
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
@@ -221,5 +229,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set((state) => ({
       savedQueries: state.savedQueries.filter((q) => q.id !== queryId),
     }));
+  },
+
+  importWorkspace: async (params) => {
+    const summary = await importWorkspaceBundle(params);
+    const workspaces = await listWorkspaces();
+    set({ workspaces });
+    await get().selectWorkspace(summary.workspace.id);
+    return summary;
   },
 }));

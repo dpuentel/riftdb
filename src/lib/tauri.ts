@@ -1,11 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type {
   AppHealth,
   CellValue,
   ConnectionFolder,
   ConnectionProfile,
   EngineKind,
+  ExportProgressEvent,
+  ExportRequest,
+  ExportSummary,
   QueryExecutionRequest,
   QueryExecutionResponse,
   QueryHistoryEntry,
@@ -20,6 +24,8 @@ import type {
   TablePageRequest,
   TableStructure,
   Workspace,
+  WorkspaceImportMode,
+  WorkspaceImportSummary,
 } from "@/types";
 
 export class RiftIpcError extends Error {
@@ -87,6 +93,7 @@ interface MockState {
   history: QueryHistoryEntry[];
   preferences: Record<string, unknown>;
   cancelledQueryIds: Set<string>;
+  cancelledExportIds: Set<string>;
   vault: {
     backend: "os_keychain" | "encrypted_vault";
     exists: boolean;
@@ -292,6 +299,7 @@ function createInitialMockState(): MockState {
     history: [],
     preferences: {},
     cancelledQueryIds: new Set<string>(),
+    cancelledExportIds: new Set<string>(),
     vault: {
       backend: "os_keychain",
       exists: false,
@@ -302,9 +310,11 @@ function createInitialMockState(): MockState {
 }
 
 let mockState: MockState = createInitialMockState();
+const mockExportProgressListeners = new Set<(ev: ExportProgressEvent) => void>();
 
 export function __resetMockBackend(): void {
   mockState = createInitialMockState();
+  mockExportProgressListeners.clear();
 }
 
 function mockEngineVersion(engine: EngineKind): string {
@@ -1574,4 +1584,452 @@ export async function listenToEvent<T>(
     return unlisten;
   }
   return () => {};
+}
+
+export interface DialogFilter {
+  name: string;
+  extensions: string[];
+}
+
+export async function pickSavePath(options: {
+  title?: string;
+  defaultPath?: string;
+  filters?: DialogFilter[];
+}): Promise<string | null> {
+  if (isTauriRuntime()) {
+    return saveDialog({
+      title: options.title,
+      defaultPath: options.defaultPath,
+      filters: options.filters,
+    });
+  }
+  return options.defaultPath ?? "export.csv";
+}
+
+export async function pickOpenPath(options: {
+  title?: string;
+  filters?: DialogFilter[];
+}): Promise<string | null> {
+  if (isTauriRuntime()) {
+    const selected = await openDialog({
+      title: options.title,
+      multiple: false,
+      directory: false,
+      filters: options.filters,
+    });
+    return typeof selected === "string" ? selected : null;
+  }
+  return null;
+}
+
+export async function onExportProgress(
+  handler: (event: ExportProgressEvent) => void,
+): Promise<() => void> {
+  if (isTauriRuntime()) {
+    return listenToEvent<ExportProgressEvent>("export:progress", handler);
+  }
+  mockExportProgressListeners.add(handler);
+  return () => {
+    mockExportProgressListeners.delete(handler);
+  };
+}
+
+function emitMockExportProgress(ev: ExportProgressEvent): void {
+  for (const listener of mockExportProgressListeners) {
+    listener(ev);
+  }
+}
+
+export async function exportDataset(
+  request: ExportRequest,
+): Promise<ExportSummary> {
+  if (isTauriRuntime()) {
+    return callTauri<ExportSummary>("export_dataset", { request });
+  }
+
+  const outputPath = request.options.output_path.trim();
+  if (!outputPath) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "Output file path cannot be empty.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+
+  const exportId = request.export_id?.trim() || `exp-${Date.now()}`;
+  let rowsCount = 0;
+
+  if (request.source.kind === "rows") {
+    rowsCount = request.source.rows.length;
+  } else if (request.source.kind === "table") {
+    const page = await fetchTablePage({
+      connection_id: request.source.connection_id,
+      object_id: request.source.object_id,
+      page: 0,
+      page_size: 1000,
+      sort_column: request.source.sort_column,
+      sort_direction: request.source.sort_direction,
+      filter: request.source.filter,
+    });
+    rowsCount = page.rows.length;
+  } else {
+    const resp = await executeQuery({
+      connection_id: request.source.connection_id,
+      database: request.source.database,
+      query: request.source.query,
+      max_rows: request.source.max_rows ?? 10000,
+      query_id: `export-q-${exportId}`,
+      confirmed_destructive_hash: null,
+    });
+    rowsCount = resp.results[0]?.rows.length ?? 0;
+  }
+
+  emitMockExportProgress({
+    export_id: exportId,
+    rows_written: Math.max(1, Math.floor(rowsCount / 2)),
+    bytes_written: Math.max(64, rowsCount * 32),
+    done: false,
+    cancelled: false,
+  });
+
+  if (mockState.cancelledExportIds.has(exportId)) {
+    mockState.cancelledExportIds.delete(exportId);
+    emitMockExportProgress({
+      export_id: exportId,
+      rows_written: 0,
+      bytes_written: 0,
+      done: true,
+      cancelled: true,
+    });
+    throw new RiftIpcError({
+      code: "QUERY_CANCELLED",
+      message: "Export cancelled by user.",
+      retryable: true,
+      statement_hash: null,
+    });
+  }
+
+  const bytesWritten = Math.max(2, rowsCount * 64);
+  emitMockExportProgress({
+    export_id: exportId,
+    rows_written: rowsCount,
+    bytes_written: bytesWritten,
+    done: true,
+    cancelled: false,
+  });
+
+  return {
+    export_id: exportId,
+    output_path: outputPath,
+    rows_written: rowsCount,
+    bytes_written: bytesWritten,
+    duration_ms: 8,
+  };
+}
+
+export async function cancelExport(exportId: string): Promise<boolean> {
+  if (isTauriRuntime()) {
+    return callTauri<boolean>("cancel_export", { export_id: exportId });
+  }
+  mockState.cancelledExportIds.add(exportId);
+  return true;
+}
+
+const WORKSPACE_BUNDLE_SCHEMA = "riftdb.workspace.v1";
+const SENSITIVE_OPTION_KEYS = [
+  "password",
+  "secret",
+  "secret_ref",
+  "token",
+  "private_key",
+  "passphrase",
+  "client_key",
+];
+
+function sanitizeMockOptions(val: unknown): Record<string, unknown> {
+  if (!val || typeof val !== "object" || Array.isArray(val)) return {};
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(val)) {
+    const lower = k.toLowerCase();
+    if (SENSITIVE_OPTION_KEYS.some((s) => lower.includes(s))) continue;
+    clean[k] = v;
+  }
+  return clean;
+}
+
+export async function exportWorkspaceBundle(
+  workspaceId: string,
+  outputPath: string | null = null,
+): Promise<string> {
+  if (isTauriRuntime()) {
+    return callTauri<string>("export_workspace_bundle", {
+      workspace_id: workspaceId,
+      output_path: outputPath,
+    });
+  }
+
+  const ws = mockState.workspaces.find((w) => w.id === workspaceId);
+  if (!ws) {
+    throw new RiftIpcError({
+      code: "NOT_FOUND",
+      message: `Workspace '${workspaceId}' not found.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+
+  const folders = mockState.folders
+    .filter((f) => f.workspace_id === workspaceId)
+    .map((f) => ({
+      id: f.id,
+      parent_id: f.parent_id,
+      name: f.name,
+      sort_order: f.sort_order,
+    }));
+
+  const connections = mockState.connections
+    .filter((c) => c.workspace_id === workspaceId)
+    .map((c) => ({
+      id: c.id,
+      folder_id: c.folder_id,
+      name: c.name,
+      engine: c.engine,
+      environment: c.environment,
+      host: c.host,
+      port: c.port,
+      database_name: c.database_name,
+      username: c.username,
+      tls: {
+        mode: c.tls.mode,
+        ca_cert_path: c.tls.ca_cert_path,
+        client_cert_path: c.tls.client_cert_path,
+      },
+      ssh: {
+        enabled: c.ssh.enabled,
+        host: c.ssh.host,
+        port: c.ssh.port,
+        username: c.ssh.username,
+        auth_method: c.ssh.auth_method,
+        private_key_path: c.ssh.private_key_path,
+        known_host_fingerprint: c.ssh.known_host_fingerprint,
+      },
+      read_only: c.read_only,
+      options: sanitizeMockOptions(c.options),
+      sort_order: c.sort_order,
+    }));
+
+  const saved_queries = mockState.savedQueries
+    .filter((q) => q.workspace_id === workspaceId)
+    .map((q) => ({
+      id: q.id,
+      connection_id: q.connection_id,
+      folder_name: q.folder_name,
+      title: q.title,
+      engine: q.engine,
+      body: q.body,
+    }));
+
+  return JSON.stringify(
+    {
+      schema_version: WORKSPACE_BUNDLE_SCHEMA,
+      exported_at: NOW,
+      workspace: { name: ws.name },
+      folders,
+      connections,
+      saved_queries,
+    },
+    null,
+    2,
+  );
+}
+
+export async function importWorkspaceBundle(params: {
+  jsonContent?: string | null;
+  inputPath?: string | null;
+  mode: WorkspaceImportMode;
+}): Promise<WorkspaceImportSummary> {
+  if (isTauriRuntime()) {
+    return callTauri<WorkspaceImportSummary>("import_workspace_bundle", {
+      json_content: params.jsonContent ?? null,
+      input_path: params.inputPath ?? null,
+      mode: params.mode,
+    });
+  }
+
+  if (!params.jsonContent?.trim()) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "Provide workspace JSON content or an input file path.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+
+  let parsed: {
+    schema_version?: string;
+    workspace?: { name?: string };
+    folders?: Array<{
+      id: string;
+      parent_id: string | null;
+      name: string;
+      sort_order: number;
+    }>;
+    connections?: Array<{
+      id: string;
+      folder_id: string | null;
+      name: string;
+      engine: EngineKind;
+      environment: ConnectionProfile["environment"];
+      host: string;
+      port: number;
+      database_name: string | null;
+      username: string | null;
+      tls: {
+        mode: ConnectionProfile["tls"]["mode"];
+        ca_cert_path: string | null;
+        client_cert_path: string | null;
+      };
+      ssh: ConnectionProfile["ssh"];
+      read_only: boolean;
+      options: Record<string, unknown>;
+      sort_order: number;
+    }>;
+    saved_queries?: Array<{
+      id: string;
+      connection_id: string | null;
+      folder_name: string | null;
+      title: string;
+      engine: EngineKind;
+      body: string;
+    }>;
+  };
+
+  try {
+    parsed = JSON.parse(params.jsonContent) as typeof parsed;
+  } catch (err) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: `Invalid workspace bundle JSON: ${err instanceof Error ? err.message : String(err)}`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+
+  if (parsed.schema_version !== WORKSPACE_BUNDLE_SCHEMA) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: `Unsupported workspace schema '${parsed.schema_version ?? "unknown"}'. Expected '${WORKSPACE_BUNDLE_SCHEMA}'.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+
+  let targetWs: Workspace;
+  if (params.mode.kind === "new_workspace") {
+    const baseName =
+      params.mode.name_override?.trim() ||
+      parsed.workspace?.name?.trim() ||
+      "Imported Workspace";
+    const exists = mockState.workspaces.some(
+      (w) => w.name.toLowerCase() === baseName.toLowerCase(),
+    );
+    const finalName = exists ? `${baseName} (Imported)` : baseName;
+    targetWs = {
+      id: `ws-imp-${mockState.workspaces.length + 1}-${Date.now()}`,
+      name: finalName,
+      created_at: NOW,
+      updated_at: NOW,
+    };
+    mockState.workspaces.push(targetWs);
+  } else {
+    const existing = mockState.workspaces.find(
+      (w) =>
+        params.mode.kind === "merge_into_workspace" &&
+        w.id === params.mode.target_workspace_id,
+    );
+    if (!existing) {
+      throw new RiftIpcError({
+        code: "NOT_FOUND",
+        message: "Target workspace not found.",
+        retryable: false,
+        statement_hash: null,
+      });
+    }
+    targetWs = existing;
+  }
+
+  const folderIdMap = new Map<string, string>();
+  let foldersImported = 0;
+  for (const f of parsed.folders ?? []) {
+    const newId = `folder-imp-${mockState.folders.length + foldersImported + 1}-${Date.now()}`;
+    folderIdMap.set(f.id, newId);
+    mockState.folders.push({
+      id: newId,
+      workspace_id: targetWs.id,
+      parent_id: f.parent_id ? (folderIdMap.get(f.parent_id) ?? null) : null,
+      name: f.name,
+      sort_order: f.sort_order,
+    });
+    foldersImported += 1;
+  }
+
+  const connIdMap = new Map<string, string>();
+  let connectionsImported = 0;
+  for (const c of parsed.connections ?? []) {
+    const newId = `conn-imp-${mockState.connections.length + connectionsImported + 1}-${Date.now()}`;
+    connIdMap.set(c.id, newId);
+    mockState.connections.push({
+      id: newId,
+      workspace_id: targetWs.id,
+      folder_id: c.folder_id ? (folderIdMap.get(c.folder_id) ?? null) : null,
+      name: c.name,
+      engine: c.engine,
+      environment: c.environment,
+      host: c.host,
+      port: c.port,
+      database_name: c.database_name,
+      username: c.username,
+      tls: {
+        mode: c.tls.mode,
+        ca_cert_path: c.tls.ca_cert_path,
+        client_cert_path: c.tls.client_cert_path,
+        has_client_key: false,
+      },
+      ssh: structuredClone(c.ssh),
+      read_only: c.read_only,
+      secret_ref: null,
+      options: sanitizeMockOptions(c.options),
+      sort_order: c.sort_order,
+      created_at: NOW,
+      updated_at: NOW,
+    });
+    connectionsImported += 1;
+  }
+
+  let savedQueriesImported = 0;
+  for (const sq of parsed.saved_queries ?? []) {
+    const newId = `sq-imp-${mockState.savedQueries.length + savedQueriesImported + 1}-${Date.now()}`;
+    mockState.savedQueries.unshift({
+      id: newId,
+      workspace_id: targetWs.id,
+      connection_id: sq.connection_id
+        ? (connIdMap.get(sq.connection_id) ?? null)
+        : null,
+      folder_name: sq.folder_name,
+      title: sq.title,
+      engine: sq.engine,
+      body: sq.body,
+      created_at: NOW,
+      updated_at: NOW,
+    });
+    savedQueriesImported += 1;
+  }
+
+  return {
+    workspace: structuredClone(targetWs),
+    folders_imported: foldersImported,
+    connections_imported: connectionsImported,
+    saved_queries_imported: savedQueriesImported,
+  };
 }

@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod drivers;
 pub mod error;
+pub mod export;
 pub mod models;
 pub mod net;
 pub mod safety;
@@ -14,6 +15,7 @@ use tauri::Manager;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let store = storage::SqliteStore::open(&data_dir.join("riftdb.sqlite"))?;
@@ -40,6 +42,8 @@ pub fn run() {
             commands::storage::clear_query_history,
             commands::storage::get_preferences,
             commands::storage::set_preference,
+            commands::storage::export_workspace_bundle,
+            commands::storage::import_workspace_bundle,
             commands::secrets::get_secret_store_status,
             commands::secrets::enable_encrypted_vault,
             commands::secrets::unlock_encrypted_vault,
@@ -54,6 +58,8 @@ pub fn run() {
             commands::query::disconnect_connection,
             commands::query::preview_staged_changes,
             commands::query::apply_staged_changes,
+            commands::export::export_dataset,
+            commands::export::cancel_export,
         ])
         .run(tauri::generate_context!())
         .expect("error while running RiftDB Tauri application");
