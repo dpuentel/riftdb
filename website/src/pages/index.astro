@@ -1,0 +1,767 @@
+---
+import fs from "node:fs";
+import path from "node:path";
+import "@fontsource-variable/inter";
+import "@fontsource-variable/jetbrains-mono";
+
+interface SiteMeta {
+  name: string;
+  version: string;
+  repo: string;
+  repositoryUrl: string;
+  releasesUrl: string;
+  latestReleaseApi: string;
+}
+
+const fallbackMeta: SiteMeta = {
+  name: "RiftDB",
+  version: "0.1.0",
+  repo: "dpuentel/riftdb",
+  repositoryUrl: "https://github.com/dpuentel/riftdb",
+  releasesUrl: "https://github.com/dpuentel/riftdb/releases",
+  latestReleaseApi:
+    "https://api.github.com/repos/dpuentel/riftdb/releases/latest",
+};
+
+let meta: SiteMeta = fallbackMeta;
+const metaPath = path.resolve(process.cwd(), "src", "generated", "meta.json");
+if (fs.existsSync(metaPath)) {
+  try {
+    meta = {
+      ...fallbackMeta,
+      ...(JSON.parse(fs.readFileSync(metaPath, "utf8")) as Partial<SiteMeta>),
+    };
+  } catch {
+    meta = fallbackMeta;
+  }
+}
+
+const engines = [
+  {
+    name: "PostgreSQL",
+    tone: "postgres",
+    summary:
+      "Schema & PK introspection, dialect-aware SQL autocomplete, 10k+ row virtualized grid, and transactional SQL staging.",
+    snippet: "SELECT id, email, created_at FROM users WHERE org_id = $1 LIMIT 50;",
+  },
+  {
+    name: "MySQL & MariaDB",
+    tone: "mysql",
+    summary:
+      "Native async pooling via rustls/ring, dialect AST safety classifier, Structure view, and rollback-safe staged edits.",
+    snippet: "SHOW FULL COLUMNS FROM orders;",
+  },
+  {
+    name: "Redis",
+    tone: "redis",
+    summary:
+      "Non-blocking SCAN prefix key tree (never KEYS *), 6 typed value inspectors, inline EXPIRE/PERSIST, and safe console.",
+    snippet: "SCAN 0 MATCH session:* COUNT 100",
+  },
+  {
+    name: "MongoDB",
+    tone: "mongo",
+    summary:
+      "Native Rust MQL parser without external mongosh, Table / JSON Tree / Raw EJSON views, and _id-anchored document staging.",
+    snippet: 'db.events.find({ level: "error" }).sort({ ts: -1 }).limit(25)',
+  },
+];
+
+const pillars = [
+  {
+    title: "Zero Plaintext Secrets",
+    body: "Passwords, SSH keys, and TLS client keys stay in secrecy::SecretString and your OS Keychain or an opt-in AES-256-GCM + Argon2id local vault.",
+  },
+  {
+    title: "Pure-Rust Networking",
+    body: "TLS/mTLS runs natively on rustls + ring and SSH port forwarding runs in-process via russh with zero OpenSSL or external binary dependencies.",
+  },
+  {
+    title: "Lossless IPC Precision",
+    body: "64-bit BIGINT/uint64 integers, DECIMALs, UUIDs, ObjectIds, and blobs transfer via typed tagged CellValue payloads without JS float rounding.",
+  },
+  {
+    title: "Quiet Chrome, Loud Data",
+    body: "1px slate surfaces, Electric Cyan focus signals, full Dark & Light parity, bundled fonts, customizable shortcuts, and signed in-app auto-updates.",
+  },
+];
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- MANDATORY: Declare support for both light and dark themes -->
+    <meta name="color-scheme" content="light dark" />
+    <title>RiftDB — Local-First Multi-Engine Database Workbench</title>
+    <meta
+      name="description"
+      content="Fast, native Tauri v2 & Rust database IDE for PostgreSQL, MySQL, MariaDB, Redis, and MongoDB."
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <style>
+      :root {
+        /* Raw theme tokens */
+        --bg-base-light: #fafafa;
+        --bg-surface-light: #ffffff;
+        --bg-elevated-light: #f4f4f5;
+        --border-subtle-light: #e4e4e7;
+        --border-strong-light: #d4d4d8;
+        --text-primary-light: #09090b;
+        --text-secondary-light: #52525b;
+        --accent-light: #0891b2;
+        --accent-hover-light: #0e7490;
+        --accent-fg-light: #ffffff;
+        --accent-soft-light: rgba(8, 145, 178, 0.1);
+        --scrollbar-track-light: #f4f4f5;
+        --scrollbar-thumb-light: #a1a1aa;
+
+        --bg-base-dark: #09090b;
+        --bg-surface-dark: #121316;
+        --bg-elevated-dark: #18191d;
+        --border-subtle-dark: #27272a;
+        --border-strong-dark: #3f3f46;
+        --text-primary-dark: #f4f4f5;
+        --text-secondary-dark: #a1a1aa;
+        --accent-dark: #22d3ee;
+        --accent-hover-dark: #06b6d4;
+        --accent-fg-dark: #09090b;
+        --accent-soft-dark: rgba(34, 211, 238, 0.12);
+        --scrollbar-track-dark: #121316;
+        --scrollbar-thumb-dark: #52525b;
+
+        /* Semantic active variables (light default + media-query fallback) */
+        --bg-base: var(--bg-base-light);
+        --bg-surface: var(--bg-surface-light);
+        --bg-elevated: var(--bg-elevated-light);
+        --border-subtle: var(--border-subtle-light);
+        --border-strong: var(--border-strong-light);
+        --text-primary: var(--text-primary-light);
+        --text-secondary: var(--text-secondary-light);
+        --accent: var(--accent-light);
+        --accent-hover: var(--accent-hover-light);
+        --accent-fg: var(--accent-fg-light);
+        --accent-soft: var(--accent-soft-light);
+        --scrollbar-track: var(--scrollbar-track-light);
+        --scrollbar-thumb: var(--scrollbar-thumb-light);
+
+        --font-ui: "Inter Variable", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+        --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+        /* MANDATORY: Apply color-scheme to :root for viewport-wide theming */
+        color-scheme: light dark;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg-base: var(--bg-base-dark);
+          --bg-surface: var(--bg-surface-dark);
+          --bg-elevated: var(--bg-elevated-dark);
+          --border-subtle: var(--border-subtle-dark);
+          --border-strong: var(--border-strong-dark);
+          --text-primary: var(--text-primary-dark);
+          --text-secondary: var(--text-secondary-dark);
+          --accent: var(--accent-dark);
+          --accent-hover: var(--accent-hover-dark);
+          --accent-fg: var(--accent-fg-dark);
+          --accent-soft: var(--accent-soft-dark);
+          --scrollbar-track: var(--scrollbar-track-dark);
+          --scrollbar-thumb: var(--scrollbar-thumb-dark);
+        }
+      }
+
+      @supports (color: light-dark(white, black)) {
+        :root {
+          --bg-base: light-dark(var(--bg-base-light), var(--bg-base-dark));
+          --bg-surface: light-dark(var(--bg-surface-light), var(--bg-surface-dark));
+          --bg-elevated: light-dark(var(--bg-elevated-light), var(--bg-elevated-dark));
+          --border-subtle: light-dark(var(--border-subtle-light), var(--border-subtle-dark));
+          --border-strong: light-dark(var(--border-strong-light), var(--border-strong-dark));
+          --text-primary: light-dark(var(--text-primary-light), var(--text-primary-dark));
+          --text-secondary: light-dark(var(--text-secondary-light), var(--text-secondary-dark));
+          --accent: light-dark(var(--accent-light), var(--accent-dark));
+          --accent-hover: light-dark(var(--accent-hover-light), var(--accent-hover-dark));
+          --accent-fg: light-dark(var(--accent-fg-light), var(--accent-fg-dark));
+          --accent-soft: light-dark(var(--accent-soft-light), var(--accent-soft-dark));
+          --scrollbar-track: light-dark(var(--scrollbar-track-light), var(--scrollbar-track-dark));
+          --scrollbar-thumb: light-dark(var(--scrollbar-thumb-light), var(--scrollbar-thumb-dark));
+        }
+      }
+
+      :root {
+        accent-color: var(--accent);
+        scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        background-color: var(--bg-base);
+        color: var(--text-primary);
+        font-family: var(--font-ui);
+        font-size: 1rem;
+        line-height: 1.5;
+        text-align: start;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      a {
+        color: inherit;
+        text-decoration: none;
+      }
+
+      .container {
+        width: min(1120px, calc(100% - 2rem));
+        margin-inline: auto;
+      }
+
+      .site-header {
+        border-block-end: 1px solid var(--border-subtle);
+        background-color: var(--bg-surface);
+        position: sticky;
+        inset-block-start: 0;
+        z-index: 20;
+      }
+
+      .header-inner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        min-block-size: 3.75rem;
+        padding-block: 0.5rem;
+        flex-wrap: wrap;
+      }
+
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.625rem;
+        font-weight: 650;
+        letter-spacing: -0.02em;
+        font-size: 1.0625rem;
+      }
+
+      .brand-tag {
+        font-family: var(--font-mono);
+        font-size: 0.75rem;
+        padding: 0.15rem 0.45rem;
+        border-radius: 999px;
+        border: 1px solid var(--border-subtle);
+        background-color: var(--bg-elevated);
+        color: var(--accent);
+      }
+
+      .nav-links {
+        display: flex;
+        align-items: center;
+        gap: 1.25rem;
+        font-size: 0.875rem;
+        color: var(--text-secondary);
+        flex-wrap: wrap;
+      }
+
+      .nav-links a:hover,
+      .nav-links a:focus-visible {
+        color: var(--text-primary);
+      }
+
+      .hero {
+        padding-block: clamp(3rem, 2rem + 4vw, 5.5rem) clamp(2.5rem, 1.5rem + 3vw, 4rem);
+      }
+
+      .eyebrow {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.5rem;
+        padding: 0.25rem 0.75rem;
+        min-block-size: 1.875rem;
+        border-radius: 999px;
+        border: 1px solid var(--border-subtle);
+        background-color: var(--bg-surface);
+        color: var(--text-secondary);
+        font-family: var(--font-mono);
+        font-size: 0.8125rem;
+      }
+
+      .eyebrow-dot {
+        width: 0.5rem;
+        height: 0.5rem;
+        border-radius: 999px;
+        background-color: var(--accent);
+      }
+
+      h1.hero-title {
+        margin: 1.25rem 0 1rem;
+        font-size: clamp(2rem, 1.35rem + 2.8vw, 3.75rem);
+        line-height: 1.08;
+        letter-spacing: -0.03em;
+        font-weight: 750;
+        max-inline-size: 20ch;
+        text-wrap: balance;
+      }
+
+      .hero-accent {
+        color: var(--accent);
+      }
+
+      .hero-copy {
+        margin: 0;
+        font-size: clamp(1rem, 0.95rem + 0.35vw, 1.1875rem);
+        color: var(--text-secondary);
+        max-inline-size: 62ch;
+        text-wrap: pretty;
+      }
+
+      .hero-actions {
+        margin-block-start: 1.75rem;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.75rem;
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.5rem;
+        min-block-size: 2.5rem;
+        padding: 0.5rem 1.125rem;
+        border-radius: 6px;
+        font-size: 0.875rem;
+        font-weight: 600;
+        border: 1px solid var(--border-subtle);
+        background-color: var(--bg-surface);
+        color: var(--text-primary);
+        transition: border-color 140ms ease, background-color 140ms ease;
+      }
+
+      .btn:hover,
+      .btn:focus-visible {
+        border-color: var(--border-strong);
+        background-color: var(--bg-elevated);
+      }
+
+      .btn-primary {
+        border-color: var(--accent);
+        background-color: var(--accent);
+        color: var(--accent-fg);
+      }
+
+      .btn-primary:hover,
+      .btn-primary:focus-visible {
+        border-color: var(--accent-hover);
+        background-color: var(--accent-hover);
+      }
+
+      .release-caption {
+        margin-block-start: 0.75rem;
+        font-family: var(--font-mono);
+        font-size: 0.8125rem;
+        color: var(--text-secondary);
+      }
+
+      .ide-preview {
+        margin-block-start: 2.5rem;
+        border: 1px solid var(--border-subtle);
+        border-radius: 10px;
+        background-color: var(--bg-surface);
+        overflow: hidden;
+      }
+
+      .ide-topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        padding: 0.625rem 0.875rem;
+        border-block-end: 1px solid var(--border-subtle);
+        background-color: var(--bg-elevated);
+        font-family: var(--font-mono);
+        font-size: 0.75rem;
+        color: var(--text-secondary);
+        flex-wrap: wrap;
+      }
+
+      .ide-grid {
+        display: grid;
+        grid-template-columns: minmax(220px, 260px) 1fr;
+      }
+
+      @media (max-width: 760px) {
+        .ide-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      .ide-sidebar {
+        padding: 0.875rem;
+        border-inline-end: 1px solid var(--border-subtle);
+        background-color: var(--bg-base);
+        font-family: var(--font-mono);
+        font-size: 0.75rem;
+      }
+
+      @media (max-width: 760px) {
+        .ide-sidebar {
+          border-inline-end: none;
+          border-block-end: 1px solid var(--border-subtle);
+        }
+      }
+
+      .ide-main {
+        padding: 0.875rem 1rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.875rem;
+      }
+
+      .ide-query {
+        padding: 0.75rem;
+        border-radius: 6px;
+        border: 1px solid var(--border-subtle);
+        background-color: var(--bg-base);
+        font-family: var(--font-mono);
+        font-size: 0.8125rem;
+        overflow-x: auto;
+      }
+
+      .ide-table-wrap {
+        border: 1px solid var(--border-subtle);
+        border-radius: 6px;
+        overflow-x: auto;
+      }
+
+      table.preview-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-family: var(--font-mono);
+        font-size: 0.75rem;
+        font-variant-numeric: tabular-nums;
+      }
+
+      table.preview-table th,
+      table.preview-table td {
+        text-align: start;
+        padding: 0.45rem 0.75rem;
+        border-block-end: 1px solid var(--border-subtle);
+      }
+
+      table.preview-table th {
+        background-color: var(--bg-elevated);
+        color: var(--text-secondary);
+        font-weight: 600;
+      }
+
+      table.preview-table tr:last-child td {
+        border-block-end: none;
+      }
+
+      .section {
+        padding-block: 3rem;
+        border-block-start: 1px solid var(--border-subtle);
+      }
+
+      .section-heading {
+        margin: 0 0 0.5rem;
+        font-size: clamp(1.375rem, 1.15rem + 0.9vw, 1.875rem);
+        letter-spacing: -0.02em;
+        line-height: 1.2;
+        text-wrap: balance;
+      }
+
+      .section-sub {
+        margin: 0 0 1.75rem;
+        color: var(--text-secondary);
+        max-inline-size: 64ch;
+        text-wrap: pretty;
+      }
+
+      .cards {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+        gap: 1rem;
+      }
+
+      .card {
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+        padding: 1.125rem;
+        border: 1px solid var(--border-subtle);
+        border-radius: 8px;
+        background-color: var(--bg-surface);
+      }
+
+      .card-title {
+        margin: 0;
+        font-size: 1rem;
+        font-weight: 650;
+      }
+
+      .card-body {
+        margin: 0;
+        font-size: 0.9375rem;
+        color: var(--text-secondary);
+        text-wrap: pretty;
+      }
+
+      .card-code {
+        margin-block-start: auto;
+        padding: 0.5rem 0.625rem;
+        border-radius: 6px;
+        border: 1px solid var(--border-subtle);
+        background-color: var(--bg-base);
+        font-family: var(--font-mono);
+        font-size: 0.75rem;
+        overflow-wrap: anywhere;
+      }
+
+      .site-footer {
+        border-block-start: 1px solid var(--border-subtle);
+        padding-block: 2rem;
+        color: var(--text-secondary);
+        font-size: 0.875rem;
+      }
+
+      .footer-inner {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 1rem;
+        flex-wrap: wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="/">
+          <img src="/favicon.svg" alt="" width="24" height="24" />
+          <span>RiftDB</span>
+          <span class="brand-tag">v{meta.version}</span>
+        </a>
+        <nav class="nav-links" aria-label="Primary navigation">
+          <a href="#engines">Engines</a>
+          <a href="#security">Architecture</a>
+          <a href="/docs/">Documentation</a>
+          <a href={meta.releasesUrl} target="_blank" rel="noopener noreferrer">
+            Releases
+          </a>
+          <a href={meta.repositoryUrl} target="_blank" rel="noopener noreferrer">
+            GitHub
+          </a>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="container">
+          <span class="eyebrow">
+            <span class="eyebrow-dot" aria-hidden="true"></span>
+            <span>Tauri v2 · Rust Backend · 5 Engines · Local-First</span>
+          </span>
+
+          <h1 class="hero-title">
+            Quiet Chrome. <span class="hero-accent">Loud Data.</span>
+          </h1>
+
+          <p class="hero-copy">
+            RiftDB is a fast, native desktop workbench unifying PostgreSQL, MySQL, MariaDB,
+            Redis, and MongoDB in one keyboard-first IDE — backed by pure-Rust TLS/SSH,
+            keychain-isolated credentials, lossless 64-bit grids, and transactional staging.
+          </p>
+
+          <div class="hero-actions">
+            <a
+              id="download-cta"
+              class="btn btn-primary"
+              href={meta.releasesUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Download RiftDB
+            </a>
+            <a class="btn" href="/docs/">Read Documentation</a>
+            <a
+              class="btn"
+              href={meta.repositoryUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              View Source
+            </a>
+          </div>
+
+          <div id="release-status" class="release-caption">
+            Latest builds for Windows (MSI/NSIS), macOS (Apple Silicon &amp; Intel), and Linux (AppImage/deb) on GitHub Releases.
+          </div>
+
+          <div class="ide-preview" aria-label="RiftDB Workbench Preview">
+            <div class="ide-topbar">
+              <span>workspace: Production &amp; Staging · prod-pg (read-only guard active)</span>
+              <span>PostgreSQL 17 · 14.2 ms · 4 rows staged</span>
+            </div>
+            <div class="ide-grid">
+              <aside class="ide-sidebar">
+                <div><strong>CONNECTIONS</strong></div>
+                <div>[PG] prod-analytics</div>
+                <div>[MY] billing-core</div>
+                <div>[MA] reporting-replica</div>
+                <div>[RD] session-cache (db0)</div>
+                <div>[MG] event-telemetry</div>
+              </aside>
+              <div class="ide-main">
+                <div class="ide-query">
+                  <code>
+                    SELECT id, invoice_number, total_cents, status FROM invoices WHERE status &lt;&gt; 'draft' ORDER BY id DESC LIMIT 200;
+                  </code>
+                </div>
+                <div class="ide-table-wrap">
+                  <table class="preview-table">
+                    <thead>
+                      <tr>
+                        <th>id (int64)</th>
+                        <th>invoice_number</th>
+                        <th>total_cents (numeric)</th>
+                        <th>status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td>9007199254740995</td>
+                        <td>INV-2026-0842</td>
+                        <td>124900.50</td>
+                        <td>paid</td>
+                      </tr>
+                      <tr>
+                        <td>9007199254740994</td>
+                        <td>INV-2026-0841</td>
+                        <td>48000.00</td>
+                        <td>pending</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="engines" class="section">
+        <div class="container">
+          <h2 class="section-heading">Five Engines. One Native IDE.</h2>
+          <p class="section-sub">
+            Switch seamlessly between relational schemas, Redis key namespaces, and MongoDB collections without juggling separate clients or burning memory on Electron instances.
+          </p>
+          <div class="cards">
+            {
+              engines.map((engine) => (
+                <article class="card">
+                  <h3 class="card-title">{engine.name}</h3>
+                  <p class="card-body">{engine.summary}</p>
+                  <code class="card-code">{engine.snippet}</code>
+                </article>
+              ))
+            }
+          </div>
+        </div>
+      </section>
+
+      <section id="security" class="section">
+        <div class="container">
+          <h2 class="section-heading">Built Around Correctness &amp; Safety</h2>
+          <p class="section-sub">
+            Every connection credential, query AST check, SSH tunnel, and streaming export executes in compiled Rust so browser preview limits and UI bugs never compromise your databases.
+          </p>
+          <div class="cards">
+            {
+              pillars.map((pillar) => (
+                <article class="card">
+                  <h3 class="card-title">{pillar.title}</h3>
+                  <p class="card-body">{pillar.body}</p>
+                </article>
+              ))
+            }
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <span>RiftDB (`com.riftdb.app`) · Brother desktop workbench to RiftQL</span>
+        <div class="nav-links">
+          <a href="/docs/">Docs</a>
+          <a href={meta.releasesUrl} target="_blank" rel="noopener noreferrer">
+            Releases
+          </a>
+          <a href={meta.repositoryUrl} target="_blank" rel="noopener noreferrer">
+            GitHub
+          </a>
+        </div>
+      </div>
+    </footer>
+
+    <script is:inline define:vars={{ latestReleaseApi: meta.latestReleaseApi, fallbackUrl: meta.releasesUrl }}>
+      (async () => {
+        const cta = document.getElementById("download-cta");
+        const statusEl = document.getElementById("release-status");
+        if (!cta || !statusEl) return;
+
+        const ua = navigator.userAgent.toLowerCase();
+        const isWin = ua.includes("windows");
+        const isMac = ua.includes("mac os");
+        const isLinux = ua.includes("linux");
+
+        try {
+          const res = await fetch(latestReleaseApi, {
+            headers: { Accept: "application/vnd.github+json" },
+          });
+          if (!res.ok) return;
+          const release = await res.json();
+          const assets = Array.isArray(release.assets) ? release.assets : [];
+
+          const matchAsset = () => {
+            if (isWin) {
+              return (
+                assets.find((a) => String(a.name).endsWith("-setup.exe")) ||
+                assets.find((a) => String(a.name).endsWith(".msi"))
+              );
+            }
+            if (isMac) {
+              return assets.find((a) => String(a.name).endsWith(".dmg"));
+            }
+            if (isLinux) {
+              return (
+                assets.find((a) => String(a.name).endsWith(".AppImage")) ||
+                assets.find((a) => String(a.name).endsWith(".deb"))
+              );
+            }
+            return null;
+          };
+
+          const chosen = matchAsset();
+          if (chosen && chosen.browser_download_url) {
+            cta.href = chosen.browser_download_url;
+            cta.textContent = `Download ${release.tag_name} (${chosen.name})`;
+          } else if (release.html_url) {
+            cta.href = release.html_url;
+            cta.textContent = `Download ${release.tag_name}`;
+          }
+          statusEl.textContent = `Latest GitHub Release: ${release.tag_name} · Windows, macOS & Linux installers available.`;
+        } catch {
+          cta.href = fallbackUrl;
+        }
+      })();
+    </script>
+  </body>
+</html>

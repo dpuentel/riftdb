@@ -1,0 +1,8 @@
+services:
+  website:
+    build:
+      context: ..
+      dockerfile: website/Dockerfile
+    ports:
+      - "4321:80"
+    restart: unless-stopped

@@ -9,6 +9,13 @@ coverage/
 src-tauri/target/
 *.pdb
 
+# Astro documentation site generated artifacts
+website/node_modules/
+website/dist/
+website/.astro/
+website/src/content/docs/
+website/src/generated/
+
 # Local state, vaults & secrets
 .env
 .env.*
