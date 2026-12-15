@@ -60,10 +60,21 @@ docker compose -f docker-compose.dev.yml down -v
 
 ## Multi-Platform Packaging & Signing
 
+Cut a synchronized version bump (`package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`) and push the release tag with:
+
+```powershell
+pnpm release <patch|minor|major|X.Y.Z>
+```
+
 Tagging `v*` triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) via `tauri-apps/tauri-action@v1` across:
 
 - `windows-latest` (`x86_64-pc-windows-msvc` — MSI / NSIS)
 - `macos-latest` (`aarch64-apple-darwin` & `x86_64-apple-darwin` — DMG / `.app`)
 - `ubuntu-24.04` (`x86_64-unknown-linux-gnu` — AppImage / `.deb`)
 
-Unsigned builds succeed out-of-the-box. To enable macOS signing/notarization or Tauri updater signatures in GitHub Actions, configure repository secrets for `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`, and optionally `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+Unsigned builds succeed out-of-the-box. When `TAURI_SIGNING_PRIVATE_KEY` is configured, CI sets `bundle.createUpdaterArtifacts: true`, generates signed updater bundles, and publishes [`latest.json`](scripts/generate-latest-json.mjs) for the in-app auto-updater (**Settings -> Updates**). To enable macOS signing/notarization, configure repository secrets for `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, and `APPLE_TEAM_ID`.
+
+## Documentation & Product Website
+
+- **Markdown Documentation:** [`docs/README.md`](docs/README.md) (connections, TLS/SSH, vault, SQL staging, MongoDB, Redis, exports, shortcuts, releases).
+- **Astro + Starlight Site:** [`website/`](website/) syncs `docs/*.md` into static documentation at build time and deploys cleanly via [`website/Dockerfile`](website/Dockerfile) and Dokploy.

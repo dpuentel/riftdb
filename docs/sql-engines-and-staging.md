@@ -1,0 +1,26 @@
+# SQL Engines, DataGrid & Staged Edits
+
+RiftDB supports **PostgreSQL**, **MySQL**, and **MariaDB** with dialect-specific SQL parsing, introspection, high-throughput virtualized grids, and transactional staging.
+
+## Schema Explorer & Query Editor
+
+- Expand schemas, tables, views, columns, primary keys, and types in the collapsible sidebar tree (`Cmd/Ctrl+B` to toggle, `Cmd/Ctrl+P` to filter).
+- Clicking a table can open a quick **Table Browser** tab (`SELECT` with keyset/offset paging and server-side sorting/filtering) or inspect **Structure** (columns, types, nullability, defaults, and constraints).
+- The CodeMirror 6 SQL editor adapts completions dynamically to the active connection's schema cache (tables, aliases, columns, and dialect keywords).
+- Multi-statement scripts, configurable row caps (Explorer default: `500`, Editor default: `10,000`), and in-flight query cancellation (`Cancel`) work across all three relational drivers.
+
+## Lossless `CellValue` Rendering
+
+JavaScript `number` loses precision above $2^{53} - 1$ (`Number.MAX_SAFE_INTEGER`). To prevent silent corruption of 64-bit IDs or financial decimals, Rust serializes every cell through a strongly typed tagged `CellValue` enum:
+
+- `int64` / `uint64` / `decimal`: transmitted as canonical strings so both display rendering and staged `WHERE` predicates preserve exact digits.
+- `uuid`, `timestamp`, `date`, `json`, `bytes` (hex/base64 summary), `null`, `bool`, and `text` retain distinct visual styling and faithful serialization when copied or exported.
+
+## Inline Cell Editing & Transactional Staging
+
+Instead of firing immediate `UPDATE` queries on every keystroke:
+
+1. Double-click or press **Enter** on a cell in any table result backed by a primary key (or insert/delete rows directly in the grid).
+2. Edits enter the workspace **Staging Store** without mutating the database yet.
+3. Open the **Staging Drawer** (`Cmd/Ctrl+Shift+S` by default) to inspect the generated dialect SQL preview (`BEGIN` / parameterized statements / `COMMIT` or Mongo/Redis equivalents).
+4. **Commit** executes the batch atomically inside a database transaction (rolling back cleanly on any failure), while **Discard** reverts all local un-committed changes.
