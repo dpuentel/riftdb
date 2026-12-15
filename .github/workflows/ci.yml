@@ -11,6 +11,10 @@ on:
         type: boolean
         default: false
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   frontend:
     name: Frontend Checks (Lint, Typecheck, Vitest, Vite Build)
@@ -75,6 +79,10 @@ jobs:
         with:
           workspaces: src-tauri
 
+      - name: Ensure dist placeholder exists for Tauri macro
+        shell: bash
+        run: mkdir -p dist
+
       - name: Clippy (--all-targets, -D warnings)
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
@@ -107,6 +115,10 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+
+      - name: Ensure dist placeholder exists for Tauri macro
+        shell: bash
+        run: mkdir -p dist
 
       - name: Start 5-engine Docker test stack
         run: docker compose -f docker-compose.dev.yml up -d --wait

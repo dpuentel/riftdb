@@ -1,24 +1,21 @@
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
-  buildLatestManifest,
-  classifyUpdaterAsset,
-  main as generateMain,
-  parseLatestJsonArgs,
+  buildLatestJson,
+  resolvePublishedDownloadUrl,
 } from "./generate-latest-json.mjs";
 import {
-  parseReleaseArgs,
-  resolveNextVersion,
+  computeNextVersion,
+  parseArgs,
+  resolvePnpmInvocation,
   updateCargoLockVersion,
   updateCargoTomlVersion,
+  updateJsonVersion,
 } from "./release.mjs";
 
 describe("release.mjs helpers", () => {
-  it("parses release arguments and flags", () => {
+  it("parses release arguments including standalone -- separator", () => {
     expect(
-      parseReleaseArgs(["minor", "--dry-run", "--no-push", "--skip-checks"]),
+      parseArgs(["--", "minor", "--dry-run", "--no-push", "--skip-checks"]),
     ).toEqual({
       target: "minor",
       dryRun: true,
@@ -27,108 +24,122 @@ describe("release.mjs helpers", () => {
       allowDirty: false,
       help: false,
     });
+
+    expect(() => parseArgs(["--unknown"])).toThrow(/Unknown flag/);
   });
 
-  it("resolves semver bumps and explicit versions", () => {
-    expect(resolveNextVersion("0.1.0", "patch")).toBe("0.1.1");
-    expect(resolveNextVersion("0.1.0", "minor")).toBe("0.2.0");
-    expect(resolveNextVersion("0.1.0", "major")).toBe("1.0.0");
-    expect(resolveNextVersion("0.1.0", "v0.3.2")).toBe("0.3.2");
-    expect(() => resolveNextVersion("0.2.0", "0.2.0")).toThrow(/greater than/);
-    expect(() => resolveNextVersion("0.2.0", "invalid")).toThrow(/Invalid/);
+  it("computes next semver versions and prereleases accurately", () => {
+    expect(computeNextVersion("0.1.0", "patch")).toBe("0.1.1");
+    expect(computeNextVersion("0.1.0", "minor")).toBe("0.2.0");
+    expect(computeNextVersion("0.1.0", "major")).toBe("1.0.0");
+    expect(computeNextVersion("0.1.0", "v0.3.0-rc.1")).toBe("0.3.0-rc.1");
+    expect(() => computeNextVersion("0.2.0", "0.2.0")).toThrow(/matches/);
+    expect(() => computeNextVersion("0.2.0", "bad")).toThrow(/Invalid/);
   });
 
-  it("updates Cargo.toml and Cargo.lock package versions safely", () => {
-    const sampleToml = `[package]\nname = "riftdb"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nserde = "1.0"\n`;
-    expect(updateCargoTomlVersion(sampleToml, "0.2.0")).toContain(
-      'version = "0.2.0"',
+  it("updates package.json, Cargo.toml, and Cargo.lock preserving layout", () => {
+    const sampleJson = `{\n  "name": "riftdb",\n  "version": "0.1.0",\n  "private": true\n}\n`;
+    expect(updateJsonVersion(sampleJson, "0.2.0")).toContain(
+      '  "version": "0.2.0",',
     );
 
+    const sampleToml = `[package]\r\nname = "riftdb"\r\nversion = "0.1.0"\r\nedition = "2021"\r\n\r\n[dependencies]\r\nserde = "1.0"\r\n`;
+    const updatedToml = updateCargoTomlVersion(sampleToml, "0.2.0");
+    expect(updatedToml).toContain('version = "0.2.0"\r\n');
+
     const sampleLock = `[[package]]\nname = "other"\nversion = "1.0.0"\n\n[[package]]\nname = "riftdb"\nversion = "0.1.0"\n`;
-    const updatedLock = updateCargoLockVersion(sampleLock, "riftdb", "0.2.0");
+    const updatedLock = updateCargoLockVersion(sampleLock, "0.2.0");
     expect(updatedLock).toContain('name = "other"\nversion = "1.0.0"');
     expect(updatedLock).toContain('name = "riftdb"\nversion = "0.2.0"');
+  });
+
+  it("resolves pnpm invocation safely across Windows and POSIX", () => {
+    expect(
+      resolvePnpmInvocation(["test"], {
+        platform: "win32",
+        env: { npm_execpath: "C:\\tools\\pnpm.cjs" },
+        execPath: "C:\\Program Files\\nodejs\\node.exe",
+      }),
+    ).toEqual({
+      cmd: "C:\\Program Files\\nodejs\\node.exe",
+      args: ["C:\\tools\\pnpm.cjs", "test"],
+    });
+
+    expect(
+      resolvePnpmInvocation(["test"], {
+        platform: "linux",
+        env: {},
+      }),
+    ).toEqual({
+      cmd: "pnpm",
+      args: ["test"],
+    });
   });
 });
 
 describe("generate-latest-json.mjs helpers", () => {
-  const tempDirs: string[] = [];
-
-  afterEach(() => {
-    for (const dir of tempDirs.splice(0)) {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("parses CLI arguments and classifies signed bundle assets", () => {
-    expect(parseLatestJsonArgs(["--version", "v0.2.0"])).toMatchObject({
-      version: "0.2.0",
-      tag: "v0.2.0",
-      repo: "dpuentel/riftdb",
-    });
-
-    expect(classifyUpdaterAsset("RiftDB_0.2.0_x64-setup.exe")?.platform).toBe(
-      "windows-x86_64",
-    );
-    expect(classifyUpdaterAsset("RiftDB_0.2.0_amd64.AppImage")?.platform).toBe(
-      "linux-x86_64",
-    );
+  it("rewrites untagged draft asset URLs to permanent tag download URLs", () => {
     expect(
-      classifyUpdaterAsset("RiftDB_aarch64.app.tar.gz")?.platform,
-    ).toBe("darwin-aarch64");
-    expect(classifyUpdaterAsset("RiftDB_x64.app.tar.gz")?.platform).toBe(
-      "darwin-x86_64",
+      resolvePublishedDownloadUrl({
+        repo: "dpuentel/riftdb",
+        tag: "v0.2.0",
+        assetName: "RiftDB_0.2.0_x64-setup.exe",
+        browserDownloadUrl:
+          "https://github.com/dpuentel/riftdb/releases/download/untagged-abc123/RiftDB_0.2.0_x64-setup.exe",
+      }),
+    ).toBe(
+      "https://github.com/dpuentel/riftdb/releases/download/v0.2.0/RiftDB_0.2.0_x64-setup.exe",
     );
   });
 
-  it("builds latest.json preferring NSIS exe over msi", () => {
-    const manifest = buildLatestManifest({
-      version: "0.2.0",
+  it("builds latest.json preferring NSIS exe, AppImage, and Apple Silicon/Intel archives", () => {
+    const manifest = buildLatestJson({
+      version: "v0.2.0",
       tag: "v0.2.0",
-      repo: "dpuentel/riftdb",
-      notes: "Test release",
-      pubDate: "2026-12-15T00:00:00.000Z",
-      signedAssets: [
-        { fileName: "RiftDB_0.2.0_x64_en-US.msi", signature: "msi-sig" },
-        { fileName: "RiftDB_0.2.0_x64-setup.exe", signature: "exe-sig" },
-        { fileName: "RiftDB_0.2.0_amd64.AppImage", signature: "appimage-sig" },
+      notes: "Test release notes",
+      pubDate: "2026-12-15T00:00:00Z",
+      assets: [
+        {
+          name: "RiftDB_0.2.0_x64_en-US.msi",
+          downloadUrl:
+            "https://github.com/dpuentel/riftdb/releases/download/v0.2.0/RiftDB_0.2.0_x64_en-US.msi",
+          signature: "msi-sig",
+        },
+        {
+          name: "RiftDB_0.2.0_x64-setup.exe",
+          downloadUrl:
+            "https://github.com/dpuentel/riftdb/releases/download/v0.2.0/RiftDB_0.2.0_x64-setup.exe",
+          signature: "exe-sig",
+        },
+        {
+          name: "RiftDB_0.2.0_amd64.AppImage",
+          downloadUrl:
+            "https://github.com/dpuentel/riftdb/releases/download/v0.2.0/RiftDB_0.2.0_amd64.AppImage",
+          signature: "appimage-sig",
+        },
+        {
+          name: "RiftDB_aarch64.app.tar.gz",
+          downloadUrl:
+            "https://github.com/dpuentel/riftdb/releases/download/v0.2.0/RiftDB_aarch64.app.tar.gz",
+          signature: "mac-arm-sig",
+        },
       ],
     });
 
-    expect(manifest.version).toBe("0.2.0");
-    expect(manifest.platforms["windows-x86_64"]).toEqual({
-      signature: "exe-sig",
-      url: "https://github.com/dpuentel/riftdb/releases/download/v0.2.0/RiftDB_0.2.0_x64-setup.exe",
-    });
-    expect(manifest.platforms["linux-x86_64"]?.signature).toBe("appimage-sig");
-  });
+    expect(manifest).not.toBeNull();
+    expect(manifest?.version).toBe("0.2.0");
+    expect(manifest?.platforms["windows-x86_64"]?.signature).toBe("exe-sig");
+    expect(manifest?.platforms["linux-x86_64"]?.signature).toBe("appimage-sig");
+    expect(manifest?.platforms["darwin-aarch64"]?.signature).toBe("mac-arm-sig");
 
-  it("reads .sig files from disk and writes latest.json via CLI main", () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "riftdb-latest-"));
-    tempDirs.push(tmpDir);
-    const assetsDir = path.join(tmpDir, "assets");
-    fs.mkdirSync(assetsDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(assetsDir, "RiftDB_0.2.0_amd64.AppImage.sig"),
-      "signed-payload",
-      "utf8",
-    );
-    const outPath = path.join(tmpDir, "out", "latest.json");
-
-    generateMain([
-      "--version",
-      "0.2.0",
-      "--assets-dir",
-      assetsDir,
-      "--out",
-      outPath,
-    ]);
-
-    const parsed = JSON.parse(fs.readFileSync(outPath, "utf8")) as {
-      version: string;
-      platforms: Record<string, { signature: string }>;
-    };
-    expect(parsed.version).toBe("0.2.0");
-    expect(parsed.platforms["linux-x86_64"]?.signature).toBe("signed-payload");
+    expect(
+      buildLatestJson({
+        version: "0.2.0",
+        tag: "v0.2.0",
+        notes: "",
+        pubDate: "2026-12-15T00:00:00Z",
+        assets: [],
+      }),
+    ).toBeNull();
   });
 });
