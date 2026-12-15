@@ -3,7 +3,7 @@
 @import "tailwindcss";
 
 :root {
-  --ui-font-size: 13px;
+  --ui-font-size: 16px;
   --code-font-size: 13px;
   --font-ui: "Inter Variable", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;

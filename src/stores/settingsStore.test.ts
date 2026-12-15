@@ -9,7 +9,7 @@ describe("settingsStore", () => {
     useSettingsStore.setState({
       theme: "dark",
       resolvedTheme: "dark",
-      uiFontSize: 13,
+      uiFontSize: 16,
       codeFontSize: 13,
       defaultExplorerLimit: 500,
       defaultEditorLimit: 10000,
@@ -39,7 +39,7 @@ describe("settingsStore", () => {
 
     // Clamps out-of-range values
     store.setUiFontSize(99);
-    expect(useSettingsStore.getState().uiFontSize).toBe(16);
+    expect(useSettingsStore.getState().uiFontSize).toBe(22);
   });
 
   it("persists shortcut remaps and modal sizes via tauri preferences", async () => {

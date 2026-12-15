@@ -25,6 +25,7 @@ export interface SettingsState {
   editorSplitRatio: number;
   shortcuts: Record<ShortcutActionId, string>;
   modalSizes: Record<string, ModalDimensions>;
+  autoCheckUpdates: boolean;
   hydrated: boolean;
 
   hydrateSettings: () => Promise<void>;
@@ -41,6 +42,7 @@ export interface SettingsState {
   setShortcut: (actionId: ShortcutActionId, chord: string) => void;
   resetShortcuts: () => void;
   setModalSize: (modalId: string, size: ModalDimensions) => void;
+  setAutoCheckUpdates: (enabled: boolean) => void;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -81,11 +83,18 @@ function applyToDocument(state: {
   root.style.setProperty("--code-font-size", `${state.codeFontSize}px`);
 }
 
+export const MIN_UI_FONT_SIZE = 13;
+export const MAX_UI_FONT_SIZE = 22;
+export const DEFAULT_UI_FONT_SIZE = 16;
+export const MIN_CODE_FONT_SIZE = 11;
+export const MAX_CODE_FONT_SIZE = 22;
+export const DEFAULT_CODE_FONT_SIZE = 13;
+
 export const useSettingsStore = create<SettingsState>((set, get) => ({
   theme: "dark",
   resolvedTheme: "dark",
-  uiFontSize: 13,
-  codeFontSize: 13,
+  uiFontSize: DEFAULT_UI_FONT_SIZE,
+  codeFontSize: DEFAULT_CODE_FONT_SIZE,
   defaultExplorerLimit: 500,
   defaultEditorLimit: 10000,
   sidebarVisible: true,
@@ -93,6 +102,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   editorSplitRatio: 0.42,
   shortcuts: getDefaultShortcutMap(),
   modalSizes: {},
+  autoCheckUpdates: true,
   hydrated: false,
 
   applyDomTokens: () => {
@@ -111,12 +121,12 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
 
       const uiFontSize =
         typeof prefs["appearance.ui_font_size"] === "number"
-          ? clamp(prefs["appearance.ui_font_size"], 11, 16)
-          : 13;
+          ? clamp(prefs["appearance.ui_font_size"], MIN_UI_FONT_SIZE, MAX_UI_FONT_SIZE)
+          : DEFAULT_UI_FONT_SIZE;
       const codeFontSize =
         typeof prefs["appearance.code_font_size"] === "number"
-          ? clamp(prefs["appearance.code_font_size"], 11, 18)
-          : 13;
+          ? clamp(prefs["appearance.code_font_size"], MIN_CODE_FONT_SIZE, MAX_CODE_FONT_SIZE)
+          : DEFAULT_CODE_FONT_SIZE;
 
       const defaultExplorerLimit =
         typeof prefs["execution.explorer_limit"] === "number"
@@ -169,6 +179,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         }
       }
 
+      const autoCheckUpdates =
+        typeof prefs["updates.auto_check"] === "boolean"
+          ? prefs["updates.auto_check"]
+          : true;
+
       const resolvedTheme = computeResolvedTheme(theme);
       set({
         theme,
@@ -182,6 +197,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         editorSplitRatio,
         shortcuts: mergedShortcuts,
         modalSizes,
+        autoCheckUpdates,
         hydrated: true,
       });
       applyToDocument({ resolvedTheme, uiFontSize, codeFontSize });
@@ -211,7 +227,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   setUiFontSize: (size) => {
-    const uiFontSize = clamp(Math.round(size), 11, 16);
+    const uiFontSize = clamp(Math.round(size), MIN_UI_FONT_SIZE, MAX_UI_FONT_SIZE);
     const s = get();
     set({ uiFontSize });
     applyToDocument({
@@ -223,7 +239,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   setCodeFontSize: (size) => {
-    const codeFontSize = clamp(Math.round(size), 11, 18);
+    const codeFontSize = clamp(Math.round(size), MIN_CODE_FONT_SIZE, MAX_CODE_FONT_SIZE);
     const s = get();
     set({ codeFontSize });
     applyToDocument({
@@ -287,5 +303,10 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     };
     set({ modalSizes: next });
     persistPref("layout.modal_sizes", next);
+  },
+
+  setAutoCheckUpdates: (enabled) => {
+    set({ autoCheckUpdates: enabled });
+    persistPref("updates.auto_check", enabled);
   },
 }));

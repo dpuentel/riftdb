@@ -27,7 +27,7 @@ describe("IDE Shell interactions", () => {
     useSettingsStore.setState({
       theme: "dark",
       resolvedTheme: "dark",
-      uiFontSize: 13,
+      uiFontSize: 16,
       codeFontSize: 13,
       defaultExplorerLimit: 500,
       defaultEditorLimit: 10000,
