@@ -1,7 +1,9 @@
 import {
   Copy,
   Download,
+  ExternalLink,
   FileUp,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Upload,
@@ -28,11 +30,17 @@ import {
 import {
   useSettingsStore,
   useToastStore,
+  useUpdaterStore,
   useWorkspaceStore,
   type ThemePreference,
 } from "@/stores";
 
-export type SettingsTab = "appearance" | "execution" | "shortcuts" | "workspaces";
+export type SettingsTab =
+  | "appearance"
+  | "execution"
+  | "shortcuts"
+  | "workspaces"
+  | "updates";
 
 export interface SettingsModalProps {
   open: boolean;
@@ -54,6 +62,7 @@ export function SettingsModal({
   const defaultExplorerLimit = useSettingsStore((s) => s.defaultExplorerLimit);
   const defaultEditorLimit = useSettingsStore((s) => s.defaultEditorLimit);
   const shortcuts = useSettingsStore((s) => s.shortcuts);
+  const autoCheckUpdates = useSettingsStore((s) => s.autoCheckUpdates);
 
   const setTheme = useSettingsStore((s) => s.setTheme);
   const setUiFontSize = useSettingsStore((s) => s.setUiFontSize);
@@ -61,7 +70,19 @@ export function SettingsModal({
   const setDefaultLimits = useSettingsStore((s) => s.setDefaultLimits);
   const setShortcut = useSettingsStore((s) => s.setShortcut);
   const resetShortcuts = useSettingsStore((s) => s.resetShortcuts);
+  const setAutoCheckUpdates = useSettingsStore((s) => s.setAutoCheckUpdates);
   const pushToast = useToastStore((s) => s.pushToast);
+
+  const runtimeInfo = useUpdaterStore((s) => s.runtimeInfo);
+  const updateInfo = useUpdaterStore((s) => s.updateInfo);
+  const updaterStatus = useUpdaterStore((s) => s.status);
+  const updaterProgress = useUpdaterStore((s) => s.progress);
+  const updaterError = useUpdaterStore((s) => s.error);
+  const lastCheckedAt = useUpdaterStore((s) => s.lastCheckedAt);
+  const loadRuntimeInfo = useUpdaterStore((s) => s.loadRuntimeInfo);
+  const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
+  const installUpdate = useUpdaterStore((s) => s.installUpdate);
+  const openReleasesPage = useUpdaterStore((s) => s.openReleasesPage);
 
   const workspaces = useWorkspaceStore((s) => s.workspaces);
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
@@ -81,6 +102,12 @@ export function SettingsModal({
       setExportWorkspaceId(activeWorkspaceId ?? workspaces[0]?.id ?? "");
     }
   }, [open, initialTab, activeWorkspaceId, workspaces]);
+
+  useEffect(() => {
+    if (open && activeTab === "updates" && !runtimeInfo) {
+      void loadRuntimeInfo();
+    }
+  }, [open, activeTab, runtimeInfo, loadRuntimeInfo]);
 
   const handleShortcutRecord = (
     actionId: ShortcutActionId,
@@ -299,6 +326,7 @@ export function SettingsModal({
               ["execution", "Execution"],
               ["shortcuts", "Shortcuts"],
               ["workspaces", "Workspaces"],
+              ["updates", "Updates"],
             ] as const
           ).map(([id, label]) => (
             <Button
@@ -348,14 +376,14 @@ export function SettingsModal({
                   UI Font Size ({uiFontSize}px)
                 </label>
                 <div className="text-[11px] text-[var(--text-secondary)]">
-                  Scales chrome controls and labels proportionally (11–16px).
+                  Scales chrome controls and labels proportionally (13–22px).
                 </div>
               </div>
               <Input
                 id="ui-font-size-input"
                 type="number"
-                min={11}
-                max={16}
+                min={13}
+                max={22}
                 value={uiFontSize}
                 onChange={(e) => setUiFontSize(Number(e.target.value))}
                 className="w-20 tabular-nums font-mono"
@@ -371,14 +399,14 @@ export function SettingsModal({
                   Code & Grid Font Size ({codeFontSize}px)
                 </label>
                 <div className="text-[11px] text-[var(--text-secondary)]">
-                  Applies to query editor, DataGrid cells, and JSON trees (11–18px).
+                  Applies to query editor, DataGrid cells, and JSON trees (11–22px).
                 </div>
               </div>
               <Input
                 id="code-font-size-input"
                 type="number"
                 min={11}
-                max={18}
+                max={22}
                 value={codeFontSize}
                 onChange={(e) => setCodeFontSize(Number(e.target.value))}
                 className="w-20 tabular-nums font-mono"
@@ -638,6 +666,155 @@ export function SettingsModal({
                 </Button>
               </div>
             </div>
+          </div>
+        )}
+
+        {activeTab === "updates" && (
+          <div className="space-y-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+              <div>
+                <div className="font-medium text-[var(--text-primary)]">
+                  RiftDB v{runtimeInfo?.version ?? updateInfo?.currentVersion ?? "0.1.0"}
+                </div>
+                <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                  {runtimeInfo
+                    ? `${runtimeInfo.platform} (${runtimeInfo.arch}) · package: ${runtimeInfo.packageFormat}`
+                    : "Inspect runtime update channel and installed version"}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="default"
+                  size="xs"
+                  disabled={updaterStatus === "checking" || updaterStatus === "downloading" || updaterStatus === "installing"}
+                  onClick={() => void checkForUpdates()}
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${updaterStatus === "checking" ? "animate-spin" : ""}`}
+                  />
+                  {updaterStatus === "checking" ? "Checking..." : "Check for Updates"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => void openReleasesPage()}
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  GitHub Releases
+                </Button>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+              <div>
+                <div className="font-medium text-[var(--text-primary)]">
+                  Auto-check for updates on startup
+                </div>
+                <div className="text-[11px] text-[var(--text-secondary)]">
+                  Checks GitHub Releases in the background when the desktop app starts.
+                </div>
+              </div>
+              <Button
+                type="button"
+                role="switch"
+                aria-checked={autoCheckUpdates}
+                variant={autoCheckUpdates ? "primary" : "default"}
+                size="xs"
+                onClick={() => setAutoCheckUpdates(!autoCheckUpdates)}
+              >
+                {autoCheckUpdates ? "Enabled" : "Disabled"}
+              </Button>
+            </div>
+
+            {updaterError && (
+              <div className="rounded-[var(--radius-md)] border border-[var(--status-danger)] bg-[var(--status-danger-soft)] px-3 py-2 text-[11px] text-[var(--status-danger)]">
+                {updaterError}
+              </div>
+            )}
+
+            {updateInfo && (
+              <div className="space-y-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-medium text-[var(--text-primary)]">
+                      {updateInfo.available
+                        ? `Update available: v${updateInfo.latestVersion ?? ""}`
+                        : "Up to date"}
+                    </div>
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      {updateInfo.statusMessage}
+                    </div>
+                  </div>
+                  {updateInfo.available && updateInfo.autoInstallSupported && (
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="xs"
+                      disabled={updaterStatus === "downloading" || updaterStatus === "installing"}
+                      onClick={() => void installUpdate()}
+                    >
+                      <Download className="h-3 w-3" />
+                      {updaterStatus === "installing"
+                        ? "Installing..."
+                        : updaterStatus === "downloading"
+                          ? "Downloading..."
+                          : "Download & Install"}
+                    </Button>
+                  )}
+                </div>
+
+                {updaterProgress && updaterStatus === "downloading" && (
+                  <div className="space-y-1">
+                    <div className="flex justify-between font-mono text-[11px] text-[var(--text-secondary)] tabular-nums">
+                      <span>Downloading update package...</span>
+                      <span>
+                        {updaterProgress.totalBytes && updaterProgress.totalBytes > 0
+                          ? `${Math.min(
+                              100,
+                              Math.round(
+                                (updaterProgress.downloadedBytes / updaterProgress.totalBytes) *
+                                  100,
+                              ),
+                            )}%`
+                          : `${Math.round(updaterProgress.downloadedBytes / 1024)} KB`}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-surface)]">
+                      <div
+                        className="h-full bg-[var(--accent)] transition-all"
+                        style={{
+                          width:
+                            updaterProgress.totalBytes && updaterProgress.totalBytes > 0
+                              ? `${Math.min(
+                                  100,
+                                  Math.round(
+                                    (updaterProgress.downloadedBytes /
+                                      updaterProgress.totalBytes) *
+                                      100,
+                                  ),
+                                )}%`
+                              : "45%",
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {updateInfo.releaseNotes && (
+                  <div className="max-h-36 overflow-auto rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[11px] whitespace-pre-wrap text-[var(--text-secondary)]">
+                    {updateInfo.releaseNotes}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {lastCheckedAt && (
+              <div className="text-[11px] text-[var(--text-muted)]">
+                Last checked: {new Date(lastCheckedAt).toLocaleString()}
+              </div>
+            )}
           </div>
         )}
       </div>

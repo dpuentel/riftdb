@@ -488,3 +488,30 @@ export interface RedisKeyInspection {
   encoding: string | null;
   value: RedisKeyValue;
 }
+
+export interface AppRuntimeInfo {
+  version: string;
+  platform: string;
+  arch: string;
+  packageFormat: string;
+  updaterConfigured: boolean;
+  autoInstallSupported: boolean;
+  releasesUrl: string;
+}
+
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion: string | null;
+  available: boolean;
+  autoInstallSupported: boolean;
+  releaseNotes: string | null;
+  publishedAt: string | null;
+  releaseUrl: string;
+  statusMessage: string;
+}
+
+export interface AppUpdateProgress {
+  event: "started" | "progress" | "finished" | string;
+  downloadedBytes: number;
+  totalBytes: number | null;
+}

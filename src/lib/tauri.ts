@@ -3,6 +3,9 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type {
   AppHealth,
+  AppRuntimeInfo,
+  AppUpdateInfo,
+  AppUpdateProgress,
   CellValue,
   ConnectionFolder,
   ConnectionProfile,
@@ -2946,4 +2949,65 @@ export async function redisInspectKey(
     };
   }
   return structuredClone(item);
+}
+
+const DEFAULT_RELEASES_URL = "https://github.com/dpuentel/riftdb/releases";
+
+export async function getAppRuntimeInfo(): Promise<AppRuntimeInfo> {
+  if (isTauriRuntime()) {
+    return callTauri<AppRuntimeInfo>("get_app_runtime_info_cmd");
+  }
+  return {
+    version: "0.1.0",
+    platform: "browser",
+    arch: "web",
+    packageFormat: "web",
+    updaterConfigured: false,
+    autoInstallSupported: false,
+    releasesUrl: DEFAULT_RELEASES_URL,
+  };
+}
+
+export async function checkAppUpdate(): Promise<AppUpdateInfo> {
+  if (isTauriRuntime()) {
+    return callTauri<AppUpdateInfo>("check_app_update_cmd");
+  }
+  return {
+    currentVersion: "0.1.0",
+    latestVersion: "0.1.0",
+    available: false,
+    autoInstallSupported: false,
+    releaseNotes: null,
+    publishedAt: null,
+    releaseUrl: DEFAULT_RELEASES_URL,
+    statusMessage:
+      "Browser preview running local RiftDB. Check GitHub Releases for desktop installers.",
+  };
+}
+
+export async function installAppUpdate(): Promise<void> {
+  if (isTauriRuntime()) {
+    await callTauri<void>("install_app_update_cmd");
+    return;
+  }
+  throw new Error("Automatic in-app updates require the desktop application build.");
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await callTauri<void>("open_external_url_cmd", { url });
+    return;
+  }
+  if (typeof window !== "undefined") {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+}
+
+export async function onAppUpdateProgress(
+  handler: (progress: AppUpdateProgress) => void,
+): Promise<UnlistenFn> {
+  if (isTauriRuntime()) {
+    return listenToEvent<AppUpdateProgress>("riftdb://app-update-progress", handler);
+  }
+  return () => {};
 }

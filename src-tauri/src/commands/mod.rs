@@ -3,6 +3,7 @@ pub mod net;
 pub mod query;
 pub mod secrets;
 pub mod storage;
+pub mod updater;
 
 use serde::Serialize;
 

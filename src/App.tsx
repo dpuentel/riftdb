@@ -13,11 +13,13 @@ import {
 } from "@/components/modals";
 import { ToastContainer, TooltipProvider } from "@/components/ui";
 import { matchesChord } from "@/lib/shortcuts";
+import { isTauriRuntime } from "@/lib/tauri";
 import {
   useSettingsStore,
   useStagingStore,
   useTabsStore,
   useToastStore,
+  useUpdaterStore,
   useWorkspaceStore,
 } from "@/stores";
 import type { ConnectionProfile } from "@/types";
@@ -31,8 +33,11 @@ export function App() {
     useState<ConnectionProfile | null>(null);
 
   const sidebarFilterRef = useRef<HTMLInputElement>(null);
+  const startupUpdateCheckedRef = useRef(false);
 
   const hydrateSettings = useSettingsStore((s) => s.hydrateSettings);
+  const settingsHydrated = useSettingsStore((s) => s.hydrated);
+  const autoCheckUpdates = useSettingsStore((s) => s.autoCheckUpdates);
   const applyDomTokens = useSettingsStore((s) => s.applyDomTokens);
   const toggleSidebar = useSettingsStore((s) => s.toggleSidebar);
   const setSidebarVisible = useSettingsStore((s) => s.setSidebarVisible);
@@ -109,6 +114,36 @@ export function App() {
     openNewQueryTab,
     closeTab,
   ]);
+
+  useEffect(() => {
+    if (
+      startupUpdateCheckedRef.current ||
+      !settingsHydrated ||
+      !autoCheckUpdates ||
+      !isTauriRuntime()
+    ) {
+      return;
+    }
+    startupUpdateCheckedRef.current = true;
+    void (async () => {
+      const result = await useUpdaterStore.getState().checkForUpdates();
+      if (result?.available) {
+        pushToast({
+          variant: "info",
+          title: `Update available: v${result.latestVersion ?? ""}`,
+          description: result.statusMessage,
+          durationMs: 10000,
+          action: {
+            label: "View Update",
+            onClick: () => {
+              setSettingsTab("updates");
+              setSettingsOpen(true);
+            },
+          },
+        });
+      }
+    })();
+  }, [settingsHydrated, autoCheckUpdates, pushToast]);
 
   return (
     <TooltipProvider delayDuration={300}>

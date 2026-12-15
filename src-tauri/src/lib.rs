@@ -21,6 +21,10 @@ pub fn run() {
             let store = storage::SqliteStore::open(&data_dir.join("riftdb.sqlite"))?;
             let secret_manager = secrets::SecretManager::new(data_dir.join("vault.enc"));
             app.manage(state::AppState::new(store, secret_manager));
+            if commands::updater::has_configured_updater_pubkey(app.handle()) {
+                app.handle()
+                    .plugin(tauri_plugin_updater::Builder::new().build())?;
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -62,6 +66,10 @@ pub fn run() {
             commands::query::redis_inspect_key,
             commands::export::export_dataset,
             commands::export::cancel_export,
+            commands::updater::get_app_runtime_info_cmd,
+            commands::updater::check_app_update_cmd,
+            commands::updater::install_app_update_cmd,
+            commands::updater::open_external_url_cmd,
         ])
         .run(tauri::generate_context!())
         .expect("error while running RiftDB Tauri application");
