@@ -57,6 +57,9 @@ export function App() {
   );
   const openNewQueryTab = useTabsStore((s) => s.openNewQueryTab);
   const closeTab = useTabsStore((s) => s.closeTab);
+  const nextTab = useTabsStore((s) => s.nextTab);
+  const prevTab = useTabsStore((s) => s.prevTab);
+  const hydrateSessionTabs = useTabsStore((s) => s.hydrateSessionTabs);
 
   const pushToast = useToastStore((s) => s.pushToast);
 
@@ -65,6 +68,14 @@ export function App() {
     void (async () => {
       try {
         await Promise.all([hydrateSettings(), hydrateWorkspace()]);
+        const wsState = useWorkspaceStore.getState();
+        const restored = await hydrateSessionTabs(
+          wsState.connections,
+          wsState.savedQueries,
+        );
+        if (restored) {
+          initialTabOpenedRef.current = true;
+        }
       } catch (err) {
         pushToast({
           variant: "error",
@@ -73,7 +84,13 @@ export function App() {
         });
       }
     })();
-  }, [applyDomTokens, hydrateSettings, hydrateWorkspace, pushToast]);
+  }, [
+    applyDomTokens,
+    hydrateSettings,
+    hydrateWorkspace,
+    hydrateSessionTabs,
+    pushToast,
+  ]);
 
   useEffect(() => {
     if (
@@ -118,6 +135,12 @@ export function App() {
           e.preventDefault();
           closeTab(activeTabId);
         }
+      } else if (matchesChord(e, shortcuts["tab.next"])) {
+        e.preventDefault();
+        nextTab();
+      } else if (matchesChord(e, shortcuts["tab.prev"])) {
+        e.preventDefault();
+        prevTab();
       } else if (matchesChord(e, shortcuts["staging.review"])) {
         e.preventDefault();
         useStagingStore.getState().toggleDrawer();
@@ -134,6 +157,8 @@ export function App() {
     setSidebarVisible,
     openNewQueryTab,
     closeTab,
+    nextTab,
+    prevTab,
   ]);
 
   useEffect(() => {
@@ -147,18 +172,24 @@ export function App() {
     }
     startupUpdateCheckedRef.current = true;
     void (async () => {
+      await useUpdaterStore.getState().loadRuntimeInfo();
       const result = await useUpdaterStore.getState().checkForUpdates();
       if (result?.available) {
         pushToast({
           variant: "info",
           title: `Update available: v${result.latestVersion ?? ""}`,
-          description: result.statusMessage,
+          description: result.autoInstallSupported
+            ? `You are running v${result.currentVersion}. Install the update now or open Settings.`
+            : result.statusMessage,
           durationMs: 10000,
           action: {
-            label: "View Update",
+            label: result.autoInstallSupported ? "Update Now" : "View Update",
             onClick: () => {
               setSettingsTab("updates");
               setSettingsOpen(true);
+              if (result.autoInstallSupported) {
+                void useUpdaterStore.getState().installUpdate();
+              }
             },
           },
         });
@@ -176,7 +207,7 @@ export function App() {
             setSettingsOpen(true);
           }}
           onOpenWorkspacePortability={() => {
-            setSettingsTab("workspaces");
+            setSettingsTab("data");
             setSettingsOpen(true);
           }}
         />
@@ -206,7 +237,7 @@ export function App() {
             setSettingsOpen(true);
           }}
           onOpenWorkspacePortability={() => {
-            setSettingsTab("workspaces");
+            setSettingsTab("data");
             setSettingsOpen(true);
           }}
           onNewConnection={() => {

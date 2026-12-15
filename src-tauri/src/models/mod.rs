@@ -26,7 +26,7 @@ pub use schema::{
 pub use staging::{KeyValuePair, StagingOperation};
 pub use workspace::{
     utc_now_rfc3339, ConnectionFolder, QueryHistoryEntry, QueryHistoryStatus, SavedQuery,
-    Workspace,
+    StorageInfo, Workspace,
 };
 
 #[cfg(test)]

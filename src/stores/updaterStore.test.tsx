@@ -61,7 +61,34 @@ describe("updaterStore & Settings Updates tab", () => {
       await screen.findByText(/Update available: v0\.2\.0/i),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: /download & install/i }),
+      screen.getByRole("button", { name: /update now/i }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows fallback download button and unavailability reason when auto-install is unsupported", async () => {
+    vi.spyOn(tauriBridge, "checkAppUpdate").mockResolvedValueOnce({
+      currentVersion: "0.1.0",
+      latestVersion: "0.2.0",
+      available: true,
+      autoInstallSupported: false,
+      autoInstallUnavailableReason:
+        "In-app auto-update is supported for AppImage builds on Linux.",
+      releaseNotes: null,
+      publishedAt: null,
+      releaseUrl: "https://github.com/dpuentel/riftdb/releases/tag/v0.2.0",
+      statusMessage: "RiftDB v0.2.0 is available on GitHub Releases.",
+    });
+
+    render(
+      <SettingsModal open onOpenChange={() => {}} initialTab="updates" />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /check for updates/i }));
+    expect(
+      await screen.findByText(/supported for AppImage builds on Linux/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /download from github/i }),
     ).toBeInTheDocument();
   });
 });

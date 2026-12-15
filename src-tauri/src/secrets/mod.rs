@@ -2,7 +2,7 @@ pub mod bundle;
 pub mod keyring_store;
 pub mod vault;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 use secrecy::SecretString;
@@ -102,6 +102,19 @@ impl SecretManager {
     pub fn lock_encrypted_vault(&self) -> SecretStoreStatus {
         self.vault.lock();
         self.status()
+    }
+
+    pub fn relocate_vault(&self, target_dir: &Path, migrate_existing: bool) -> RiftResult<()> {
+        let next_vault_path = target_dir.join(crate::storage::storage_config::VAULT_FILE_NAME);
+        self.vault.relocate(next_vault_path, migrate_existing)?;
+        if let Ok(mut guard) = self.active_backend.write() {
+            *guard = if self.vault.exists() {
+                SecretBackendKind::EncryptedVault
+            } else {
+                SecretBackendKind::OsKeychain
+            };
+        }
+        Ok(())
     }
 
     pub fn get(&self, secret_ref: &str) -> RiftResult<Option<SecretBundle>> {

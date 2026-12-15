@@ -2,6 +2,7 @@ import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   ChevronDown,
   Command,
+  Copy,
   Moon,
   PanelLeft,
   Plus,
@@ -9,7 +10,7 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ENGINE_META, ENV_META } from "@/components/ui/Badges";
 import { Button } from "@/components/ui/Button";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -18,6 +19,7 @@ import {
   useSettingsStore,
   useTabsStore,
   useToastStore,
+  useUpdaterStore,
   useWorkspaceStore,
 } from "@/stores";
 
@@ -41,6 +43,8 @@ export function TopBar({
   const activeTabId = useTabsStore((s) => s.activeTabId);
   const setActiveTab = useTabsStore((s) => s.setActiveTab);
   const closeTab = useTabsStore((s) => s.closeTab);
+  const closeOtherTabs = useTabsStore((s) => s.closeOtherTabs);
+  const duplicateTab = useTabsStore((s) => s.duplicateTab);
   const openNewQueryTab = useTabsStore((s) => s.openNewQueryTab);
   const reorderTabs = useTabsStore((s) => s.reorderTabs);
 
@@ -49,8 +53,30 @@ export function TopBar({
   const toggleSidebar = useSettingsStore((s) => s.toggleSidebar);
   const paletteChord = useSettingsStore((s) => s.shortcuts["palette.open"]);
   const pushToast = useToastStore((s) => s.pushToast);
+  const updateAvailable = useUpdaterStore(
+    (s) => Boolean(s.updateInfo?.available),
+  );
 
   const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    tabId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const dismiss = () => setContextMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setContextMenu(null);
+    };
+    window.addEventListener("pointerdown", dismiss);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", dismiss);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [contextMenu]);
 
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
 
@@ -200,6 +226,10 @@ export function TopBar({
                   closeTab(tab.id);
                 }
               }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setContextMenu({ tabId: tab.id, x: e.clientX, y: e.clientY });
+              }}
               className={`group relative flex h-7 max-w-[190px] min-w-[110px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs transition-colors select-none ${
                 isActive
                   ? "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
@@ -312,11 +342,65 @@ export function TopBar({
             size="xs"
             aria-label="Open Settings"
             onClick={onOpenSettings}
+            className="relative"
           >
             <Settings className="h-3.5 w-3.5" />
+            {updateAvailable && (
+              <span
+                aria-label="Update available"
+                className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
+              />
+            )}
           </Button>
         </Tooltip>
       </div>
+
+      {contextMenu && (
+        <div
+          role="menu"
+          aria-label="Tab context menu"
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
+          className="fixed z-50 min-w-40 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 text-xs text-[var(--text-primary)] shadow-xl"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              duplicateTab(contextMenu.tabId);
+              setContextMenu(null);
+            }}
+            className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-left hover:bg-[var(--bg-surface)]"
+          >
+            <Copy className="h-3 w-3 text-[var(--text-secondary)]" />
+            <span>Duplicate Tab</span>
+          </button>
+          <div className="my-1 h-px bg-[var(--border-subtle)]" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              closeTab(contextMenu.tabId);
+              setContextMenu(null);
+            }}
+            className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-left hover:bg-[var(--bg-surface)]"
+          >
+            <span>Close Tab</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={tabs.length <= 1}
+            onClick={() => {
+              closeOtherTabs(contextMenu.tabId);
+              setContextMenu(null);
+            }}
+            className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-left hover:bg-[var(--bg-surface)] disabled:cursor-default disabled:opacity-45 disabled:hover:bg-transparent"
+          >
+            <span>Close Other Tabs</span>
+          </button>
+        </div>
+      )}
     </header>
   );
 }

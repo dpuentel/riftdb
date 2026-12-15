@@ -490,6 +490,13 @@ export interface RedisKeyInspection {
   value: RedisKeyValue;
 }
 
+export interface StorageInfo {
+  currentDataDir: string;
+  dbPath: string;
+  defaultDataDir: string;
+  isCustom: boolean;
+}
+
 export interface AppRuntimeInfo {
   version: string;
   platform: string;
@@ -505,6 +512,7 @@ export interface AppUpdateInfo {
   latestVersion: string | null;
   available: boolean;
   autoInstallSupported: boolean;
+  autoInstallUnavailableReason?: string | null;
   releaseNotes: string | null;
   publishedAt: string | null;
   releaseUrl: string;
@@ -513,6 +521,8 @@ export interface AppUpdateInfo {
 
 export interface AppUpdateProgress {
   event: "started" | "progress" | "finished" | string;
+  stage?: "downloading" | "installing" | "restarting" | string;
   downloadedBytes: number;
   totalBytes: number | null;
+  percent?: number | null;
 }

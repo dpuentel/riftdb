@@ -7,6 +7,8 @@ export type ShortcutActionId =
   | "query.save"
   | "tab.new"
   | "tab.close"
+  | "tab.next"
+  | "tab.prev"
   | "sidebar.toggle"
   | "sidebar.filter"
   | "staging.review"
@@ -75,6 +77,20 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     label: "Close Active Tab",
     category: "Tabs",
     defaultChord: "Mod+W",
+    scope: "Global",
+  },
+  {
+    id: "tab.next",
+    label: "Next Tab",
+    category: "Tabs",
+    defaultChord: "Mod+Tab",
+    scope: "Global",
+  },
+  {
+    id: "tab.prev",
+    label: "Previous Tab",
+    category: "Tabs",
+    defaultChord: "Mod+Shift+Tab",
     scope: "Global",
   },
   {

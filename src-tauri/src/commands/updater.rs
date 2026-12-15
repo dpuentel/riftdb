@@ -1,7 +1,10 @@
 use std::cmp::Ordering;
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
@@ -14,6 +17,9 @@ pub const GITHUB_RELEASES_URL: &str = "https://github.com/dpuentel/riftdb/releas
 pub const GITHUB_LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/dpuentel/riftdb/releases/latest";
 pub const UPDATE_PROGRESS_EVENT: &str = "riftdb://app-update-progress";
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -34,6 +40,7 @@ pub struct AppUpdateInfo {
     pub latest_version: Option<String>,
     pub available: bool,
     pub auto_install_supported: bool,
+    pub auto_install_unavailable_reason: Option<String>,
     pub release_notes: Option<String>,
     pub published_at: Option<String>,
     pub release_url: String,
@@ -44,8 +51,10 @@ pub struct AppUpdateInfo {
 #[serde(rename_all = "camelCase")]
 pub struct AppUpdateProgress {
     pub event: String,
+    pub stage: String,
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
+    pub percent: Option<u8>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -88,6 +97,33 @@ pub fn is_auto_install_supported(package_format: &str) -> bool {
     matches!(package_format, "installer" | "app" | "appimage")
 }
 
+pub fn platform_auto_install_support(
+    package_format: &str,
+    pubkey_configured: bool,
+) -> (bool, Option<String>) {
+    if !pubkey_configured {
+        return (
+            false,
+            Some(
+                "In-app auto-install requires a configured updater signing key in this build. Download the installer from GitHub Releases."
+                    .to_string(),
+            ),
+        );
+    }
+
+    if !is_auto_install_supported(package_format) {
+        return (
+            false,
+            Some(
+                "In-app auto-update is supported for AppImage builds on Linux, Windows installers, and macOS bundles. For .deb/.rpm packages, download the latest installer from GitHub Releases."
+                    .to_string(),
+            ),
+        );
+    }
+
+    (true, None)
+}
+
 pub fn compare_semver(a: &str, b: &str) -> Ordering {
     let parse_parts = |raw: &str| -> [u64; 3] {
         let stripped = raw.trim().trim_start_matches('v');
@@ -121,9 +157,10 @@ pub fn validate_external_https_url(raw: &str) -> Result<String, RiftError> {
 
 async fn fetch_latest_github_release(
     current_version: &str,
-    auto_install_supported: bool,
+    unavailable_reason: Option<String>,
 ) -> Result<AppUpdateInfo, RiftError> {
     let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
         .user_agent(format!("RiftDB/{current_version}"))
         .build()
         .map_err(|e| RiftError::Internal(format!("HTTP client init failed: {e}")))?;
@@ -140,7 +177,8 @@ async fn fetch_latest_github_release(
             current_version: current_version.to_string(),
             latest_version: None,
             available: false,
-            auto_install_supported,
+            auto_install_supported: false,
+            auto_install_unavailable_reason: unavailable_reason,
             release_notes: None,
             published_at: None,
             release_url: GITHUB_RELEASES_URL.to_string(),
@@ -165,7 +203,8 @@ async fn fetch_latest_github_release(
             current_version: current_version.to_string(),
             latest_version: None,
             available: false,
-            auto_install_supported,
+            auto_install_supported: false,
+            auto_install_unavailable_reason: unavailable_reason,
             release_notes: None,
             published_at: None,
             release_url: GITHUB_RELEASES_URL.to_string(),
@@ -173,16 +212,19 @@ async fn fetch_latest_github_release(
         });
     }
 
-    let latest_clean = release.tag_name.trim().trim_start_matches('v').to_string();
+    let latest_clean = release
+        .tag_name
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .to_string();
     let available = compare_semver(&latest_clean, current_version) == Ordering::Greater;
     let release_url = release
         .html_url
+        .filter(|u| !u.trim().is_empty())
         .unwrap_or_else(|| GITHUB_RELEASES_URL.to_string());
 
     let status_message = if available {
-        format!(
-            "RiftDB v{latest_clean} is available on GitHub Releases (signed in-app auto-install is not configured in this build)."
-        )
+        format!("RiftDB v{latest_clean} is available on GitHub Releases.")
     } else {
         format!("RiftDB v{current_version} is up to date.")
     };
@@ -192,6 +234,7 @@ async fn fetch_latest_github_release(
         latest_version: Some(latest_clean),
         available,
         auto_install_supported: false,
+        auto_install_unavailable_reason: unavailable_reason,
         release_notes: release.body,
         published_at: release.published_at,
         release_url,
@@ -203,7 +246,8 @@ async fn fetch_latest_github_release(
 pub fn get_app_runtime_info_cmd(app: AppHandle) -> AppRuntimeInfo {
     let updater_configured = has_configured_updater_pubkey(&app);
     let package_format = detect_package_format().to_string();
-    let auto_install_supported = updater_configured && is_auto_install_supported(&package_format);
+    let (auto_install_supported, _) =
+        platform_auto_install_support(&package_format, updater_configured);
 
     AppRuntimeInfo {
         version: env!("CARGO_PKG_VERSION").to_string(),
@@ -220,69 +264,83 @@ pub fn get_app_runtime_info_cmd(app: AppHandle) -> AppRuntimeInfo {
 pub async fn check_app_update_cmd(app: AppHandle) -> Result<AppUpdateInfo, RiftError> {
     let current_version = env!("CARGO_PKG_VERSION").to_string();
     let package_format = detect_package_format();
-    let platform_auto_install = is_auto_install_supported(package_format);
+    let pubkey_configured = has_configured_updater_pubkey(&app);
+    let (platform_auto_install, unavailable_reason) =
+        platform_auto_install_support(package_format, pubkey_configured);
 
-    if !has_configured_updater_pubkey(&app) {
-        return fetch_latest_github_release(&current_version, platform_auto_install).await;
+    if !pubkey_configured {
+        return fetch_latest_github_release(&current_version, unavailable_reason).await;
     }
 
-    let updater = app
-        .updater()
-        .map_err(|e| RiftError::Internal(format!("Updater initialization failed: {e}")))?;
+    let updater = match app.updater() {
+        Ok(u) => u,
+        Err(_) => {
+            return fetch_latest_github_release(&current_version, unavailable_reason).await;
+        }
+    };
 
-    match updater
-        .check()
-        .await
-        .map_err(|e| RiftError::ConnectionFailed(format!("Update check failed: {e}")))?
-    {
-        Some(update) => {
+    match updater.check().await {
+        Ok(Some(update)) => {
+            let clean_version = update
+                .version
+                .trim()
+                .trim_start_matches(['v', 'V'])
+                .to_string();
+            let release_url = format!(
+                "https://github.com/dpuentel/riftdb/releases/tag/v{clean_version}"
+            );
             let status_message = if platform_auto_install {
-                format!("RiftDB v{} is ready to install.", update.version)
+                format!("RiftDB v{clean_version} is ready to install.")
             } else {
                 format!(
-                    "RiftDB v{} is available. Download the matching package from GitHub Releases.",
-                    update.version
+                    "RiftDB v{clean_version} is available. Download the matching package from GitHub Releases."
                 )
             };
 
             Ok(AppUpdateInfo {
                 current_version,
-                latest_version: Some(update.version.clone()),
+                latest_version: Some(clean_version),
                 available: true,
                 auto_install_supported: platform_auto_install,
-                release_notes: update.body.clone(),
+                auto_install_unavailable_reason: unavailable_reason,
+                release_notes: update.body.clone().filter(|b| !b.trim().is_empty()),
                 published_at: update.date.map(|date| date.to_string()),
-                release_url: GITHUB_RELEASES_URL.to_string(),
+                release_url,
                 status_message,
             })
         }
-        None => Ok(AppUpdateInfo {
+        Ok(None) => Ok(AppUpdateInfo {
             current_version: current_version.clone(),
             latest_version: Some(current_version.clone()),
             available: false,
             auto_install_supported: platform_auto_install,
+            auto_install_unavailable_reason: unavailable_reason,
             release_notes: None,
             published_at: None,
             release_url: GITHUB_RELEASES_URL.to_string(),
             status_message: format!("RiftDB v{current_version} is up to date."),
         }),
+        Err(_) => {
+            let fallback_reason = Some(
+                "Automatic updater manifest unavailable for the latest release; download the installer directly from GitHub Releases."
+                    .to_string(),
+            );
+            fetch_latest_github_release(&current_version, fallback_reason).await
+        }
     }
 }
 
 #[tauri::command]
 pub async fn install_app_update_cmd(app: AppHandle) -> Result<(), RiftError> {
-    if !has_configured_updater_pubkey(&app) {
-        return Err(RiftError::Validation(
-            "In-app updates require a configured signing public key. Download updates from GitHub Releases."
-                .to_string(),
-        ));
-    }
-
+    let pubkey_configured = has_configured_updater_pubkey(&app);
     let package_format = detect_package_format();
-    if !is_auto_install_supported(package_format) {
-        return Err(RiftError::Validation(format!(
-            "Automatic in-app installation is not supported for '{package_format}' packages on this OS. Download the updated package from GitHub Releases."
-        )));
+    let (can_auto_install, reason) =
+        platform_auto_install_support(package_format, pubkey_configured);
+
+    if !can_auto_install {
+        return Err(RiftError::Validation(reason.unwrap_or_else(|| {
+            "In-app auto-install is not supported in this build.".to_string()
+        })));
     }
 
     let updater = app
@@ -299,13 +357,18 @@ pub async fn install_app_update_cmd(app: AppHandle) -> Result<(), RiftError> {
         UPDATE_PROGRESS_EVENT,
         AppUpdateProgress {
             event: "started".to_string(),
+            stage: "downloading".to_string(),
             downloaded_bytes: 0,
             total_bytes: None,
+            percent: None,
         },
     );
 
     let downloaded = Arc::new(AtomicU64::new(0));
     let downloaded_for_chunks = Arc::clone(&downloaded);
+    let total_known = Arc::new(AtomicU64::new(0));
+    let total_for_chunks = Arc::clone(&total_known);
+    let total_for_finish = Arc::clone(&total_known);
     let app_for_chunks = app.clone();
     let app_for_finish = app.clone();
     let downloaded_for_finish = Arc::clone(&downloaded);
@@ -316,29 +379,61 @@ pub async fn install_app_update_cmd(app: AppHandle) -> Result<(), RiftError> {
                 let total_downloaded = downloaded_for_chunks
                     .fetch_add(chunk_len as u64, AtomicOrdering::Relaxed)
                     + chunk_len as u64;
+                if let Some(total) = total_bytes {
+                    total_for_chunks.store(total, AtomicOrdering::Relaxed);
+                }
+                let percent = total_bytes
+                    .filter(|&t| t > 0)
+                    .map(|total| ((total_downloaded.saturating_mul(100)) / total).min(100) as u8);
                 let _ = app_for_chunks.emit(
                     UPDATE_PROGRESS_EVENT,
                     AppUpdateProgress {
                         event: "progress".to_string(),
+                        stage: "downloading".to_string(),
                         downloaded_bytes: total_downloaded,
                         total_bytes,
+                        percent,
                     },
                 );
             },
             move || {
                 let total_downloaded = downloaded_for_finish.load(AtomicOrdering::Relaxed);
+                let known_total = total_for_finish.load(AtomicOrdering::Relaxed);
                 let _ = app_for_finish.emit(
                     UPDATE_PROGRESS_EVENT,
                     AppUpdateProgress {
                         event: "finished".to_string(),
+                        stage: "installing".to_string(),
                         downloaded_bytes: total_downloaded,
-                        total_bytes: Some(total_downloaded),
+                        total_bytes: if known_total > 0 {
+                            Some(known_total)
+                        } else {
+                            Some(total_downloaded)
+                        },
+                        percent: Some(100),
                     },
                 );
             },
         )
         .await
         .map_err(|e| RiftError::Internal(format!("Update installation failed: {e}")))?;
+
+    let final_bytes = downloaded.load(AtomicOrdering::Relaxed);
+    let final_total = total_known.load(AtomicOrdering::Relaxed);
+    let _ = app.emit(
+        UPDATE_PROGRESS_EVENT,
+        AppUpdateProgress {
+            event: "finished".to_string(),
+            stage: "restarting".to_string(),
+            downloaded_bytes: final_bytes,
+            total_bytes: if final_total > 0 {
+                Some(final_total)
+            } else {
+                Some(final_bytes)
+            },
+            percent: Some(100),
+        },
+    );
 
     app.restart();
 }
@@ -348,9 +443,12 @@ pub fn open_external_url_cmd(url: String) -> Result<(), RiftError> {
     let valid_url = validate_external_https_url(&url)?;
 
     #[cfg(target_os = "windows")]
-    let spawn_result = Command::new("rundll32")
-        .args(["url.dll,FileProtocolHandler", &valid_url])
-        .spawn();
+    let spawn_result = {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "start", "", &valid_url]);
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.spawn()
+    };
 
     #[cfg(target_os = "macos")]
     let spawn_result = Command::new("open").arg(&valid_url).spawn();
@@ -382,6 +480,14 @@ mod tests {
         assert!(is_auto_install_supported("appimage"));
         assert!(!is_auto_install_supported("package"));
         assert!(!is_auto_install_supported("unknown"));
+
+        assert_eq!(platform_auto_install_support("appimage", true), (true, None));
+        let (ok_pkg, reason_pkg) = platform_auto_install_support("package", true);
+        assert!(!ok_pkg);
+        assert!(reason_pkg.unwrap().contains("AppImage"));
+        let (ok_nopub, reason_nopub) = platform_auto_install_support("installer", false);
+        assert!(!ok_nopub);
+        assert!(reason_nopub.unwrap().contains("signing key"));
     }
 
     #[test]

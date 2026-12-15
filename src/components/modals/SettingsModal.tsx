@@ -1,10 +1,12 @@
 import {
   AlertTriangle,
+  Check,
   Copy,
+  Database,
   Download,
   ExternalLink,
   FileUp,
-  FolderGit2,
+  FolderOpen,
   Gauge,
   Keyboard,
   Minus,
@@ -22,6 +24,7 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { ResizableDialog } from "@/components/ui/ResizableDialog";
 import { Switch } from "@/components/ui/Switch";
+import { Tooltip } from "@/components/ui/Tooltip";
 import { copyTextToClipboard } from "@/lib/formatters";
 import {
   eventToChord,
@@ -32,10 +35,13 @@ import {
 } from "@/lib/shortcuts";
 import {
   exportWorkspaceBundle,
+  getStorageInfo,
   isTauriRuntime,
+  pickOpenDirectory,
   pickOpenPath,
   pickSavePath,
   RiftIpcError,
+  setDataDirectory,
 } from "@/lib/tauri";
 import {
   MAX_CODE_FONT_SIZE,
@@ -43,18 +49,39 @@ import {
   MIN_CODE_FONT_SIZE,
   MIN_UI_FONT_SIZE,
   useSettingsStore,
+  useTabsStore,
   useToastStore,
   useUpdaterStore,
   useWorkspaceStore,
   type ThemePreference,
 } from "@/stores";
+import type { StorageInfo } from "@/types";
 
 export type SettingsTab =
   | "appearance"
   | "execution"
   | "shortcuts"
+  | "data"
   | "workspaces"
   | "updates";
+
+type NormalizedSettingsTab =
+  | "appearance"
+  | "execution"
+  | "shortcuts"
+  | "data"
+  | "updates";
+
+function normalizeTab(tab: SettingsTab): NormalizedSettingsTab {
+  return tab === "workspaces" ? "data" : tab;
+}
+
+function formatByteSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(1)} KB`;
+  return `${(kb / 1024).toFixed(1)} MB`;
+}
 
 export interface SettingsModalProps {
   open: boolean;
@@ -74,9 +101,15 @@ export function SettingsModal({
   onOpenChange,
   initialTab = "appearance",
 }: SettingsModalProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+  const [activeTab, setActiveTab] = useState<NormalizedSettingsTab>(() =>
+    normalizeTab(initialTab),
+  );
   const [recordingId, setRecordingId] = useState<ShortcutActionId | null>(null);
   const [shortcutFilter, setShortcutFilter] = useState("");
+  const [storageInfo, setStorageInfo] = useState<StorageInfo | null>(null);
+  const [migrateOnMove, setMigrateOnMove] = useState(true);
+  const [changingDir, setChangingDir] = useState(false);
+  const [copiedPath, setCopiedPath] = useState(false);
 
   const theme = useSettingsStore((s) => s.theme);
   const resolvedTheme = useSettingsStore((s) => s.resolvedTheme);
@@ -94,7 +127,10 @@ export function SettingsModal({
   const setShortcut = useSettingsStore((s) => s.setShortcut);
   const resetShortcuts = useSettingsStore((s) => s.resetShortcuts);
   const setAutoCheckUpdates = useSettingsStore((s) => s.setAutoCheckUpdates);
+  const hydrateSettings = useSettingsStore((s) => s.hydrateSettings);
   const pushToast = useToastStore((s) => s.pushToast);
+
+  const hydrateSessionTabs = useTabsStore((s) => s.hydrateSessionTabs);
 
   const runtimeInfo = useUpdaterStore((s) => s.runtimeInfo);
   const updateInfo = useUpdaterStore((s) => s.updateInfo);
@@ -109,6 +145,7 @@ export function SettingsModal({
 
   const workspaces = useWorkspaceStore((s) => s.workspaces);
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
+  const hydrateWorkspace = useWorkspaceStore((s) => s.hydrateWorkspace);
   const importWorkspace = useWorkspaceStore((s) => s.importWorkspace);
 
   const [exportWorkspaceId, setExportWorkspaceId] = useState<string>("");
@@ -121,11 +158,17 @@ export function SettingsModal({
 
   useEffect(() => {
     if (open) {
-      setActiveTab(initialTab);
+      setActiveTab(normalizeTab(initialTab));
       setExportWorkspaceId(activeWorkspaceId ?? workspaces[0]?.id ?? "");
+      void getStorageInfo()
+        .then(setStorageInfo)
+        .catch(() => {
+          // Ignore when unavailable
+        });
     } else {
       setRecordingId(null);
       setShortcutFilter("");
+      setCopiedPath(false);
     }
   }, [open, initialTab, activeWorkspaceId, workspaces]);
 
@@ -347,15 +390,66 @@ export function SettingsModal({
     }
   };
 
+  const applyDataDirectoryChange = async (newDir: string | null) => {
+    setChangingDir(true);
+    try {
+      const updated = await setDataDirectory(newDir, migrateOnMove);
+      setStorageInfo(updated);
+      await Promise.all([hydrateWorkspace(), hydrateSettings()]);
+      const ws = useWorkspaceStore.getState();
+      await hydrateSessionTabs(ws.connections, ws.savedQueries);
+      pushToast({
+        variant: "success",
+        title: updated.isCustom
+          ? "Data folder updated"
+          : "Data folder reset to default",
+        description: updated.currentDataDir,
+      });
+    } catch (err) {
+      pushToast({
+        variant: "error",
+        title: "Failed changing data folder",
+        description:
+          err instanceof RiftIpcError
+            ? err.payload.message
+            : err instanceof Error
+              ? err.message
+              : String(err),
+      });
+    } finally {
+      setChangingDir(false);
+    }
+  };
+
+  const handleChangeDataDir = async () => {
+    const picked = await pickOpenDirectory({
+      title: "Select RiftDB Data Storage Folder",
+      defaultPath: storageInfo?.currentDataDir,
+    });
+    if (!picked) return;
+    await applyDataDirectoryChange(picked);
+  };
+
+  const handleCopyDataPath = async () => {
+    if (!storageInfo) return;
+    const copied = await copyTextToClipboard(storageInfo.currentDataDir);
+    if (copied) {
+      setCopiedPath(true);
+      setTimeout(() => setCopiedPath(false), 1500);
+    }
+  };
+
   const downloadPercent =
-    updaterProgress?.totalBytes && updaterProgress.totalBytes > 0
-      ? Math.min(
-          100,
-          Math.round(
-            (updaterProgress.downloadedBytes / updaterProgress.totalBytes) * 100,
-          ),
-        )
-      : undefined;
+    typeof updaterProgress?.percent === "number"
+      ? updaterProgress.percent
+      : updaterProgress?.totalBytes && updaterProgress.totalBytes > 0
+        ? Math.min(
+            100,
+            Math.round(
+              (updaterProgress.downloadedBytes / updaterProgress.totalBytes) * 100,
+            ),
+          )
+        : undefined;
 
   return (
     <ResizableDialog
@@ -420,15 +514,15 @@ export function SettingsModal({
 
           <button
             type="button"
-            onClick={() => setActiveTab("workspaces")}
+            onClick={() => setActiveTab("data")}
             className={`relative inline-flex h-8 cursor-pointer items-center gap-1.5 px-2 text-xs font-medium transition-colors select-none after:absolute after:inset-x-1 after:bottom-0 after:h-[2px] after:rounded-full ${
-              activeTab === "workspaces"
+              activeTab === "data"
                 ? "text-[var(--text-primary)] after:bg-[var(--accent)]"
                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] after:bg-transparent"
             }`}
           >
-            <FolderGit2 className="h-3.5 w-3.5" />
-            <span>Workspaces</span>
+            <Database className="h-3.5 w-3.5" />
+            <span>Data</span>
           </button>
 
           <button
@@ -760,8 +854,114 @@ export function SettingsModal({
           </div>
         )}
 
-        {activeTab === "workspaces" && (
+        {activeTab === "data" && (
           <div className="flex flex-col gap-3 text-xs">
+            {/* Local Data Directory */}
+            <div className="flex flex-col gap-2.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                  <Database className="h-3.5 w-3.5 text-[var(--accent)]" />
+                  <span>Local Data Directory</span>
+                </div>
+                {storageInfo && (
+                  <span
+                    className={`rounded border px-1.5 py-0.5 text-[0.6875rem] font-medium ${
+                      storageInfo.isCustom
+                        ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                    }`}
+                  >
+                    {storageInfo.isCustom ? "Custom Folder" : "System Default"}
+                  </span>
+                )}
+              </div>
+
+              {storageInfo && (
+                <>
+                  <div className="flex items-center justify-between gap-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div
+                        data-testid="storage-current-dir"
+                        className="truncate font-mono-code text-[0.75rem] text-[var(--text-primary)] select-all"
+                      >
+                        {storageInfo.currentDataDir}
+                      </div>
+                      <div
+                        data-testid="storage-db-path"
+                        className="truncate font-mono-code text-[0.6875rem] text-[var(--text-secondary)]"
+                      >
+                        Database: {storageInfo.dbPath}
+                      </div>
+                      <div
+                        data-testid="storage-default-dir"
+                        className="truncate font-mono-code text-[0.6875rem] text-[var(--text-muted)]"
+                      >
+                        Default: {storageInfo.defaultDataDir}
+                      </div>
+                    </div>
+                    <Tooltip content="Copy Directory Path">
+                      <Button
+                        type="button"
+                        size="icon-sm"
+                        variant="ghost"
+                        aria-label="Copy data directory path"
+                        onClick={() => void handleCopyDataPath()}
+                      >
+                        {copiedPath ? (
+                          <Check className="h-3.5 w-3.5 text-[var(--status-success)]" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </Button>
+                    </Tooltip>
+                  </div>
+
+                  <label className="flex cursor-pointer items-center gap-2 text-[0.75rem] text-[var(--text-secondary)]">
+                    <input
+                      type="checkbox"
+                      checked={migrateOnMove}
+                      onChange={(e) => setMigrateOnMove(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-[var(--accent)]"
+                    />
+                    <span>
+                      Copy current database &amp; vault if destination folder has no riftdb.sqlite yet
+                    </span>
+                  </label>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="default"
+                      size="xs"
+                      disabled={changingDir}
+                      onClick={() => void handleChangeDataDir()}
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      <span>Change Folder…</span>
+                    </Button>
+                    {storageInfo.isCustom && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        disabled={changingDir}
+                        onClick={() => void applyDataDirectoryChange(null)}
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        <span>Reset to Default</span>
+                      </Button>
+                    )}
+                  </div>
+                </>
+              )}
+
+              <div className="text-[0.6875rem] text-[var(--text-muted)]">
+                System defaults: <code className="font-mono-code">~/.local/share/com.riftdb.app</code> (Linux) ·{" "}
+                <code className="font-mono-code">%APPDATA%\com.riftdb.app</code> (Windows) ·{" "}
+                <code className="font-mono-code">~/Library/Application Support/com.riftdb.app</code> (macOS).
+              </div>
+            </div>
+
             <div className="flex items-start gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2.5 text-[0.6875rem] text-[var(--text-secondary)]">
               <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />
               <span>
@@ -979,23 +1179,35 @@ export function SettingsModal({
                       <Download className="h-3.5 w-3.5" />
                       <span>
                         {updaterStatus === "installing"
-                          ? "Installing..."
+                          ? "Updating..."
                           : updaterStatus === "downloading"
-                            ? "Downloading..."
-                            : "Download & Install"}
+                            ? "Updating..."
+                            : "Update Now"}
                       </span>
                     </Button>
                   )}
 
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => void openReleasesPage()}
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    <span>GitHub Releases</span>
-                  </Button>
+                  {updateInfo?.available && !updateInfo.autoInstallSupported ? (
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="xs"
+                      onClick={() => void openReleasesPage()}
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      <span>Download from GitHub</span>
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => void openReleasesPage()}
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      <span>GitHub Releases</span>
+                    </Button>
+                  )}
                 </div>
               </div>
 
@@ -1014,20 +1226,37 @@ export function SettingsModal({
                     className="flex items-center justify-between text-[0.75rem] text-[var(--text-secondary)] tabular-nums"
                   >
                     <span>
-                      {updaterStatus === "installing"
-                        ? "Verifying signature and installing update..."
-                        : "Downloading update package..."}
+                      {updaterProgress?.stage === "installing"
+                        ? "Verifying signature & installing update..."
+                        : updaterProgress?.stage === "restarting"
+                          ? "Restarting RiftDB..."
+                          : updaterStatus === "installing"
+                            ? "Verifying signature & installing update..."
+                            : "Downloading update package..."}
                     </span>
                     {updaterProgress && (
                       <span className="font-mono-code">
+                        {formatByteSize(updaterProgress.downloadedBytes)}
+                        {updaterProgress.totalBytes
+                          ? ` / ${formatByteSize(updaterProgress.totalBytes)}`
+                          : ""}
                         {typeof downloadPercent === "number"
-                          ? `${downloadPercent}%`
-                          : `${Math.round(updaterProgress.downloadedBytes / 1024)} KB`}
+                          ? ` (${downloadPercent}%)`
+                          : ""}
                       </span>
                     )}
                   </div>
                 </div>
               )}
+
+              {updateInfo?.available &&
+                !updateInfo.autoInstallSupported &&
+                updateInfo.autoInstallUnavailableReason && (
+                  <div className="flex items-start gap-2 rounded-md border border-[var(--status-warning)] bg-[var(--status-warning-soft)] px-2.5 py-2 text-[0.75rem] text-[var(--status-warning)]">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>{updateInfo.autoInstallUnavailableReason}</span>
+                  </div>
+                )}
 
               {updaterError && (
                 <div

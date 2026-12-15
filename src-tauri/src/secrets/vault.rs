@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 
 use aes_gcm::aead::rand_core::RngCore;
 use aes_gcm::aead::{Aead, KeyInit, OsRng};
@@ -52,7 +52,7 @@ impl Drop for UnlockedVault {
 }
 
 pub struct EncryptedVaultStore {
-    path: PathBuf,
+    path: RwLock<PathBuf>,
     default_m_cost: u32,
     default_t_cost: u32,
     default_p_cost: u32,
@@ -62,7 +62,7 @@ pub struct EncryptedVaultStore {
 impl EncryptedVaultStore {
     pub fn new(path: PathBuf) -> Self {
         Self {
-            path,
+            path: RwLock::new(path),
             default_m_cost: DEFAULT_M_COST_KIB,
             default_t_cost: DEFAULT_T_COST,
             default_p_cost: DEFAULT_P_COST,
@@ -72,7 +72,7 @@ impl EncryptedVaultStore {
 
     pub fn with_kdf_params(path: PathBuf, m_cost: u32, t_cost: u32, p_cost: u32) -> Self {
         Self {
-            path,
+            path: RwLock::new(path),
             default_m_cost: m_cost,
             default_t_cost: t_cost,
             default_p_cost: p_cost,
@@ -80,12 +80,44 @@ impl EncryptedVaultStore {
         }
     }
 
+    fn current_path(&self) -> PathBuf {
+        self.path
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| PathBuf::from("vault.enc"))
+    }
+
     pub fn exists(&self) -> bool {
-        self.path.exists()
+        self.current_path().exists()
     }
 
     pub fn is_unlocked(&self) -> bool {
         self.state.lock().map(|g| g.is_some()).unwrap_or(false)
+    }
+
+    pub fn relocate(&self, next_path: PathBuf, migrate_existing: bool) -> RiftResult<()> {
+        let mut path_guard = self
+            .path
+            .write()
+            .map_err(|_| RiftError::Secrets("Encrypted vault path lock poisoned".to_string()))?;
+        if *path_guard == next_path {
+            return Ok(());
+        }
+        self.lock();
+        if migrate_existing && path_guard.exists() && !next_path.exists() {
+            if let Some(parent) = next_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent).map_err(|e| {
+                        RiftError::Secrets(format!("Failed creating vault directory: {e}"))
+                    })?;
+                }
+            }
+            std::fs::copy(&*path_guard, &next_path).map_err(|e| {
+                RiftError::Secrets(format!("Failed copying encrypted vault: {e}"))
+            })?;
+        }
+        *path_guard = next_path;
+        Ok(())
     }
 
     pub fn initialize(&self, master_passphrase: &SecretString) -> RiftResult<()> {
@@ -111,7 +143,8 @@ impl EncryptedVaultStore {
             entries: HashMap::new(),
         };
 
-        write_encrypted_envelope(&self.path, &unlocked)?;
+        let vault_path = self.current_path();
+        write_encrypted_envelope(&vault_path, &unlocked)?;
         let mut guard = self
             .state
             .lock()
@@ -121,13 +154,14 @@ impl EncryptedVaultStore {
     }
 
     pub fn unlock(&self, master_passphrase: &SecretString) -> RiftResult<()> {
-        if !self.path.exists() {
+        let vault_path = self.current_path();
+        if !vault_path.exists() {
             return Err(RiftError::NotFound(
                 "Encrypted local vault has not been initialized.".to_string(),
             ));
         }
 
-        let raw = std::fs::read_to_string(&self.path)
+        let raw = std::fs::read_to_string(&vault_path)
             .map_err(|e| RiftError::Secrets(format!("Failed reading encrypted vault: {e}")))?;
         let envelope: VaultEnvelope = serde_json::from_str(&raw)
             .map_err(|e| RiftError::Secrets(format!("Invalid encrypted vault envelope: {e}")))?;
@@ -225,7 +259,7 @@ impl SecretStore for EncryptedVaultStore {
         unlocked
             .entries
             .insert(secret_ref.to_string(), encoded.expose_secret().to_string());
-        write_encrypted_envelope(&self.path, unlocked)
+        write_encrypted_envelope(&self.current_path(), unlocked)
     }
 
     fn delete(&self, secret_ref: &str) -> RiftResult<()> {
@@ -238,7 +272,7 @@ impl SecretStore for EncryptedVaultStore {
         })?;
         if let Some(mut old) = unlocked.entries.remove(secret_ref) {
             old.zeroize();
-            write_encrypted_envelope(&self.path, unlocked)?;
+            write_encrypted_envelope(&self.current_path(), unlocked)?;
         }
         Ok(())
     }

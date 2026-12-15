@@ -104,10 +104,22 @@ To keep every Rift-family desktop app visually cohesive (differentiated only by 
 
 ## 6. In-App Auto-Updater (`tauri-plugin-updater`)
 
-- **Repository Safe Defaults:** Keep `"createUpdaterArtifacts": false` and `"pubkey": ""` (until keypair generation) in `src-tauri/tauri.conf.json` so unsigned local `tauri build` runs work without private keys.
+- **Repository Safe Defaults:** Keep `"createUpdaterArtifacts": false` in `src-tauri/tauri.conf.json` so unsigned local `tauri build` runs work without private keys. Set `"plugins.updater.pubkey"` in `tauri.conf.json` to the base64 public key matching the repository's `TAURI_SIGNING_PRIVATE_KEY` secret in GitHub Actions (Rift-family apps can share the same Minisign signing keypair or use per-app secrets).
 - **Conditional Plugin Registration:** Only register `tauri_plugin_updater::Builder::new().build()` in `src-tauri/src/lib.rs` when `plugins.updater.pubkey` is non-empty.
-- **Graceful Fallback Check:** When `pubkey` is absent, query GitHub Releases REST API (`https://api.github.com/repos/<owner>/<repo>/releases/latest`) with `reqwest` (`rustls-tls`) to notify users of new releases cleanly and link them to GitHub Releases.
-- **UI & Startup Flow:** Provide a **Settings -> Updates** tab (version, platform/package format detection including `APPIMAGE`, auto-check switch, manual check, download progress bar, one-click install on supported packages) plus a non-blocking toast on startup when an update is available. Validate any external URL opened via `open_external_url_cmd` strictly as `https://` before invoking the OS browser launcher.
+- **Graceful Fallback Check:** When `pubkey` is absent or the remote `latest.json` manifest is unavailable for the latest release, fall back gracefully to GitHub Releases REST API (`https://api.github.com/repos/<owner>/<repo>/releases/latest`) with `reqwest` (`rustls-tls`), surfacing a clear `autoInstallUnavailableReason` notice and linking directly to GitHub Releases instead of failing hard.
+- **UI & Startup Flow:** Provide a **Settings -> Updates** tab (version, platform/package format detection including `APPIMAGE`, auto-check switch, manual check, download progress bar with stage/bytes/percentage, one-click `Update Now` on supported packages, and an accent indicator dot on the Settings icon) plus a non-blocking startup toast with direct `Update Now` action when auto-install is supported. Validate any external URL opened via `open_external_url_cmd` strictly as `https://` before invoking `cmd /C start` (Windows `CREATE_NO_WINDOW`) / `open` / `xdg-open`.
+
+---
+
+## 6b. Configurable Local Data Directory & Session Tab Persistence
+
+- **Bootstrap Pointer (`storage-config.json`):** Open the local SQLite database via `open_with_default_dir(app_data_dir)`, resolving `<default_data_dir>/storage-config.json`. If a configured custom folder is valid and writable, store both the SQLite DB (`riftdb.sqlite` / `riftql.db`) and any local encrypted vault (`vault.enc`) there; if unavailable, fall back cleanly to `app_data_dir`.
+- **Hot-Swapping Directory (`get_storage_info_cmd`, `set_data_directory_cmd`):**
+  - Flush WAL (`PRAGMA wal_checkpoint(TRUNCATE)`), close the active SQLite handle cleanly so Windows releases OS file locks, optionally copy the existing database and `vault.enc` when the target folder has none, run migrations, persist/clear `storage-config.json`, relocate the vault path, and re-hydrate frontend state without requiring an app restart.
+  - Expose this in **Settings -> Data** showing the **active directory**, **database path**, **system default directory**, copy-to-clipboard button, migration checkbox, **`Change Folder…`** (`pickOpenDirectory`), and **`Reset to Default`**.
+- **Session Tab Persistence & Tab Controls:**
+  - Debounce open tab state (`tabs`, `activeTabId`) into local SQLite preferences (`session.open_tabs`) and restore it on startup (falling back to a default initial tab only when nothing was restored).
+  - Support **middle-click to close**, **drag-to-reorder**, right-click **Tab Context Menu** (`Duplicate Tab`, `Close Tab`, `Close Other Tabs`), and keyboard tab cycling (`Ctrl+Tab` / `Ctrl+Shift+Tab`).
 
 ---
 
@@ -146,5 +158,6 @@ To keep every Rift-family desktop app visually cohesive (differentiated only by 
 - [ ] Configure `index.html` pre-paint `<script>` + `<meta name="color-scheme" content="light dark">` + live `matchMedia` listener + `16px`/`13px` defaults + `rem`-only TSX rule.
 - [ ] Enforce `src/lib/tauri.ts` as single IPC boundary + Vitest static hygiene audit (`AuditAndPerf.test.tsx`).
 - [ ] Verify pure-Rust TLS (`cargo tree -i openssl-sys` & `aws-lc-sys` empty) and offline tests (`cargo test --offline`, `pnpm test`).
-- [ ] Add `tauri-plugin-updater` + `commands/updater.rs` (pubkey-gated) + Settings `Updates` tab + `scripts/release.mjs` + `scripts/generate-latest-json.mjs` + 4-stage `release.yml` + `mkdir -p dist` in `ci.yml`.
+- [ ] Add `tauri-plugin-updater` + `commands/updater.rs` (configured `pubkey` + graceful GitHub Releases fallback) + Settings `Updates` tab (`Update Now`) + `scripts/release.mjs` + `scripts/generate-latest-json.mjs` + 4-stage `release.yml` + `mkdir -p dist` in `ci.yml`.
+- [ ] Add `storage-config.json` + hot-swap **Local Data Directory** UI in Settings -> `Data` (showing active, database, and default paths + `Change Folder…` / `Reset to Default`) + **Session Tab Persistence** + tab context menu & `Ctrl+Tab` cycling.
 - [ ] Author `docs/*.md` + `website/` Astro Starlight site + Dockerfile for Dokploy push auto-deploys.

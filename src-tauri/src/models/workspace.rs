@@ -57,6 +57,15 @@ pub struct QueryHistoryEntry {
     pub executed_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageInfo {
+    pub current_data_dir: String,
+    pub db_path: String,
+    pub default_data_dir: String,
+    pub is_custom: bool,
+}
+
 pub fn utc_now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339()
 }

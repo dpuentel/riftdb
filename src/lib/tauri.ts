@@ -28,6 +28,7 @@ import type {
   SecretStoreStatus,
   ServerInfo,
   StagingOperation,
+  StorageInfo,
   TablePageRequest,
   TableStructure,
   Workspace,
@@ -102,6 +103,7 @@ interface MockState {
   cancelledQueryIds: Set<string>;
   cancelledExportIds: Set<string>;
   redisKeysByDb: Record<number, Record<string, RedisKeyInspection>>;
+  storage: StorageInfo;
   vault: {
     backend: "os_keychain" | "encrypted_vault";
     exists: boolean;
@@ -501,6 +503,12 @@ function createInitialMockState(): MockState {
     cancelledQueryIds: new Set<string>(),
     cancelledExportIds: new Set<string>(),
     redisKeysByDb: createInitialRedisDb(),
+    storage: {
+      currentDataDir: "~/.local/share/com.riftdb.app",
+      dbPath: "~/.local/share/com.riftdb.app/riftdb.sqlite",
+      defaultDataDir: "~/.local/share/com.riftdb.app",
+      isCustom: false,
+    },
     vault: {
       backend: "os_keychain",
       exists: false,
@@ -2331,6 +2339,60 @@ export async function pickOpenPath(options: {
   return null;
 }
 
+export async function pickOpenDirectory(options?: {
+  title?: string;
+  defaultPath?: string;
+}): Promise<string | null> {
+  if (isTauriRuntime()) {
+    const selected = await openDialog({
+      title: options?.title ?? "Select folder",
+      defaultPath: options?.defaultPath,
+      multiple: false,
+      directory: true,
+    });
+    return typeof selected === "string" ? selected : null;
+  }
+  return null;
+}
+
+export async function getStorageInfo(): Promise<StorageInfo> {
+  if (isTauriRuntime()) {
+    return callTauri<StorageInfo>("get_storage_info_cmd");
+  }
+  return structuredClone(mockState.storage);
+}
+
+export async function setDataDirectory(
+  newDir: string | null,
+  migrateExisting = true,
+): Promise<StorageInfo> {
+  if (isTauriRuntime()) {
+    return callTauri<StorageInfo>("set_data_directory_cmd", {
+      newDir,
+      migrateExisting,
+    });
+  }
+  const trimmed = newDir?.trim() ?? "";
+  if (newDir !== null && !trimmed) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "Data directory path cannot be empty.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  const targetDir = trimmed || mockState.storage.defaultDataDir;
+  const separator = targetDir.includes("\\") ? "\\" : "/";
+  const isCustom = targetDir !== mockState.storage.defaultDataDir;
+  mockState.storage = {
+    ...mockState.storage,
+    currentDataDir: targetDir,
+    dbPath: `${targetDir.replace(/[\\/]+$/, "")}${separator}riftdb.sqlite`,
+    isCustom,
+  };
+  return structuredClone(mockState.storage);
+}
+
 export async function onExportProgress(
   handler: (event: ExportProgressEvent) => void,
 ): Promise<() => void> {
@@ -3032,6 +3094,7 @@ export async function checkAppUpdate(): Promise<AppUpdateInfo> {
     latestVersion: "0.1.0",
     available: false,
     autoInstallSupported: false,
+    autoInstallUnavailableReason: null,
     releaseNotes: null,
     publishedAt: null,
     releaseUrl: DEFAULT_RELEASES_URL,

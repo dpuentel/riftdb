@@ -239,4 +239,47 @@ describe("ExportModal & Workspace JSON Portability", () => {
     const newlyAdded = mergedConns.filter((c) => !preMergeIds.has(c.id));
     expect(newlyAdded.length).toBe(5);
   });
+
+  it("displays default/active data paths and switches or resets Local Data Directory in Settings Data tab", async () => {
+    const pickDirSpy = vi
+      .spyOn(tauri, "pickOpenDirectory")
+      .mockResolvedValue("D:\\RiftDB-Data");
+
+    render(
+      <TooltipProvider>
+        <SettingsModal open onOpenChange={() => {}} initialTab="data" />
+      </TooltipProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("storage-current-dir")).toHaveTextContent(
+        "~/.local/share/com.riftdb.app",
+      );
+    });
+    expect(screen.getByTestId("storage-default-dir")).toHaveTextContent(
+      "Default: ~/.local/share/com.riftdb.app",
+    );
+    expect(screen.getByText("System Default")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Change Folder/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("storage-current-dir")).toHaveTextContent(
+        "D:\\RiftDB-Data",
+      );
+    });
+    expect(screen.getByTestId("storage-db-path")).toHaveTextContent(
+      "Database: D:\\RiftDB-Data\\riftdb.sqlite",
+    );
+    expect(screen.getByText("Custom Folder")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Reset to Default/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId("storage-current-dir")).toHaveTextContent(
+        "~/.local/share/com.riftdb.app",
+      );
+    });
+    expect(screen.getByText("System Default")).toBeInTheDocument();
+    pickDirSpy.mockRestore();
+  });
 });

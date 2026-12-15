@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use secrecy::SecretString;
 use serde::Deserialize;
@@ -8,7 +8,7 @@ use tauri::State;
 
 use crate::error::{RiftError, RiftResult};
 use crate::models::{
-    ConnectionFolder, ConnectionProfile, QueryHistoryEntry, SavedQuery, Workspace,
+    ConnectionFolder, ConnectionProfile, QueryHistoryEntry, SavedQuery, StorageInfo, Workspace,
 };
 use crate::secrets::SecretBundle;
 use crate::state::AppState;
@@ -238,4 +238,35 @@ pub fn import_workspace_bundle(
     };
 
     state.store.import_workspace_json(&raw_json, mode)
+}
+
+#[tauri::command]
+pub fn get_storage_info_cmd(state: State<'_, AppState>) -> RiftResult<StorageInfo> {
+    Ok(state.store.storage_info())
+}
+
+#[tauri::command]
+pub async fn set_data_directory_cmd(
+    state: State<'_, AppState>,
+    new_dir: Option<String>,
+    migrate_existing: bool,
+) -> RiftResult<StorageInfo> {
+    let parsed = match new_dir {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(RiftError::Validation(
+                    "Data directory path cannot be empty.".to_string(),
+                ));
+            }
+            Some(PathBuf::from(trimmed))
+        }
+        None => None,
+    };
+    let _ = state.connections.disconnect_all().await;
+    let info = state.store.set_data_directory(parsed, migrate_existing)?;
+    state
+        .secrets
+        .relocate_vault(Path::new(&info.current_data_dir), migrate_existing)?;
+    Ok(info)
 }

@@ -29,8 +29,11 @@ pub fn run() {
             linux_desktop::ensure_appimage_desktop_integration();
 
             let data_dir = app.path().app_data_dir()?;
-            let store = storage::SqliteStore::open(&data_dir.join("riftdb.sqlite"))?;
-            let secret_manager = secrets::SecretManager::new(data_dir.join("vault.enc"));
+            let store = storage::SqliteStore::open_with_default_dir(data_dir)?;
+            let vault_path = store
+                .active_data_dir()
+                .join(storage::storage_config::VAULT_FILE_NAME);
+            let secret_manager = secrets::SecretManager::new(vault_path);
             app.manage(state::AppState::new(store, secret_manager));
             if commands::updater::has_configured_updater_pubkey(app.handle()) {
                 app.handle()
@@ -62,6 +65,8 @@ pub fn run() {
             commands::storage::set_preference,
             commands::storage::export_workspace_bundle,
             commands::storage::import_workspace_bundle,
+            commands::storage::get_storage_info_cmd,
+            commands::storage::set_data_directory_cmd,
             commands::secrets::get_secret_store_status,
             commands::secrets::enable_encrypted_vault,
             commands::secrets::unlock_encrypted_vault,

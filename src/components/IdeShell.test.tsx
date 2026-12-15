@@ -313,4 +313,75 @@ describe("IDE Shell interactions", () => {
       expect(useWorkspaceStore.getState().history).toHaveLength(0);
     });
   });
+
+  it("supports tab context menu (Duplicate / Close Other Tabs), Ctrl+Tab cycling, and session tab restore", async () => {
+    render(<App />);
+    await waitForHydratedIde();
+
+    const sidebar = screen.getByLabelText("Database explorer sidebar");
+    await waitFor(() => {
+      expect(useTabsStore.getState().tabs).toHaveLength(1);
+    });
+
+    // Open context menu on first tab and duplicate it
+    const firstTab = useTabsStore.getState().tabs[0]!;
+    const firstTabEl = screen.getByTestId(`tab-item-${firstTab.id}`);
+    fireEvent.contextMenu(firstTabEl);
+
+    const menu = await screen.findByRole("menu", { name: "Tab context menu" });
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Duplicate Tab" }));
+    expect(useTabsStore.getState().tabs).toHaveLength(2);
+
+    // Cycle active tab forward & backward via nextTab / prevTab shortcuts
+    const secondTabId = useTabsStore.getState().tabs[1]!.id;
+    expect(useTabsStore.getState().activeTabId).toBe(secondTabId);
+    fireEvent.keyDown(window, { key: "Tab", ctrlKey: true });
+    expect(useTabsStore.getState().activeTabId).toBe(firstTab.id);
+    fireEvent.keyDown(window, { key: "Tab", ctrlKey: true, shiftKey: true });
+    expect(useTabsStore.getState().activeTabId).toBe(secondTabId);
+
+    // Close Other Tabs via context menu
+    const secondTabEl = screen.getByTestId(`tab-item-${secondTabId}`);
+    fireEvent.contextMenu(secondTabEl);
+    const menu2 = await screen.findByRole("menu", { name: "Tab context menu" });
+    fireEvent.click(
+      within(menu2).getByRole("menuitem", { name: "Close Other Tabs" }),
+    );
+    expect(useTabsStore.getState().tabs).toHaveLength(1);
+    expect(useTabsStore.getState().tabs[0]!.id).toBe(secondTabId);
+
+    // Verify persisted session tabs hydrate cleanly
+    const { setPreference } = await import("@/lib/tauri");
+    const conns = useWorkspaceStore.getState().connections;
+    const savedQueries = useWorkspaceStore.getState().savedQueries;
+    await setPreference("session.open_tabs", {
+      activeTabId: "tab-99",
+      tabs: [
+        {
+          id: "tab-99",
+          title: "dev-mysql",
+          kind: "query",
+          isConnectionEditor: true,
+          savedQueryId: null,
+          connectionId: "conn-my-dev",
+          engine: "mysql",
+          environment: "dev",
+          database: "app_dev",
+          query: "SELECT NOW();",
+          dirty: true,
+          objectId: null,
+          tableViewMode: "data",
+          redisDb: 0,
+          redisKey: null,
+        },
+      ],
+    });
+    const restored = await act(async () =>
+      useTabsStore.getState().hydrateSessionTabs(conns, savedQueries),
+    );
+    expect(restored).toBe(true);
+    expect(useTabsStore.getState().tabs).toHaveLength(1);
+    expect(useTabsStore.getState().tabs[0]!.query).toBe("SELECT NOW();");
+    expect(within(sidebar).getByText("dev-mysql")).toBeInTheDocument();
+  });
 });

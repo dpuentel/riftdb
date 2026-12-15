@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { getPreferences, setPreference } from "@/lib/tauri";
 import type {
   ConnectionProfile,
   EngineKind,
@@ -71,8 +72,16 @@ interface TabsState {
     key: string,
   ) => WorkspaceTab;
   closeTab: (id: string) => void;
+  closeOtherTabs: (keepId: string) => void;
+  duplicateTab: (id: string) => WorkspaceTab | null;
   setActiveTab: (id: string) => void;
+  nextTab: () => void;
+  prevTab: () => void;
   reorderTabs: (fromIndex: number, toIndex: number) => void;
+  hydrateSessionTabs: (
+    connections: ConnectionProfile[],
+    savedQueries: SavedQuery[],
+  ) => Promise<boolean>;
   updateTabQuery: (id: string, query: string) => void;
   setTabConnection: (id: string, connection: ConnectionProfile | null) => void;
   setTabExecutionState: (
@@ -122,6 +131,73 @@ interface TabsState {
 }
 
 let tabSeq = 0;
+const SESSION_TABS_PREF_KEY = "session.open_tabs";
+let sessionPersistTimer: ReturnType<typeof setTimeout> | null = null;
+
+interface PersistedSessionTab {
+  id: string;
+  title: string;
+  kind: TabKind;
+  isConnectionEditor: boolean;
+  savedQueryId: string | null;
+  connectionId: string | null;
+  engine: EngineKind | null;
+  environment: EnvironmentTag | null;
+  database: string | null;
+  query: string;
+  dirty: boolean;
+  objectId: string | null;
+  tableViewMode: "data" | "structure";
+  redisDb: number;
+  redisKey: string | null;
+}
+
+interface PersistedSessionState {
+  tabs: PersistedSessionTab[];
+  activeTabId: string | null;
+}
+
+function serializeSessionTabs(
+  tabs: WorkspaceTab[],
+  activeTabId: string | null,
+): PersistedSessionState {
+  return {
+    activeTabId,
+    tabs: tabs.map((t) => ({
+      id: t.id,
+      title: t.title,
+      kind: t.kind,
+      isConnectionEditor: t.isConnectionEditor,
+      savedQueryId: t.savedQueryId,
+      connectionId: t.connectionId,
+      engine: t.engine,
+      environment: t.environment,
+      database: t.database,
+      query: t.query,
+      dirty: t.dirty,
+      objectId: t.objectId,
+      tableViewMode: t.tableViewMode,
+      redisDb: t.redisDb,
+      redisKey: t.redisKey,
+    })),
+  };
+}
+
+function scheduleSessionPersist(getState: () => TabsState): void {
+  if (sessionPersistTimer !== null) {
+    clearTimeout(sessionPersistTimer);
+  }
+  sessionPersistTimer = setTimeout(() => {
+    sessionPersistTimer = null;
+    const { tabs, activeTabId } = getState();
+    void setPreference(
+      SESSION_TABS_PREF_KEY,
+      serializeSessionTabs(tabs, activeTabId),
+    ).catch(() => {
+      // Ignore persistence errors in ephemeral/mock environments
+    });
+  }, 250);
+}
 
 function defaultQueryForEngine(engine: EngineKind | null): string {
   switch (engine) {
@@ -190,6 +266,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       tabs: [...state.tabs, tab],
       activeTabId: tab.id,
     }));
+    scheduleSessionPersist(get);
     return tab;
   },
 
@@ -230,6 +307,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       tabs: [...state.tabs, tab],
       activeTabId: tab.id,
     }));
+    scheduleSessionPersist(get);
     return tab;
   },
 
@@ -270,6 +348,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       tabs: [...state.tabs, tab],
       activeTabId: tab.id,
     }));
+    scheduleSessionPersist(get);
     return tab;
   },
 
@@ -332,6 +411,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       tabs: [...state.tabs, tab],
       activeTabId: tab.id,
     }));
+    scheduleSessionPersist(get);
     return tab;
   },
 
@@ -384,6 +464,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       tabs: [...state.tabs, tab],
       activeTabId: tab.id,
     }));
+    scheduleSessionPersist(get);
     return tab;
   },
 
@@ -399,11 +480,66 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       nextActive = replacement?.id ?? null;
     }
     set({ tabs: nextTabs, activeTabId: nextActive });
+    scheduleSessionPersist(get);
+  },
+
+  closeOtherTabs: (keepId) => {
+    const kept = get().tabs.find((t) => t.id === keepId);
+    if (!kept) return;
+    set({ tabs: [kept], activeTabId: kept.id });
+    scheduleSessionPersist(get);
+  },
+
+  duplicateTab: (id) => {
+    const source = get().tabs.find((t) => t.id === id);
+    if (!source) return null;
+    const nextId = `tab-${++tabSeq}`;
+    const copy: WorkspaceTab = {
+      ...source,
+      id: nextId,
+      title: `${source.title} (copy)`,
+      isConnectionEditor: false,
+      dirty: false,
+      running: false,
+      activeQueryId: null,
+      stagedCount: 0,
+    };
+    set((state) => {
+      const idx = state.tabs.findIndex((t) => t.id === id);
+      const next = [...state.tabs];
+      next.splice(idx >= 0 ? idx + 1 : next.length, 0, copy);
+      return { tabs: next, activeTabId: copy.id };
+    });
+    scheduleSessionPersist(get);
+    return copy;
   },
 
   setActiveTab: (id) => {
     if (get().tabs.some((t) => t.id === id)) {
       set({ activeTabId: id });
+      scheduleSessionPersist(get);
+    }
+  },
+
+  nextTab: () => {
+    const { tabs, activeTabId } = get();
+    if (tabs.length < 2) return;
+    const idx = tabs.findIndex((t) => t.id === activeTabId);
+    const next = tabs[(idx + 1) % tabs.length];
+    if (next) {
+      set({ activeTabId: next.id });
+      scheduleSessionPersist(get);
+    }
+  },
+
+  prevTab: () => {
+    const { tabs, activeTabId } = get();
+    if (tabs.length < 2) return;
+    const idx = tabs.findIndex((t) => t.id === activeTabId);
+    const prev = tabs[(idx - 1 + tabs.length) % tabs.length];
+    if (prev) {
+      set({ activeTabId: prev.id });
+      scheduleSessionPersist(get);
     }
   },
 
@@ -423,6 +559,89 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     if (!moved) return;
     next.splice(toIndex, 0, moved);
     set({ tabs: next });
+    scheduleSessionPersist(get);
+  },
+
+  hydrateSessionTabs: async (connections, savedQueries) => {
+    try {
+      const prefs = await getPreferences();
+      const raw = prefs[SESSION_TABS_PREF_KEY] as
+        | Partial<PersistedSessionState>
+        | undefined;
+      if (!raw || !Array.isArray(raw.tabs) || raw.tabs.length === 0) {
+        return false;
+      }
+
+      const connById = new Map(connections.map((c) => [c.id, c]));
+      const queryById = new Map(savedQueries.map((q) => [q.id, q]));
+      const restored: WorkspaceTab[] = [];
+
+      for (const item of raw.tabs) {
+        if (!item || typeof item.id !== "string" || typeof item.title !== "string") {
+          continue;
+        }
+        if (item.connectionId && !connById.has(item.connectionId)) {
+          continue;
+        }
+        const conn = item.connectionId ? connById.get(item.connectionId) ?? null : null;
+        const sq = item.savedQueryId ? queryById.get(item.savedQueryId) ?? null : null;
+
+        const matchNum = /^tab-(\d+)$/.exec(item.id);
+        if (matchNum) {
+          const parsedSeq = Number(matchNum[1]);
+          if (Number.isFinite(parsedSeq) && parsedSeq > tabSeq) {
+            tabSeq = parsedSeq;
+          }
+        }
+
+        restored.push({
+          id: item.id,
+          title: sq?.title ?? conn?.name ?? item.title,
+          kind: item.kind ?? "query",
+          isConnectionEditor: Boolean(item.isConnectionEditor),
+          savedQueryId: sq ? sq.id : item.savedQueryId ?? null,
+          connectionId: conn?.id ?? null,
+          engine: conn?.engine ?? item.engine ?? null,
+          environment: conn?.environment ?? item.environment ?? null,
+          database: conn?.database_name ?? item.database ?? null,
+          query: typeof item.query === "string" ? item.query : "",
+          dirty: Boolean(item.dirty),
+          stagedCount: 0,
+          running: false,
+          activeQueryId: null,
+          lastResponse: null,
+          lastError: null,
+          activeResultIndex: 0,
+          objectId: item.objectId ?? null,
+          tablePage: 0,
+          tablePageSize: 500,
+          tableSortColumn: null,
+          tableSortDirection: null,
+          tableFilter: null,
+          tableResult: null,
+          tableStructure: null,
+          tableViewMode: item.tableViewMode === "structure" ? "structure" : "data",
+          redisDb: typeof item.redisDb === "number" ? item.redisDb : 0,
+          redisKey: item.redisKey ?? null,
+          redisInspection: null,
+        });
+      }
+
+      if (restored.length === 0) {
+        return false;
+      }
+
+      const activeId =
+        typeof raw.activeTabId === "string" &&
+        restored.some((t) => t.id === raw.activeTabId)
+          ? raw.activeTabId
+          : restored[0]!.id;
+
+      set({ tabs: restored, activeTabId: activeId });
+      return true;
+    } catch {
+      return false;
+    }
   },
 
   updateTabQuery: (id, query) => {
@@ -431,6 +650,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
         t.id === id ? { ...t, query, dirty: true } : t,
       ),
     }));
+    scheduleSessionPersist(get);
   },
 
   setTabConnection: (id, connection) => {
@@ -448,12 +668,16 @@ export const useTabsStore = create<TabsState>((set, get) => ({
           : t,
       ),
     }));
+    scheduleSessionPersist(get);
   },
 
   setTabExecutionState: (id, patch) => {
     set((state) => ({
       tabs: state.tabs.map((t) => (t.id === id ? { ...t, ...patch } : t)),
     }));
+    if ("dirty" in patch || "title" in patch) {
+      scheduleSessionPersist(get);
+    }
   },
 
   setTabTableState: (id, patch) => {
@@ -469,6 +693,10 @@ export const useTabsStore = create<TabsState>((set, get) => ({
   },
 
   resetTabs: () => {
+    if (sessionPersistTimer !== null) {
+      clearTimeout(sessionPersistTimer);
+      sessionPersistTimer = null;
+    }
     set({ tabs: [], activeTabId: null });
   },
 }));

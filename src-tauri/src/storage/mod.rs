@@ -1,8 +1,9 @@
 pub mod migrations;
 pub mod portability;
+pub mod storage_config;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -10,39 +11,107 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::error::{RiftError, RiftResult};
 use crate::models::{
     utc_now_rfc3339, ConnectionFolder, ConnectionProfile, EngineKind, EnvironmentTag,
-    QueryHistoryEntry, SavedQuery, SshConfig, TlsConfig, Workspace,
+    QueryHistoryEntry, SavedQuery, SshConfig, StorageInfo, TlsConfig, Workspace,
 };
+use storage_config::{resolve_active_data_dir, save_storage_config, DB_FILE_NAME};
 
 pub struct SqliteStore {
     conn: Mutex<Connection>,
+    default_data_dir: PathBuf,
+    current_data_dir: Mutex<PathBuf>,
+}
+
+fn ensure_writable_dir(dir: &Path) -> RiftResult<()> {
+    std::fs::create_dir_all(dir)
+        .map_err(|e| RiftError::Storage(format!("Failed creating storage directory: {e}")))?;
+    let probe = dir.join(".riftdb-write-test");
+    std::fs::write(&probe, b"ok")
+        .map_err(|e| RiftError::Storage(format!("Directory is not writable: {e}")))?;
+    let _ = std::fs::remove_file(&probe);
+    Ok(())
+}
+
+fn open_sqlite_file_conn(path: &Path) -> RiftResult<Connection> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                RiftError::Storage(format!("Failed creating storage directory: {e}"))
+            })?;
+        }
+    }
+    let mut conn = Connection::open(path)
+        .map_err(|e| RiftError::Storage(format!("Failed opening SQLite database: {e}")))?;
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA foreign_keys = ON;
+         PRAGMA busy_timeout = 5000;",
+    )
+    .map_err(|e| RiftError::Storage(format!("Failed applying SQLite pragmas: {e}")))?;
+    migrations::run_migrations(&mut conn)?;
+    seed_default_workspace_on_conn(&conn)?;
+    Ok(conn)
+}
+
+fn seed_default_workspace_on_conn(conn: &Connection) -> RiftResult<()> {
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM workspaces", [], |row| row.get(0))
+        .map_err(map_db_err)?;
+    if count == 0 {
+        let now = utc_now_rfc3339();
+        conn.execute(
+            "INSERT INTO workspaces (id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                uuid::Uuid::new_v4().to_string(),
+                "Default Workspace",
+                now,
+                now
+            ],
+        )
+        .map_err(map_db_err)?;
+    }
+    Ok(())
 }
 
 impl SqliteStore {
     pub fn open(path: &Path) -> RiftResult<Self> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    RiftError::Storage(format!("Failed creating storage directory: {e}"))
-                })?;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let conn = open_sqlite_file_conn(path)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            default_data_dir: parent.clone(),
+            current_data_dir: Mutex::new(parent),
+        })
+    }
+
+    /// Opens `riftdb.sqlite`, resolving any custom data directory from `<default_data_dir>/storage-config.json`.
+    /// Falls back cleanly to `default_data_dir` if a previously configured custom directory is unavailable.
+    pub fn open_with_default_dir(default_data_dir: PathBuf) -> RiftResult<Self> {
+        std::fs::create_dir_all(&default_data_dir)
+            .map_err(|e| RiftError::Storage(format!("Failed creating default data dir: {e}")))?;
+        let (preferred_dir, is_custom) = resolve_active_data_dir(&default_data_dir);
+
+        if is_custom && ensure_writable_dir(&preferred_dir).is_ok() {
+            let db_path = preferred_dir.join(DB_FILE_NAME);
+            if let Ok(conn) = open_sqlite_file_conn(&db_path) {
+                return Ok(Self {
+                    conn: Mutex::new(conn),
+                    default_data_dir,
+                    current_data_dir: Mutex::new(preferred_dir),
+                });
             }
         }
 
-        let mut conn = Connection::open(path)
-            .map_err(|e| RiftError::Storage(format!("Failed opening SQLite database: {e}")))?;
-
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA foreign_keys = ON;
-             PRAGMA busy_timeout = 5000;",
-        )
-        .map_err(|e| RiftError::Storage(format!("Failed applying SQLite pragmas: {e}")))?;
-
-        migrations::run_migrations(&mut conn)?;
-        let store = Self {
+        let fallback_db = default_data_dir.join(DB_FILE_NAME);
+        let conn = open_sqlite_file_conn(&fallback_db)?;
+        Ok(Self {
             conn: Mutex::new(conn),
-        };
-        store.seed_default_workspace_if_empty()?;
-        Ok(store)
+            default_data_dir: default_data_dir.clone(),
+            current_data_dir: Mutex::new(default_data_dir),
+        })
     }
 
     pub fn open_in_memory() -> RiftResult<Self> {
@@ -51,38 +120,114 @@ impl SqliteStore {
         conn.execute_batch("PRAGMA foreign_keys = ON;")
             .map_err(|e| RiftError::Storage(format!("Failed applying SQLite pragmas: {e}")))?;
         migrations::run_migrations(&mut conn)?;
-        let store = Self {
+        seed_default_workspace_on_conn(&conn)?;
+        Ok(Self {
             conn: Mutex::new(conn),
+            default_data_dir: PathBuf::from(":memory:"),
+            current_data_dir: Mutex::new(PathBuf::from(":memory:")),
+        })
+    }
+
+    pub fn active_data_dir(&self) -> PathBuf {
+        self.current_data_dir
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| self.default_data_dir.clone())
+    }
+
+    pub fn storage_info(&self) -> StorageInfo {
+        let cur = self.active_data_dir();
+        let db_path = cur.join(DB_FILE_NAME);
+        StorageInfo {
+            current_data_dir: cur.to_string_lossy().to_string(),
+            db_path: db_path.to_string_lossy().to_string(),
+            default_data_dir: self.default_data_dir.to_string_lossy().to_string(),
+            is_custom: cur != self.default_data_dir,
+        }
+    }
+
+    /// Switches the active SQLite storage directory (or resets to default when `new_dir` is `None`),
+    /// checkpointing WAL, optionally copying `riftdb.sqlite` when the destination has none,
+    /// persisting `<default_data_dir>/storage-config.json`, and hot-swapping the active handle.
+    pub fn set_data_directory(
+        &self,
+        new_dir: Option<PathBuf>,
+        migrate_existing: bool,
+    ) -> RiftResult<StorageInfo> {
+        let target_dir = match new_dir {
+            Some(dir) if !dir.as_os_str().is_empty() => dir,
+            Some(_) => {
+                return Err(RiftError::Validation(
+                    "Data directory path cannot be empty.".to_string(),
+                ));
+            }
+            None => self.default_data_dir.clone(),
         };
-        store.seed_default_workspace_if_empty()?;
-        Ok(store)
+
+        ensure_writable_dir(&target_dir)?;
+
+        let mut conn_guard = self.lock_conn()?;
+        let mut dir_guard = self
+            .current_data_dir
+            .lock()
+            .map_err(|_| RiftError::Storage("Current data directory mutex poisoned".to_string()))?;
+
+        if target_dir == *dir_guard {
+            let db_path = target_dir.join(DB_FILE_NAME);
+            return Ok(StorageInfo {
+                current_data_dir: target_dir.to_string_lossy().to_string(),
+                db_path: db_path.to_string_lossy().to_string(),
+                default_data_dir: self.default_data_dir.to_string_lossy().to_string(),
+                is_custom: target_dir != self.default_data_dir,
+            });
+        }
+
+        let _ = conn_guard.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+
+        let source_db = dir_guard.join(DB_FILE_NAME);
+        let target_db = target_dir.join(DB_FILE_NAME);
+
+        // Close active SQLite handle before copying so Windows releases OS file locks
+        *conn_guard = Connection::open_in_memory().map_err(map_db_err)?;
+
+        let swap_result: RiftResult<Connection> = (|| {
+            if migrate_existing && source_db.exists() && !target_db.exists() {
+                std::fs::copy(&source_db, &target_db).map_err(|e| {
+                    RiftError::Storage(format!("Failed copying SQLite database: {e}"))
+                })?;
+            }
+            open_sqlite_file_conn(&target_db)
+        })();
+
+        match swap_result {
+            Ok(next_conn) => {
+                *conn_guard = next_conn;
+                let is_custom = target_dir != self.default_data_dir;
+                save_storage_config(
+                    &self.default_data_dir,
+                    if is_custom { Some(&target_dir) } else { None },
+                )?;
+                *dir_guard = target_dir.clone();
+                Ok(StorageInfo {
+                    current_data_dir: target_dir.to_string_lossy().to_string(),
+                    db_path: target_db.to_string_lossy().to_string(),
+                    default_data_dir: self.default_data_dir.to_string_lossy().to_string(),
+                    is_custom,
+                })
+            }
+            Err(err) => {
+                if let Ok(restored) = open_sqlite_file_conn(&source_db) {
+                    *conn_guard = restored;
+                }
+                Err(err)
+            }
+        }
     }
 
     fn lock_conn(&self) -> RiftResult<std::sync::MutexGuard<'_, Connection>> {
         self.conn
             .lock()
             .map_err(|_| RiftError::Storage("SQLite mutex poisoned".to_string()))
-    }
-
-    fn seed_default_workspace_if_empty(&self) -> RiftResult<()> {
-        let conn = self.lock_conn()?;
-        let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM workspaces", [], |row| row.get(0))
-            .map_err(map_db_err)?;
-        if count == 0 {
-            let now = utc_now_rfc3339();
-            conn.execute(
-                "INSERT INTO workspaces (id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?4)",
-                params![
-                    uuid::Uuid::new_v4().to_string(),
-                    "Default Workspace",
-                    now,
-                    now
-                ],
-            )
-            .map_err(map_db_err)?;
-        }
-        Ok(())
     }
 
     // -----------------------------------------------------------------------
@@ -1121,5 +1266,72 @@ mod tests {
             store.delete_query_history_entry("missing-id"),
             Err(RiftError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn custom_data_directory_migrates_persists_resets_and_falls_back_cleanly() {
+        let root = std::env::temp_dir().join(format!("riftdb-datadir-{}", uuid::Uuid::new_v4()));
+        let default_dir = root.join("default");
+        let custom_dir = root.join("custom");
+
+        {
+            let store = SqliteStore::open_with_default_dir(default_dir.clone())
+                .expect("open default dir");
+            let info = store.storage_info();
+            assert!(!info.is_custom);
+            assert_eq!(PathBuf::from(&info.default_data_dir), default_dir);
+
+            let ws = store.list_workspaces().expect("ws").remove(0);
+            store
+                .save_connection(&sample_connection(&ws.id, None, "migrated-pg"))
+                .expect("save connection in default");
+
+            let moved = store
+                .set_data_directory(Some(custom_dir.clone()), true)
+                .expect("move to custom dir");
+            assert!(moved.is_custom);
+            assert_eq!(PathBuf::from(&moved.current_data_dir), custom_dir);
+            assert!(custom_dir.join(DB_FILE_NAME).exists());
+            assert!(default_dir.join(storage_config::CONFIG_FILE_NAME).exists());
+
+            let conns = store.list_connections(&ws.id).expect("migrated conns");
+            assert_eq!(conns.len(), 1);
+            assert_eq!(conns[0].name, "migrated-pg");
+        }
+
+        // Re-opening resolves the custom data dir from storage-config.json
+        {
+            let reopened = SqliteStore::open_with_default_dir(default_dir.clone())
+                .expect("reopen custom dir");
+            let info = reopened.storage_info();
+            assert!(info.is_custom);
+            assert_eq!(PathBuf::from(&info.current_data_dir), custom_dir);
+            let ws = reopened.list_workspaces().expect("ws").remove(0);
+            assert_eq!(
+                reopened.list_connections(&ws.id).expect("conns").len(),
+                1
+            );
+
+            // Reset back to default
+            let reset = reopened
+                .set_data_directory(None, false)
+                .expect("reset to default");
+            assert!(!reset.is_custom);
+            assert_eq!(PathBuf::from(&reset.current_data_dir), default_dir);
+            assert!(!default_dir.join(storage_config::CONFIG_FILE_NAME).exists());
+        }
+
+        // Fallback gracefully if storage-config points to a non-directory file path
+        let blocking_file = root.join("not-a-dir");
+        std::fs::write(&blocking_file, b"file").expect("write blocking file");
+        save_storage_config(&default_dir, Some(&blocking_file)).expect("write bad config");
+        {
+            let fallback = SqliteStore::open_with_default_dir(default_dir.clone())
+                .expect("fallback cleanly");
+            assert!(!fallback.storage_info().is_custom);
+            assert_eq!(fallback.active_data_dir(), default_dir);
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

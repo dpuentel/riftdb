@@ -90,9 +90,13 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
   installUpdate: async () => {
     set({ status: "downloading", error: null, progress: null });
     const unlisten = await onAppUpdateProgress((progress) => {
+      const isInstalling =
+        progress.stage === "installing" ||
+        progress.stage === "restarting" ||
+        progress.event === "finished";
       set({
         progress,
-        status: progress.event === "finished" ? "installing" : "downloading",
+        status: isInstalling ? "installing" : "downloading",
       });
     });
 

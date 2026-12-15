@@ -212,6 +212,24 @@ impl ConnectionManager {
         Ok(())
     }
 
+    pub async fn disconnect_all(&self) -> RiftResult<()> {
+        let pool_drivers: Vec<Arc<dyn EngineDriver>> = {
+            let mut pools = self.pools.write().await;
+            pools.drain().map(|(_, d)| d).collect()
+        };
+        for driver in pool_drivers {
+            let _ = driver.close().await;
+        }
+        let session_drivers: Vec<Arc<dyn EngineDriver>> = {
+            let mut sessions = self.tab_sessions.write().await;
+            sessions.drain().map(|(_, d)| d).collect()
+        };
+        for driver in session_drivers {
+            let _ = driver.close().await;
+        }
+        Ok(())
+    }
+
     pub async fn release_tab_session(&self, tab_id: &str) -> RiftResult<()> {
         let mut sessions = self.tab_sessions.write().await;
         let keys: Vec<(String, String)> = sessions
