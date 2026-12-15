@@ -1,17 +1,27 @@
 import {
+  AlertTriangle,
   Copy,
   Download,
   ExternalLink,
   FileUp,
+  FolderGit2,
+  Gauge,
+  Keyboard,
+  Minus,
+  Palette,
+  Plus,
   RefreshCw,
   RotateCcw,
+  Search,
   ShieldCheck,
+  Type,
   Upload,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { ResizableDialog } from "@/components/ui/ResizableDialog";
+import { Switch } from "@/components/ui/Switch";
 import { copyTextToClipboard } from "@/lib/formatters";
 import {
   eventToChord,
@@ -28,6 +38,10 @@ import {
   RiftIpcError,
 } from "@/lib/tauri";
 import {
+  MAX_CODE_FONT_SIZE,
+  MAX_UI_FONT_SIZE,
+  MIN_CODE_FONT_SIZE,
+  MIN_UI_FONT_SIZE,
   useSettingsStore,
   useToastStore,
   useUpdaterStore,
@@ -48,6 +62,13 @@ export interface SettingsModalProps {
   initialTab?: SettingsTab;
 }
 
+const UI_FONT_PRESETS = [
+  { label: "Compact", size: 14 },
+  { label: "Default", size: 16 },
+  { label: "Comfortable", size: 18 },
+  { label: "Large", size: 20 },
+] as const;
+
 export function SettingsModal({
   open,
   onOpenChange,
@@ -55,8 +76,10 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [recordingId, setRecordingId] = useState<ShortcutActionId | null>(null);
+  const [shortcutFilter, setShortcutFilter] = useState("");
 
   const theme = useSettingsStore((s) => s.theme);
+  const resolvedTheme = useSettingsStore((s) => s.resolvedTheme);
   const uiFontSize = useSettingsStore((s) => s.uiFontSize);
   const codeFontSize = useSettingsStore((s) => s.codeFontSize);
   const defaultExplorerLimit = useSettingsStore((s) => s.defaultExplorerLimit);
@@ -100,6 +123,9 @@ export function SettingsModal({
     if (open) {
       setActiveTab(initialTab);
       setExportWorkspaceId(activeWorkspaceId ?? workspaces[0]?.id ?? "");
+    } else {
+      setRecordingId(null);
+      setShortcutFilter("");
     }
   }, [open, initialTab, activeWorkspaceId, workspaces]);
 
@@ -108,6 +134,19 @@ export function SettingsModal({
       void loadRuntimeInfo();
     }
   }, [open, activeTab, runtimeInfo, loadRuntimeInfo]);
+
+  const filteredShortcuts = useMemo(() => {
+    const query = shortcutFilter.trim().toLowerCase();
+    if (!query) return SHORTCUT_DEFINITIONS;
+    return SHORTCUT_DEFINITIONS.filter((def) => {
+      const chord = shortcuts[def.id];
+      return (
+        def.label.toLowerCase().includes(query) ||
+        def.category.toLowerCase().includes(query) ||
+        formatShortcutForDisplay(chord).toLowerCase().includes(query)
+      );
+    });
+  }, [shortcutFilter, shortcuts]);
 
   const handleShortcutRecord = (
     actionId: ShortcutActionId,
@@ -308,236 +347,432 @@ export function SettingsModal({
     }
   };
 
+  const downloadPercent =
+    updaterProgress?.totalBytes && updaterProgress.totalBytes > 0
+      ? Math.min(
+          100,
+          Math.round(
+            (updaterProgress.downloadedBytes / updaterProgress.totalBytes) * 100,
+          ),
+        )
+      : undefined;
+
   return (
     <ResizableDialog
       modalId="settings-modal"
       open={open}
       onOpenChange={onOpenChange}
       heading="Settings"
-      description="Customize RiftDB appearance, execution safety limits, keyboard shortcuts, and workspace portability."
+      description="Configure appearance, typography, query execution caps, shortcuts, workspaces, and updates."
       defaultWidth={640}
       defaultHeight={480}
+      minWidth={520}
+      minHeight={380}
+      footer={
+        <Button variant="primary" size="sm" onClick={() => onOpenChange(false)}>
+          Done
+        </Button>
+      }
     >
-      <div className="flex h-full flex-col gap-4">
-        <div className="flex gap-1 border-b border-[var(--border-subtle)] pb-2">
-          {(
-            [
-              ["appearance", "Appearance"],
-              ["execution", "Execution"],
-              ["shortcuts", "Shortcuts"],
-              ["workspaces", "Workspaces"],
-              ["updates", "Updates"],
-            ] as const
-          ).map(([id, label]) => (
-            <Button
-              key={id}
-              variant={activeTab === id ? "primary" : "ghost"}
-              size="xs"
-              onClick={() => setActiveTab(id)}
-            >
-              {label}
-            </Button>
-          ))}
-        </div>
+      <div className="flex flex-col gap-4">
+        <nav
+          aria-label="Settings sections"
+          className="-mx-4 -mt-1 flex items-center gap-1 border-b border-[var(--border-subtle)] px-4"
+        >
+          <button
+            type="button"
+            onClick={() => setActiveTab("appearance")}
+            className={`relative inline-flex h-8 cursor-pointer items-center gap-1.5 px-2 text-xs font-medium transition-colors select-none after:absolute after:inset-x-1 after:bottom-0 after:h-[2px] after:rounded-full ${
+              activeTab === "appearance"
+                ? "text-[var(--text-primary)] after:bg-[var(--accent)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] after:bg-transparent"
+            }`}
+          >
+            <Palette className="h-3.5 w-3.5" />
+            <span>Appearance</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("execution")}
+            className={`relative inline-flex h-8 cursor-pointer items-center gap-1.5 px-2 text-xs font-medium transition-colors select-none after:absolute after:inset-x-1 after:bottom-0 after:h-[2px] after:rounded-full ${
+              activeTab === "execution"
+                ? "text-[var(--text-primary)] after:bg-[var(--accent)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] after:bg-transparent"
+            }`}
+          >
+            <Gauge className="h-3.5 w-3.5" />
+            <span>Execution</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("shortcuts")}
+            className={`relative inline-flex h-8 cursor-pointer items-center gap-1.5 px-2 text-xs font-medium transition-colors select-none after:absolute after:inset-x-1 after:bottom-0 after:h-[2px] after:rounded-full ${
+              activeTab === "shortcuts"
+                ? "text-[var(--text-primary)] after:bg-[var(--accent)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] after:bg-transparent"
+            }`}
+          >
+            <Keyboard className="h-3.5 w-3.5" />
+            <span>Shortcuts</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("workspaces")}
+            className={`relative inline-flex h-8 cursor-pointer items-center gap-1.5 px-2 text-xs font-medium transition-colors select-none after:absolute after:inset-x-1 after:bottom-0 after:h-[2px] after:rounded-full ${
+              activeTab === "workspaces"
+                ? "text-[var(--text-primary)] after:bg-[var(--accent)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] after:bg-transparent"
+            }`}
+          >
+            <FolderGit2 className="h-3.5 w-3.5" />
+            <span>Workspaces</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("updates")}
+            className={`relative inline-flex h-8 cursor-pointer items-center gap-1.5 px-2 text-xs font-medium transition-colors select-none after:absolute after:inset-x-1 after:bottom-0 after:h-[2px] after:rounded-full ${
+              activeTab === "updates"
+                ? "text-[var(--text-primary)] after:bg-[var(--accent)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] after:bg-transparent"
+            }`}
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>Updates</span>
+            {updateInfo?.available && (
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
+              />
+            )}
+          </button>
+        </nav>
 
         {activeTab === "appearance" && (
-          <div className="space-y-4 text-xs">
-            <div className="flex items-center justify-between">
-              <div>
-                <div className="font-medium text-[var(--text-primary)]">
-                  Theme
-                </div>
-                <div className="text-[0.6875rem] text-[var(--text-secondary)]">
-                  Dark-first slate palette with full Light mode parity.
-                </div>
+          <div className="flex flex-col gap-4 text-xs">
+            <div className="flex flex-col gap-2">
+              <span className="text-xs font-medium text-[var(--text-primary)]">
+                Theme
+              </span>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: "dark", label: "Dark" },
+                    { id: "light", label: "Light" },
+                    {
+                      id: "system",
+                      label: `System (${resolvedTheme === "dark" ? "Dark" : "Light"})`,
+                    },
+                  ] as Array<{ id: ThemePreference; label: string }>
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setTheme(opt.id)}
+                    className={`cursor-pointer rounded-md border px-3 py-2 text-xs font-medium transition-colors ${
+                      theme === opt.id
+                        ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
               </div>
-              <div className="flex gap-1">
-                {(["dark", "light", "system"] as ThemePreference[]).map(
-                  (mode) => (
-                    <Button
-                      key={mode}
-                      variant={theme === mode ? "primary" : "default"}
-                      size="xs"
-                      onClick={() => setTheme(mode)}
+            </div>
+
+            <div className="flex flex-col gap-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                <Type className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <span>Typography &amp; Font Size</span>
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center justify-between">
+                  <label
+                    htmlFor="ui-font-size-input"
+                    className="text-xs font-medium text-[var(--text-primary)]"
+                  >
+                    Interface Font Size
+                  </label>
+                  <span className="rounded border border-[var(--border-subtle)] bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono-code text-[0.6875rem] font-medium text-[var(--accent)] tabular-nums">
+                    {uiFontSize}px
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-4 gap-1.5">
+                  {UI_FONT_PRESETS.map((preset) => (
+                    <button
+                      key={preset.size}
+                      type="button"
+                      onClick={() => setUiFontSize(preset.size)}
+                      className={`cursor-pointer rounded border px-2 py-1 text-[0.75rem] font-medium transition-colors ${
+                        uiFontSize === preset.size
+                          ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      }`}
                     >
-                      {mode.charAt(0).toUpperCase() + mode.slice(1)}
-                    </Button>
-                  ),
-                )}
-              </div>
-            </div>
+                      {preset.label} ({preset.size}px)
+                    </button>
+                  ))}
+                </div>
 
-            <div className="flex items-center justify-between">
-              <div>
-                <label
-                  htmlFor="ui-font-size-input"
-                  className="font-medium text-[var(--text-primary)]"
-                >
-                  UI Font Size ({uiFontSize}px)
-                </label>
-                <div className="text-[0.6875rem] text-[var(--text-secondary)]">
-                  Scales chrome controls and labels proportionally (13–22px).
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="icon-sm"
+                    variant="default"
+                    aria-label="Decrease interface font size"
+                    disabled={uiFontSize <= MIN_UI_FONT_SIZE}
+                    onClick={() => setUiFontSize(uiFontSize - 1)}
+                  >
+                    <Minus className="h-3 w-3" />
+                  </Button>
+                  <input
+                    id="ui-font-size-input"
+                    type="range"
+                    min={MIN_UI_FONT_SIZE}
+                    max={MAX_UI_FONT_SIZE}
+                    step={1}
+                    value={uiFontSize}
+                    aria-label="Interface font size"
+                    onChange={(e) => setUiFontSize(Number(e.target.value))}
+                    className="flex-1 cursor-pointer accent-[var(--accent)]"
+                  />
+                  <Button
+                    size="icon-sm"
+                    variant="default"
+                    aria-label="Increase interface font size"
+                    disabled={uiFontSize >= MAX_UI_FONT_SIZE}
+                    onClick={() => setUiFontSize(uiFontSize + 1)}
+                  >
+                    <Plus className="h-3 w-3" />
+                  </Button>
                 </div>
               </div>
-              <Input
-                id="ui-font-size-input"
-                type="number"
-                min={13}
-                max={22}
-                value={uiFontSize}
-                onChange={(e) => setUiFontSize(Number(e.target.value))}
-                className="w-20 tabular-nums font-mono"
-              />
-            </div>
 
-            <div className="flex items-center justify-between">
-              <div>
-                <label
-                  htmlFor="code-font-size-input"
-                  className="font-medium text-[var(--text-primary)]"
-                >
-                  Code & Grid Font Size ({codeFontSize}px)
-                </label>
-                <div className="text-[0.6875rem] text-[var(--text-secondary)]">
-                  Applies to query editor, DataGrid cells, and JSON trees (11–22px).
+              <div className="flex flex-col gap-1.5 border-t border-[var(--border-subtle)] pt-2.5">
+                <div className="flex items-center justify-between">
+                  <label
+                    htmlFor="code-font-size-input"
+                    className="text-xs font-medium text-[var(--text-primary)]"
+                  >
+                    Code &amp; Grid Font Size
+                  </label>
+                  <span className="rounded border border-[var(--border-subtle)] bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono-code text-[0.6875rem] font-medium text-[var(--accent)] tabular-nums">
+                    {codeFontSize}px
+                  </span>
                 </div>
+
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="icon-sm"
+                    variant="default"
+                    aria-label="Decrease code font size"
+                    disabled={codeFontSize <= MIN_CODE_FONT_SIZE}
+                    onClick={() => setCodeFontSize(codeFontSize - 1)}
+                  >
+                    <Minus className="h-3 w-3" />
+                  </Button>
+                  <input
+                    id="code-font-size-input"
+                    type="range"
+                    min={MIN_CODE_FONT_SIZE}
+                    max={MAX_CODE_FONT_SIZE}
+                    step={1}
+                    value={codeFontSize}
+                    aria-label="Code font size"
+                    onChange={(e) => setCodeFontSize(Number(e.target.value))}
+                    className="flex-1 cursor-pointer accent-[var(--accent)]"
+                  />
+                  <Button
+                    size="icon-sm"
+                    variant="default"
+                    aria-label="Increase code font size"
+                    disabled={codeFontSize >= MAX_CODE_FONT_SIZE}
+                    onClick={() => setCodeFontSize(codeFontSize + 1)}
+                  >
+                    <Plus className="h-3 w-3" />
+                  </Button>
+                </div>
+
+                <pre
+                  style={{ fontSize: `${codeFontSize}px` }}
+                  className="overflow-hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono-code text-[var(--text-primary)]"
+                >
+                  {"SELECT id, email, status FROM accounts WHERE active = true LIMIT 50;"}
+                </pre>
               </div>
-              <Input
-                id="code-font-size-input"
-                type="number"
-                min={11}
-                max={22}
-                value={codeFontSize}
-                onChange={(e) => setCodeFontSize(Number(e.target.value))}
-                className="w-20 tabular-nums font-mono"
-              />
             </div>
           </div>
         )}
 
         {activeTab === "execution" && (
-          <div className="space-y-4 text-xs">
-            <div className="flex items-center justify-between">
-              <div>
+          <div className="flex flex-col gap-3 text-xs">
+            <div className="grid grid-cols-2 gap-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3">
+              <div className="flex flex-col gap-1.5">
                 <label
                   htmlFor="explorer-limit-input"
-                  className="font-medium text-[var(--text-primary)]"
+                  className="text-xs font-medium text-[var(--text-primary)]"
                 >
                   Explorer Page Size
                 </label>
-                <div className="text-[0.6875rem] text-[var(--text-secondary)]">
+                <Input
+                  id="explorer-limit-input"
+                  type="number"
+                  min={50}
+                  max={5000}
+                  value={defaultExplorerLimit}
+                  onChange={(e) =>
+                    setDefaultLimits(Number(e.target.value), defaultEditorLimit)
+                  }
+                  className="font-mono-code tabular-nums"
+                />
+                <span className="text-[0.6875rem] text-[var(--text-secondary)]">
                   Rows fetched per page when browsing tables or collections.
-                </div>
+                </span>
               </div>
-              <Input
-                id="explorer-limit-input"
-                type="number"
-                min={50}
-                max={5000}
-                value={defaultExplorerLimit}
-                onChange={(e) =>
-                  setDefaultLimits(Number(e.target.value), defaultEditorLimit)
-                }
-                className="w-24 tabular-nums font-mono"
-              />
-            </div>
 
-            <div className="flex items-center justify-between">
-              <div>
+              <div className="flex flex-col gap-1.5">
                 <label
                   htmlFor="editor-limit-input"
-                  className="font-medium text-[var(--text-primary)]"
+                  className="text-xs font-medium text-[var(--text-primary)]"
                 >
                   Editor Safety Row Cap
                 </label>
-                <div className="text-[0.6875rem] text-[var(--text-secondary)]">
+                <Input
+                  id="editor-limit-input"
+                  type="number"
+                  min={100}
+                  max={100000}
+                  value={defaultEditorLimit}
+                  onChange={(e) =>
+                    setDefaultLimits(defaultExplorerLimit, Number(e.target.value))
+                  }
+                  className="font-mono-code tabular-nums"
+                />
+                <span className="text-[0.6875rem] text-[var(--text-secondary)]">
                   Maximum rows returned per ad-hoc query before truncating.
-                </div>
+                </span>
               </div>
-              <Input
-                id="editor-limit-input"
-                type="number"
-                min={100}
-                max={100000}
-                value={defaultEditorLimit}
-                onChange={(e) =>
-                  setDefaultLimits(defaultExplorerLimit, Number(e.target.value))
-                }
-                className="w-24 tabular-nums font-mono"
-              />
             </div>
           </div>
         )}
 
         {activeTab === "shortcuts" && (
-          <div className="space-y-2 text-xs">
-            <div className="flex items-center justify-between pb-1">
-              <span className="text-[0.6875rem] text-[var(--text-secondary)]">
-                Click any binding and press your new key combination.
-              </span>
-              <Button variant="ghost" size="xs" onClick={resetShortcuts}>
+          <div className="flex flex-col gap-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute top-1.5 left-2.5 h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                <Input
+                  value={shortcutFilter}
+                  onChange={(e) => setShortcutFilter(e.target.value)}
+                  placeholder="Filter keyboard shortcuts..."
+                  aria-label="Filter shortcuts"
+                  className="pl-8"
+                />
+              </div>
+              <Button variant="default" size="xs" onClick={resetShortcuts}>
                 <RotateCcw className="h-3 w-3" />
-                Reset Defaults
+                <span>Reset Defaults</span>
               </Button>
             </div>
 
-            <div className="divide-y divide-[var(--border-subtle)] rounded-[var(--radius-md)] border border-[var(--border-subtle)]">
-              {SHORTCUT_DEFINITIONS.map((def) => {
-                const isRecording = recordingId === def.id;
-                const chord = shortcuts[def.id];
-                return (
-                  <div
-                    key={def.id}
-                    className="flex items-center justify-between px-3 py-2"
-                  >
-                    <div>
-                      <div className="font-medium text-[var(--text-primary)]">
-                        {def.label}
-                      </div>
-                      <div className="text-[0.625rem] text-[var(--text-muted)]">
-                        {def.category} · {def.scope}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      data-testid={`shortcut-btn-${def.id}`}
-                      onClick={() => setRecordingId(def.id)}
-                      onKeyDown={(e) => {
-                        if (isRecording) {
-                          handleShortcutRecord(def.id, e);
-                        }
-                      }}
-                      className={`h-6 min-w-24 rounded-[var(--radius-sm)] border px-2 font-mono text-[0.6875rem] cursor-pointer ${
-                        isRecording
-                          ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                          : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
-                      }`}
-                    >
-                      {isRecording
-                        ? "Press keys..."
-                        : formatShortcutForDisplay(chord)}
-                    </button>
-                  </div>
-                );
-              })}
+            <div className="max-h-72 overflow-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] rift-scroll">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[0.75rem] text-[var(--text-secondary)]">
+                    <th className="px-2.5 py-1.5">Action</th>
+                    <th className="px-2.5 py-1.5">Category</th>
+                    <th className="px-2.5 py-1.5 text-right">Shortcut</th>
+                    <th className="w-9 px-1 py-1.5" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredShortcuts.map((def) => {
+                    const isRecording = recordingId === def.id;
+                    const chord = shortcuts[def.id];
+                    const isCustom = chord !== def.defaultChord;
+                    return (
+                      <tr
+                        key={def.id}
+                        className="border-b border-[var(--border-subtle)] last:border-b-0 hover:bg-[var(--bg-hover)]"
+                      >
+                        <td className="px-2.5 py-1.5">
+                          <div className="font-medium text-[var(--text-primary)]">
+                            {def.label}
+                          </div>
+                          <div className="text-[0.625rem] text-[var(--text-muted)]">
+                            {def.scope}
+                          </div>
+                        </td>
+                        <td className="px-2.5 py-1.5">
+                          <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-secondary)]">
+                            {def.category}
+                          </span>
+                        </td>
+                        <td className="px-2.5 py-1.5 text-right">
+                          <button
+                            type="button"
+                            data-testid={`shortcut-btn-${def.id}`}
+                            aria-label={`Record shortcut for ${def.label}`}
+                            onClick={() =>
+                              setRecordingId(isRecording ? null : def.id)
+                            }
+                            onKeyDown={(e) => {
+                              if (isRecording) {
+                                handleShortcutRecord(def.id, e);
+                              }
+                            }}
+                            className={`cursor-pointer rounded border px-2 py-0.5 font-mono-code text-[0.6875rem] transition-colors ${
+                              isRecording
+                                ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                : isCustom
+                                  ? "border-[var(--accent)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+                                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            {isRecording
+                              ? "Press keys..."
+                              : formatShortcutForDisplay(chord)}
+                          </button>
+                        </td>
+                        <td className="px-1 py-1.5 text-center">
+                          {isCustom && (
+                            <Button
+                              size="icon-sm"
+                              variant="ghost"
+                              aria-label={`Reset shortcut for ${def.label}`}
+                              onClick={() => setShortcut(def.id, def.defaultChord)}
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                            </Button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           </div>
         )}
 
         {activeTab === "workspaces" && (
-          <div className="space-y-4 text-xs">
-            <div className="flex items-start gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2.5 text-[0.6875rem] text-[var(--text-secondary)]">
+          <div className="flex flex-col gap-3 text-xs">
+            <div className="flex items-start gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2.5 text-[0.6875rem] text-[var(--text-secondary)]">
               <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />
               <span>
                 Sanitized portability (
-                <code className="font-mono">riftdb.workspace.v1</code>): exports
-                omit all passwords, SSH keys, passphrases, TLS client keys, and
-                secret references.
+                <code className="font-mono-code">riftdb.workspace.v1</code>):
+                exports omit all passwords, SSH keys, passphrases, TLS client
+                keys, and secret references.
               </span>
             </div>
 
-            {/* Export Workspace */}
-            <div className="space-y-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3">
+            <div className="flex flex-col gap-2.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3">
               <div className="font-medium text-[var(--text-primary)]">
                 Export Workspace JSON
               </div>
@@ -546,7 +781,7 @@ export function SettingsModal({
                   aria-label="Workspace to export"
                   value={exportWorkspaceId}
                   onChange={(e) => setExportWorkspaceId(e.target.value)}
-                  className="h-7 min-w-48 flex-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)]"
+                  className="h-7 min-w-48 flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                 >
                   {workspaces.map((w) => (
                     <option key={w.id} value={w.id}>
@@ -563,7 +798,7 @@ export function SettingsModal({
                   onClick={() => void handleCopyWorkspaceJson()}
                 >
                   <Copy className="h-3 w-3" />
-                  Copy Sanitized JSON
+                  <span>Copy Sanitized JSON</span>
                 </Button>
 
                 <Button
@@ -574,30 +809,29 @@ export function SettingsModal({
                   onClick={() => void handleExportWorkspaceFile()}
                 >
                   <Download className="h-3 w-3" />
-                  Export JSON File
+                  <span>Export JSON File</span>
                 </Button>
               </div>
             </div>
 
-            {/* Import Workspace */}
-            <div className="space-y-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3">
-              <div className="flex items-center justify-between">
+            <div className="flex flex-col gap-2.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3">
+              <div className="flex items-center justify-between gap-2">
                 <span className="font-medium text-[var(--text-primary)]">
                   Import Workspace JSON
                 </span>
-                <div className="flex items-center gap-1">
+                <div className="flex gap-1">
                   <Button
                     type="button"
-                    variant={importMode === "new" ? "primary" : "default"}
                     size="xs"
+                    variant={importMode === "new" ? "primary" : "default"}
                     onClick={() => setImportMode("new")}
                   >
-                    New Workspace
+                    Create New
                   </Button>
                   <Button
                     type="button"
-                    variant={importMode === "merge" ? "primary" : "default"}
                     size="xs"
+                    variant={importMode === "merge" ? "primary" : "default"}
                     onClick={() => setImportMode("merge")}
                   >
                     Merge into Active
@@ -623,10 +857,10 @@ export function SettingsModal({
                   onClick={() => void handlePickImportFile()}
                 >
                   <FileUp className="h-3 w-3" />
-                  Load JSON File
+                  <span>Load JSON File</span>
                 </Button>
                 {importPath && (
-                  <span className="truncate font-mono text-[0.6875rem] text-[var(--text-secondary)]">
+                  <span className="truncate font-mono-code text-[0.6875rem] text-[var(--text-secondary)]">
                     {importPath}
                   </span>
                 )}
@@ -646,9 +880,9 @@ export function SettingsModal({
                   setImportPath(null);
                   setImportJsonText(e.target.value);
                 }}
-                rows={5}
+                rows={4}
                 placeholder='Paste "riftdb.workspace.v1" JSON here or load a file above...'
-                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[0.6875rem] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono-code text-[0.6875rem] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none rift-scroll"
               />
 
               <div className="flex justify-end">
@@ -662,7 +896,7 @@ export function SettingsModal({
                   onClick={() => void handleImportWorkspace()}
                 >
                   <Upload className="h-3 w-3" />
-                  Import Workspace
+                  <span>Import Workspace</span>
                 </Button>
               </div>
             </div>
@@ -670,148 +904,172 @@ export function SettingsModal({
         )}
 
         {activeTab === "updates" && (
-          <div className="space-y-4 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
-              <div>
-                <div className="font-medium text-[var(--text-primary)]">
-                  RiftDB v{runtimeInfo?.version ?? updateInfo?.currentVersion ?? "0.1.0"}
-                </div>
-                <div className="mt-0.5 text-[0.6875rem] text-[var(--text-secondary)]">
-                  {runtimeInfo
-                    ? `${runtimeInfo.platform} (${runtimeInfo.arch}) · package: ${runtimeInfo.packageFormat}`
-                    : "Inspect runtime update channel and installed version"}
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <Button
-                  type="button"
-                  variant="default"
-                  size="xs"
-                  disabled={updaterStatus === "checking" || updaterStatus === "downloading" || updaterStatus === "installing"}
-                  onClick={() => void checkForUpdates()}
-                >
-                  <RefreshCw
-                    className={`h-3 w-3 ${updaterStatus === "checking" ? "animate-spin" : ""}`}
-                  />
-                  {updaterStatus === "checking" ? "Checking..." : "Check for Updates"}
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => void openReleasesPage()}
-                >
-                  <ExternalLink className="h-3 w-3" />
-                  GitHub Releases
-                </Button>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-4 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
-              <div>
-                <div className="font-medium text-[var(--text-primary)]">
-                  Auto-check for updates on startup
-                </div>
-                <div className="text-[0.6875rem] text-[var(--text-secondary)]">
-                  Checks GitHub Releases in the background when the desktop app starts.
-                </div>
-              </div>
-              <Button
-                type="button"
-                role="switch"
-                aria-checked={autoCheckUpdates}
-                variant={autoCheckUpdates ? "primary" : "default"}
-                size="xs"
-                onClick={() => setAutoCheckUpdates(!autoCheckUpdates)}
-              >
-                {autoCheckUpdates ? "Enabled" : "Disabled"}
-              </Button>
-            </div>
-
-            {updaterError && (
-              <div className="rounded-[var(--radius-md)] border border-[var(--status-danger)] bg-[var(--status-danger-soft)] px-3 py-2 text-[0.6875rem] text-[var(--status-danger)]">
-                {updaterError}
-              </div>
-            )}
-
-            {updateInfo && (
-              <div className="space-y-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="font-medium text-[var(--text-primary)]">
-                      {updateInfo.available
-                        ? `Update available: v${updateInfo.latestVersion ?? ""}`
-                        : "Up to date"}
-                    </div>
-                    <div className="text-[0.6875rem] text-[var(--text-secondary)]">
-                      {updateInfo.statusMessage}
-                    </div>
+          <div className="flex flex-col gap-3 text-xs">
+            <div className="flex flex-col gap-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-col gap-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-medium text-[var(--text-primary)]">
+                      RiftDB v
+                      {runtimeInfo?.version ??
+                        updateInfo?.currentVersion ??
+                        "0.1.0"}
+                    </span>
+                    {updaterStatus === "checking" ? (
+                      <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--text-secondary)]">
+                        Checking...
+                      </span>
+                    ) : updateInfo?.available ? (
+                      <span className="rounded border border-[var(--accent)] bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono-code text-[0.6875rem] text-[var(--accent)] tabular-nums">
+                        Update available: v{updateInfo.latestVersion ?? ""}
+                      </span>
+                    ) : updateInfo ? (
+                      <span className="rounded border border-[var(--status-success)] bg-[var(--status-success-soft)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--status-success)]">
+                        Up to date
+                      </span>
+                    ) : null}
+                    {runtimeInfo && (
+                      <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono-code text-[0.6875rem] text-[var(--text-secondary)]">
+                        {runtimeInfo.platform}/{runtimeInfo.arch} (
+                        {runtimeInfo.packageFormat})
+                      </span>
+                    )}
                   </div>
-                  {updateInfo.available && updateInfo.autoInstallSupported && (
+                  <div className="text-[0.75rem] text-[var(--text-secondary)]">
+                    {updateInfo?.statusMessage ??
+                      (lastCheckedAt
+                        ? `Last checked: ${new Date(lastCheckedAt).toLocaleString()}`
+                        : "Checks GitHub Releases for newer desktop builds.")}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="default"
+                    size="xs"
+                    disabled={
+                      updaterStatus === "checking" ||
+                      updaterStatus === "downloading" ||
+                      updaterStatus === "installing"
+                    }
+                    onClick={() => void checkForUpdates()}
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${updaterStatus === "checking" ? "animate-spin" : ""}`}
+                    />
+                    <span>
+                      {updaterStatus === "checking"
+                        ? "Checking..."
+                        : "Check for Updates"}
+                    </span>
+                  </Button>
+
+                  {updateInfo?.available && updateInfo.autoInstallSupported && (
                     <Button
                       type="button"
                       variant="primary"
                       size="xs"
-                      disabled={updaterStatus === "downloading" || updaterStatus === "installing"}
+                      disabled={
+                        updaterStatus === "downloading" ||
+                        updaterStatus === "installing"
+                      }
                       onClick={() => void installUpdate()}
                     >
-                      <Download className="h-3 w-3" />
-                      {updaterStatus === "installing"
-                        ? "Installing..."
-                        : updaterStatus === "downloading"
-                          ? "Downloading..."
-                          : "Download & Install"}
+                      <Download className="h-3.5 w-3.5" />
+                      <span>
+                        {updaterStatus === "installing"
+                          ? "Installing..."
+                          : updaterStatus === "downloading"
+                            ? "Downloading..."
+                            : "Download & Install"}
+                      </span>
                     </Button>
                   )}
-                </div>
 
-                {updaterProgress && updaterStatus === "downloading" && (
-                  <div className="space-y-1">
-                    <div className="flex justify-between font-mono text-[0.6875rem] text-[var(--text-secondary)] tabular-nums">
-                      <span>Downloading update package...</span>
-                      <span>
-                        {updaterProgress.totalBytes && updaterProgress.totalBytes > 0
-                          ? `${Math.min(
-                              100,
-                              Math.round(
-                                (updaterProgress.downloadedBytes / updaterProgress.totalBytes) *
-                                  100,
-                              ),
-                            )}%`
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => void openReleasesPage()}
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>GitHub Releases</span>
+                  </Button>
+                </div>
+              </div>
+
+              {(updaterStatus === "downloading" ||
+                updaterStatus === "installing") && (
+                <div className="flex flex-col gap-1.5 border-t border-[var(--border-subtle)] pt-2.5">
+                  <progress
+                    aria-label="Update download progress"
+                    className="rift-progress h-2 w-full"
+                    max={100}
+                    value={downloadPercent}
+                  />
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="flex items-center justify-between text-[0.75rem] text-[var(--text-secondary)] tabular-nums"
+                  >
+                    <span>
+                      {updaterStatus === "installing"
+                        ? "Verifying signature and installing update..."
+                        : "Downloading update package..."}
+                    </span>
+                    {updaterProgress && (
+                      <span className="font-mono-code">
+                        {typeof downloadPercent === "number"
+                          ? `${downloadPercent}%`
                           : `${Math.round(updaterProgress.downloadedBytes / 1024)} KB`}
                       </span>
-                    </div>
-                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-surface)]">
-                      <div
-                        className="h-full bg-[var(--accent)] transition-all"
-                        style={{
-                          width:
-                            updaterProgress.totalBytes && updaterProgress.totalBytes > 0
-                              ? `${Math.min(
-                                  100,
-                                  Math.round(
-                                    (updaterProgress.downloadedBytes /
-                                      updaterProgress.totalBytes) *
-                                      100,
-                                  ),
-                                )}%`
-                              : "45%",
-                        }}
-                      />
-                    </div>
+                    )}
                   </div>
-                )}
+                </div>
+              )}
 
-                {updateInfo.releaseNotes && (
-                  <div className="max-h-36 overflow-auto rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[0.6875rem] whitespace-pre-wrap text-[var(--text-secondary)]">
+              {updaterError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-md border border-[var(--status-danger)] bg-[var(--status-danger-soft)] px-2.5 py-2 text-[0.75rem] text-[var(--status-danger)]"
+                >
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{updaterError}</span>
+                </div>
+              )}
+
+              {updateInfo?.available && updateInfo.releaseNotes && (
+                <div className="flex flex-col gap-1 border-t border-[var(--border-subtle)] pt-2.5">
+                  <span className="text-[0.6875rem] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                    Release Notes (v{updateInfo.latestVersion ?? ""})
+                  </span>
+                  <div className="max-h-40 overflow-y-auto rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 font-mono-code text-[0.75rem] whitespace-pre-wrap text-[var(--text-secondary)] rift-scroll">
                     {updateInfo.releaseNotes}
                   </div>
-                )}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-4 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-2.5">
+              <div>
+                <div className="text-xs font-medium text-[var(--text-primary)]">
+                  Auto-check for updates on startup
+                </div>
+                <div className="text-[0.75rem] text-[var(--text-secondary)]">
+                  Silently checks GitHub Releases in the background when the
+                  desktop app starts.
+                </div>
               </div>
-            )}
+              <Switch
+                aria-label="Auto-check for updates on startup"
+                checked={autoCheckUpdates}
+                onCheckedChange={setAutoCheckUpdates}
+              />
+            </div>
 
             {lastCheckedAt && (
-              <div className="text-[0.6875rem] text-[var(--text-muted)]">
+              <div className="text-[0.6875rem] text-[var(--text-muted)] tabular-nums">
                 Last checked: {new Date(lastCheckedAt).toLocaleString()}
               </div>
             )}

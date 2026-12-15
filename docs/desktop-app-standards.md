@@ -57,6 +57,20 @@ On Ubuntu (GNOME Shell on Wayland and X11), a Tauri app only displays its icon c
 - **Bundled Fonts & Zero CDN Calls:** Bundle `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono` locally. Keep `index.html` and CSS free of `fonts.googleapis.com`, `unpkg.com`, or external script/font CDNs.
 - **Resizable Dialogs:** Persist modal width/height per dialog ID (`storageKey` or `modalSizes`) so complex settings/connection/diff modals remember user sizing.
 
+### Shared Visual System & Modal Patterns
+
+To keep every Rift-family desktop app visually cohesive (differentiated only by its brand accent — e.g., Violet `#8B5CF6`/`#7C3AED` in RiftQL, Electric Cyan `#22D3EE`/`#0891B2` in RiftDB):
+
+- **Quiet Chrome Surfaces & Tokens:** Use matching semantic variables (`--bg-base`, `--bg-surface`, `--bg-elevated`, `--bg-hover`, `--border-subtle`, `--border-strong`, `--accent`, `--accent-soft`, `--scrollbar-thumb`) with zero hardcoded hex colors in TSX.
+- **Dialog Shell (`ResizableDialog`):** Backdrop overlay uses `bg-black/55 backdrop-blur-[1px] overscroll-contain`; container uses `rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl`; spacious header (`min-h-12 py-3`, `text-sm font-semibold tracking-tight` title + `text-xs` description, never a cramped fixed `h-10` bar); diagonal bottom-right resize grip SVG; clean `Done` primary button in the footer.
+- **Settings Modal Layout:**
+  - Horizontal **underline tab bar** (`h-8`, icon + label, `after:h-[2px] after:bg-[var(--accent)]` active indicator, accent dot on `Updates` when a newer version is available).
+  - **Theme Picker:** 3-column selectable card grid (`Dark`, `Light`, `System (Dark/Light)`).
+  - **Typography Card (`bg-[var(--bg-base)]`):** Interface Font Size with 4 preset buttons (`Compact 14px`, `Default 16px`, `Comfortable 18px`, `Large 20px`) + `-` / range slider / `+` stepper; Code Font Size with `-` / range slider / `+` stepper + live monospace preview block.
+  - **Shortcuts Tab:** Filter input + `Reset Defaults` + bordered scrollable table (`Action`, `Category`, `Shortcut`, per-row reset button).
+  - **Toggle Switches & Form Accents:** Accessible `role="switch"` pill toggle (`h-4 w-7 rounded-full`) plus `accent-color: var(--accent)` with `@supports not (accent-color: auto)` range fallbacks.
+  - **Scrollbars & Toasts:** `.rift-scroll` with `scrollbar-width: thin; scrollbar-color` + `@supports not (scrollbar-color: auto)` WebKit fallback (never transition `scrollbar-color`); toasts use `w-[23rem] rounded-lg border-l-[3px] shadow-xl` with semantic left accent bars and `role="alert"` for warnings/errors.
+
 ---
 
 ## 3. No-FOUC Startup, Live System Theme & Strict `rem` Scaling

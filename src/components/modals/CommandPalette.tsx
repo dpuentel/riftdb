@@ -169,10 +169,10 @@ export function CommandPalette({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/55" />
+        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/55 backdrop-blur-[1px] overscroll-contain" />
         <Dialog.Content
           aria-label="Command Palette"
-          className="fixed top-[16%] left-1/2 z-50 w-[560px] max-w-[calc(100vw-2rem)] -translate-x-1/2 overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+          className="fixed top-[16%] left-1/2 z-50 w-[560px] max-w-[calc(100vw-2rem)] -translate-x-1/2 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl overscroll-contain"
         >
           <Dialog.Title className="sr-only">Command Palette</Dialog.Title>
           <Dialog.Description className="sr-only">
@@ -192,7 +192,7 @@ export function CommandPalette({
             />
           </div>
 
-          <div className="max-h-80 overflow-y-auto p-1.5">
+          <div className="max-h-80 overflow-y-auto p-1.5 rift-scroll">
             {filtered.map((item, idx) => {
               const selected = idx === selectedIndex;
               const chord = item.shortcutAction

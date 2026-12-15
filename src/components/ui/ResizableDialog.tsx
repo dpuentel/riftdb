@@ -99,19 +99,19 @@ export function ResizableDialog({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/55" />
+        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/55 backdrop-blur-[1px] overscroll-contain" />
         <Dialog.Content
           data-testid={`resizable-dialog-${modalId}`}
           style={{ width: `${size.width}px`, height: `${size.height}px` }}
-          className="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100vh-2rem)] max-w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+          className="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100vh-2rem)] max-w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl overscroll-contain focus:outline-none"
         >
-          <div className="flex h-10 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4">
+          <div className="flex min-h-12 shrink-0 items-start justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
             <div className="min-w-0">
-              <Dialog.Title className="truncate text-xs font-semibold text-[var(--text-primary)]">
+              <Dialog.Title className="truncate text-sm font-semibold tracking-tight text-[var(--text-primary)]">
                 {heading}
               </Dialog.Title>
               {description && (
-                <Dialog.Description className="truncate text-[0.6875rem] text-[var(--text-secondary)]">
+                <Dialog.Description className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">
                   {description}
                 </Dialog.Description>
               )}
@@ -120,17 +120,19 @@ export function ResizableDialog({
               <button
                 type="button"
                 aria-label="Close dialog"
-                className="inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] cursor-pointer"
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
             </Dialog.Close>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-auto p-4">{children}</div>
+          <div className="min-h-0 flex-1 overflow-y-auto p-4 rift-scroll">
+            {children}
+          </div>
 
           {footer && (
-            <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-2">
+            <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5">
               {footer}
             </div>
           )}
@@ -152,10 +154,26 @@ export function ResizableDialog({
           />
           <div
             role="separator"
+            aria-label="Resize dialog"
             data-testid={`resize-corner-${modalId}`}
             onPointerDown={(e) => startResize("xy", e)}
-            className="absolute right-0 bottom-0 h-3 w-3 cursor-nwse-resize"
-          />
+            className="absolute right-0.5 bottom-0.5 flex h-4 w-4 cursor-nwse-resize items-end justify-end p-0.5 text-[var(--text-muted)] transition-colors hover:text-[var(--accent)] select-none"
+          >
+            <svg
+              width="10"
+              height="10"
+              viewBox="0 0 10 10"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path
+                d="M9 1L1 9M9 5L5 9"
+                stroke="currentColor"
+                strokeWidth="1.25"
+                strokeLinecap="round"
+              />
+            </svg>
+          </div>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
