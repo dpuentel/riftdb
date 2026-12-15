@@ -15,8 +15,8 @@
 
 ### Prerequisites
 
-- Node.js 22+ & `pnpm` 10+
-- Rust stable toolchain & platform Tauri v2 prerequisites (WebView2 + MSVC Build Tools on Windows; Xcode CLT on macOS; `libwebkit2gtk-4.1-dev` + `libsecret-1-dev` on Linux)
+- Node.js 26 LTS+ & `pnpm` 12+
+- Rust stable toolchain & platform Tauri v2 prerequisites (WebView2 + MSVC Build Tools on Windows; Xcode CLT on macOS; `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, and `libsecret-1-dev` on Linux)
 
 ### Install & Run
 
@@ -60,10 +60,10 @@ docker compose -f docker-compose.dev.yml down -v
 
 ## Multi-Platform Packaging & Signing
 
-Tagging `v*` triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) via `tauri-apps/tauri-action@v0` across:
+Tagging `v*` triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) via `tauri-apps/tauri-action@v1` across:
 
 - `windows-latest` (`x86_64-pc-windows-msvc` — MSI / NSIS)
 - `macos-latest` (`aarch64-apple-darwin` & `x86_64-apple-darwin` — DMG / `.app`)
-- `ubuntu-22.04` (`x86_64-unknown-linux-gnu` — AppImage / `.deb`)
+- `ubuntu-24.04` (`x86_64-unknown-linux-gnu` — AppImage / `.deb`)
 
 Unsigned builds succeed out-of-the-box. To enable macOS signing/notarization or Tauri updater signatures in GitHub Actions, configure repository secrets for `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`, and optionally `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
