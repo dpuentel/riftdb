@@ -5,13 +5,74 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build and publish (defaults to ref name)"
+        required: false
+        type: string
 
 permissions:
   contents: write
 
 jobs:
-  publish-tauri:
-    name: Build Desktop Bundle (${{ matrix.platform }})
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js LTS
+        uses: actions/setup-node@v6
+        with:
+          node-version: "26"
+          cache: "pnpm"
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify frontend quality gates
+        run: |
+          pnpm typecheck
+          pnpm lint
+          pnpm test
+          pnpm build
+
+  prepare-release:
+    needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      release_id: ${{ steps.release.outputs.release_id }}
+    steps:
+      - name: Resolve and create draft release
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --draft \
+              --title "RiftDB ${TAG}" \
+              --notes "Cross-platform desktop installers for RiftDB (Windows MSI/NSIS, macOS Apple Silicon & Intel, Linux AppImage/deb)."
+          fi
+
+          RELEASE_ID=$(gh release view "$TAG" --json databaseId --jq '.databaseId')
+          echo "release_id=${RELEASE_ID}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare-release
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -23,7 +84,7 @@ jobs:
           - platform: macos-latest
             args: "--target x86_64-apple-darwin"
           - platform: ubuntu-24.04
-            args: "--target x86_64-unknown-linux-gnu"
+            args: ""
     runs-on: ${{ matrix.platform }}
     steps:
       - name: Checkout repository
@@ -32,31 +93,30 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
 
-      - name: Setup Node.js
+      - name: Setup Node.js LTS
         uses: actions/setup-node@v6
         with:
           node-version: "26"
           cache: "pnpm"
 
-      - name: Install Linux Tauri system dependencies
+      - name: Install Linux Tauri dependencies
         if: startsWith(matrix.platform, 'ubuntu')
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev \
+            libappindicator3-dev \
             librsvg2-dev \
             patchelf \
             libsecret-1-dev \
-            libssl-dev \
-            libgtk-3-dev
+            pkg-config
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
-      - name: Cache Cargo dependencies
+      - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -64,24 +124,65 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build & Upload Tauri Desktop Bundles
+      - name: Configure updater artifact signing when private key is present
+        id: updater
+        shell: bash
+        env:
+          HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          if [ "$HAS_SIGNING_KEY" = "true" ]; then
+            printf '{"bundle":{"createUpdaterArtifacts":true}}\n' > src-tauri/tauri.updater.ci.json
+            echo "extra_args=--config src-tauri/tauri.updater.ci.json" >> "$GITHUB_OUTPUT"
+          else
+            echo "extra_args=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and upload release bundle
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Optional Apple Developer signing & notarization (safe when unset for unsigned builds)
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          # Optional Tauri updater signing (safe when unset)
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: v__VERSION__
-          releaseName: "RiftDB v__VERSION__"
-          releaseBody: "Cross-platform desktop installers for RiftDB (Windows MSI/NSIS, macOS Apple Silicon & Intel DMG/app, Linux AppImage/deb)."
-          releaseDraft: true
-          prerelease: false
-          args: ${{ matrix.args }}
+          releaseId: ${{ needs.prepare-release.outputs.release_id }}
+          args: ${{ matrix.args }} ${{ steps.updater.outputs.extra_args }}
+
+  publish:
+    needs: [prepare-release, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js LTS
+        uses: actions/setup-node@v6
+        with:
+          node-version: "26"
+
+      - name: Download signature assets and generate latest.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.prepare-release.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p release-assets
+          gh release download "$RELEASE_TAG" --pattern "*.sig" --dir release-assets || true
+          if find release-assets -name "*.sig" | grep -q .; then
+            node scripts/generate-latest-json.mjs \
+              --version "$RELEASE_VERSION" \
+              --tag "$RELEASE_TAG" \
+              --repo "$REPO" \
+              --assets-dir release-assets \
+              --out latest.json
+            gh release upload "$RELEASE_TAG" latest.json --clobber
+          else
+            echo "No .sig files found; skipping latest.json generation."
+          fi
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          gh release edit "$RELEASE_TAG" --draft=false
