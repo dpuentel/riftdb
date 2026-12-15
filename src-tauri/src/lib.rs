@@ -2,6 +2,7 @@ pub mod commands;
 pub mod drivers;
 pub mod error;
 pub mod export;
+pub mod linux_desktop;
 pub mod models;
 pub mod net;
 pub mod safety;
@@ -17,6 +18,16 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            if let (Some(window), Some(icon)) = (
+                app.get_webview_window("main"),
+                app.default_window_icon(),
+            ) {
+                let _ = window.set_icon(icon.clone());
+            }
+
+            #[cfg(target_os = "linux")]
+            linux_desktop::ensure_appimage_desktop_integration();
+
             let data_dir = app.path().app_data_dir()?;
             let store = storage::SqliteStore::open(&data_dir.join("riftdb.sqlite"))?;
             let secret_manager = secrets::SecretManager::new(data_dir.join("vault.enc"));

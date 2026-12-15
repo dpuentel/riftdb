@@ -19,7 +19,7 @@ export function StatusBar() {
     connections.find((c) => c.id === activeTab?.connectionId) ?? null;
 
   return (
-    <footer className="flex h-6 shrink-0 items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 text-[11px] text-[var(--text-secondary)] select-none">
+    <footer className="flex h-6 shrink-0 items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 text-[0.6875rem] text-[var(--text-secondary)] select-none">
       <div className="flex items-center gap-2.5">
         {conn ? (
           <>

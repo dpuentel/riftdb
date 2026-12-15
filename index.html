@@ -3,7 +3,36 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
     <link rel="icon" type="image/svg+xml" href="/riftdb.svg" />
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem("riftdb-theme") || "dark";
+          var meta = document.querySelector('meta[name="color-scheme"]');
+          var root = document.documentElement;
+          if (pref === "system") {
+            var isLight =
+              typeof window.matchMedia === "function" &&
+              window.matchMedia("(prefers-color-scheme: light)").matches;
+            root.dataset.theme = isLight ? "light" : "dark";
+            if (meta) meta.setAttribute("content", "light dark");
+          } else {
+            var resolved = pref === "light" ? "light" : "dark";
+            root.dataset.theme = resolved;
+            if (meta) meta.setAttribute("content", resolved);
+          }
+          var uiSize = Number(localStorage.getItem("riftdb-ui-font-size"));
+          if (Number.isFinite(uiSize) && uiSize >= 13 && uiSize <= 22) {
+            root.style.setProperty("--ui-font-size", uiSize + "px");
+          }
+          var codeSize = Number(localStorage.getItem("riftdb-code-font-size"));
+          if (Number.isFinite(codeSize) && codeSize >= 11 && codeSize <= 22) {
+            root.style.setProperty("--code-font-size", codeSize + "px");
+          }
+        } catch (e) {}
+      })();
+    </script>
     <title>RiftDB</title>
   </head>
   <body>

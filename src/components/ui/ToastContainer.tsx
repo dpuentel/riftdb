@@ -43,7 +43,7 @@ function ToastCard({ toast }: { toast: ToastItem }) {
       <div className="min-w-0 flex-1">
         <div className="font-medium leading-snug">{toast.title}</div>
         {toast.description && (
-          <div className="mt-0.5 break-words text-[11px] text-[var(--text-secondary)]">
+          <div className="mt-0.5 break-words text-[0.6875rem] text-[var(--text-secondary)]">
             {toast.description}
           </div>
         )}
@@ -54,7 +54,7 @@ function ToastCard({ toast }: { toast: ToastItem }) {
               toast.action?.onClick();
               dismissToast(toast.id);
             }}
-            className="mt-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
+            className="mt-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
           >
             {toast.action.label}
           </button>

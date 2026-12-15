@@ -219,7 +219,7 @@ function CellDisplay({ cell }: { cell: CellValue }) {
     return (
       <span
         data-cell-kind="null"
-        className="inline-flex items-center rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0 font-mono text-[10px] italic text-[var(--text-muted)]"
+        className="inline-flex items-center rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0 font-mono text-[0.625rem] italic text-[var(--text-muted)]"
       >
         NULL
       </span>
@@ -230,7 +230,7 @@ function CellDisplay({ cell }: { cell: CellValue }) {
     return (
       <span
         data-cell-kind="bool"
-        className={`inline-flex items-center rounded px-1.5 py-0 font-mono text-[11px] ${
+        className={`inline-flex items-center rounded px-1.5 py-0 font-mono text-[0.6875rem] ${
           cell.value
             ? "bg-[var(--status-success-soft)] text-[var(--status-success)]"
             : "bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
@@ -243,9 +243,9 @@ function CellDisplay({ cell }: { cell: CellValue }) {
 
   if (cell.kind === "bytes") {
     return (
-      <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-[var(--text-secondary)]">
+      <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-[0.6875rem] text-[var(--text-secondary)]">
         <span className="truncate">{cell.value.preview}</span>
-        <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1 text-[10px] text-[var(--text-muted)]">
+        <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1 text-[0.625rem] text-[var(--text-muted)]">
           {cell.value.byte_len}B
         </span>
       </span>
@@ -762,7 +762,7 @@ export function DataGrid({
               <th
                 scope="col"
                 style={{ width: `${ROW_GUTTER_WIDTH}px` }}
-                className="flex h-8 shrink-0 items-center justify-end border-r border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-[11px] font-medium text-[var(--text-muted)] select-none"
+                className="flex h-8 shrink-0 items-center justify-end border-r border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-[0.6875rem] font-medium text-[var(--text-muted)] select-none"
               >
                 #
               </th>
@@ -806,7 +806,7 @@ export function DataGrid({
                       >
                         <span className="flex min-w-0 items-center gap-1.5">
                           <span className="truncate">{colMeta.name}</span>
-                          <span className="shrink-0 text-[10px] font-normal text-[var(--text-muted)]">
+                          <span className="shrink-0 text-[0.625rem] font-normal text-[var(--text-muted)]">
                             {colMeta.data_type}
                           </span>
                         </span>
@@ -834,7 +834,7 @@ export function DataGrid({
                         <span className="truncate text-[var(--text-primary)]">
                           {colMeta.name}
                         </span>
-                        <span className="shrink-0 text-[10px] font-normal text-[var(--text-muted)]">
+                        <span className="shrink-0 text-[0.625rem] font-normal text-[var(--text-muted)]">
                           {colMeta.data_type}
                         </span>
                       </div>
@@ -884,7 +884,7 @@ export function DataGrid({
                   >
                     <td
                       style={{ width: `${ROW_GUTTER_WIDTH}px` }}
-                      className="flex h-full shrink-0 items-center justify-between border-r border-[var(--border-subtle)] px-1.5 text-[11px] font-medium text-[var(--status-success)]"
+                      className="flex h-full shrink-0 items-center justify-between border-r border-[var(--border-subtle)] px-1.5 text-[0.6875rem] font-medium text-[var(--status-success)]"
                     >
                       <span>+</span>
                       <button
@@ -956,7 +956,7 @@ export function DataGrid({
                                 );
                               }
                             }}
-                            className="h-5 w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 font-mono text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                            className="h-5 w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 font-mono text-[0.6875rem] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
                           />
                         </td>
                       );
@@ -1023,7 +1023,7 @@ export function DataGrid({
                   <td
                     onClick={(ev) => handleRowGutterClick(vRow.index, ev)}
                     style={{ width: `${ROW_GUTTER_WIDTH}px` }}
-                    className="tabular-nums flex h-full shrink-0 cursor-pointer items-center justify-end border-r border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-[11px] text-[var(--text-muted)] select-none"
+                    className="tabular-nums flex h-full shrink-0 cursor-pointer items-center justify-end border-r border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-[0.6875rem] text-[var(--text-muted)] select-none"
                   >
                     {vRow.index + 1}
                   </td>
@@ -1146,7 +1146,7 @@ export function DataGrid({
                                       value: true,
                                     })
                                   }
-                                  className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--status-success)] hover:border-[var(--accent)] cursor-pointer"
+                                  className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[0.625rem] text-[var(--status-success)] hover:border-[var(--accent)] cursor-pointer"
                                 >
                                   true
                                 </button>
@@ -1158,7 +1158,7 @@ export function DataGrid({
                                       value: false,
                                     })
                                   }
-                                  className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent)] cursor-pointer"
+                                  className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[0.625rem] text-[var(--text-secondary)] hover:border-[var(--accent)] cursor-pointer"
                                 >
                                   false
                                 </button>
@@ -1168,7 +1168,7 @@ export function DataGrid({
                                     onClick={() =>
                                       commitInlineEdit({ kind: "null" })
                                     }
-                                    className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-muted)] hover:border-[var(--accent)] cursor-pointer"
+                                    className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 text-[0.625rem] text-[var(--text-muted)] hover:border-[var(--accent)] cursor-pointer"
                                   >
                                     NULL
                                   </button>
@@ -1210,7 +1210,7 @@ export function DataGrid({
                                       scrollContainerRef.current?.focus();
                                     }
                                   }}
-                                  className={`h-5 min-w-0 flex-1 rounded border bg-[var(--bg-surface)] px-1 font-mono text-[11px] text-[var(--text-primary)] focus:outline-none ${
+                                  className={`h-5 min-w-0 flex-1 rounded border bg-[var(--bg-surface)] px-1 font-mono text-[0.6875rem] text-[var(--text-primary)] focus:outline-none ${
                                     editError
                                       ? "border-[var(--status-danger)]"
                                       : "border-[var(--accent)]"
@@ -1223,7 +1223,7 @@ export function DataGrid({
                                     onClick={() =>
                                       commitInlineEdit({ kind: "null" })
                                     }
-                                    className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                                    className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 text-[0.625rem] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                                   >
                                     NULL
                                   </button>

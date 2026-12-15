@@ -111,7 +111,7 @@ export function ResizableDialog({
                 {heading}
               </Dialog.Title>
               {description && (
-                <Dialog.Description className="truncate text-[11px] text-[var(--text-secondary)]">
+                <Dialog.Description className="truncate text-[0.6875rem] text-[var(--text-secondary)]">
                   {description}
                 </Dialog.Description>
               )}

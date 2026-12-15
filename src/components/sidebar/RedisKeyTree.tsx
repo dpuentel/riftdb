@@ -173,16 +173,16 @@ function PrefixBranchRows({
                   aria-hidden="true"
                   className="h-3 w-3 shrink-0 text-[var(--engine-redis)]"
                 />
-                <span className="min-w-0 flex-1 truncate font-mono text-[11px]">
+                <span className="min-w-0 flex-1 truncate font-mono text-[0.6875rem]">
                   {node.name}
                 </span>
                 {node.keyInfo && (
-                  <span className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 font-mono text-[9px] uppercase text-[var(--text-muted)]">
+                  <span className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 font-mono text-[0.5625rem] uppercase text-[var(--text-muted)]">
                     {shortTypeLabel(node.keyInfo.key_type)}
                   </span>
                 )}
                 {ttlText && (
-                  <span className="tabular-nums shrink-0 font-mono text-[9px] text-[var(--status-warning)]">
+                  <span className="tabular-nums shrink-0 font-mono text-[0.5625rem] text-[var(--status-warning)]">
                     {ttlText}
                   </span>
                 )}
@@ -213,10 +213,10 @@ function PrefixBranchRows({
                 aria-hidden="true"
                 className="h-3 w-3 shrink-0 text-[var(--text-muted)]"
               />
-              <span className="min-w-0 flex-1 truncate font-mono text-[11px]">
+              <span className="min-w-0 flex-1 truncate font-mono text-[0.6875rem]">
                 {node.name}
               </span>
-              <span className="tabular-nums shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+              <span className="tabular-nums shrink-0 font-mono text-[0.625rem] text-[var(--text-muted)]">
                 {node.keyCount}
               </span>
             </button>
@@ -348,7 +348,7 @@ export function RedisKeyTree({
           aria-label="Redis logical database"
           value={db}
           onChange={(e) => setDb(Number(e.target.value))}
-          className="h-6 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 font-mono text-[10px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+          className="h-6 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 font-mono text-[0.625rem] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
         >
           {Array.from({ length: 16 }, (_, i) => (
             <option key={i} value={i}>
@@ -366,7 +366,7 @@ export function RedisKeyTree({
           value={pattern}
           onChange={(e) => setPattern(e.target.value)}
           placeholder="user:*"
-          className="h-6 min-w-0 flex-1 px-1.5 font-mono text-[11px]"
+          className="h-6 min-w-0 flex-1 px-1.5 font-mono text-[0.6875rem]"
         />
 
         <label htmlFor={delimInputId} className="sr-only">
@@ -377,7 +377,7 @@ export function RedisKeyTree({
           aria-label="Prefix delimiter"
           value={delimiter}
           onChange={(e) => setDelimiter(e.target.value || ":")}
-          className="h-6 w-7 px-1 text-center font-mono text-[11px]"
+          className="h-6 w-7 px-1 text-center font-mono text-[0.6875rem]"
         />
 
         <Button
@@ -397,7 +397,7 @@ export function RedisKeyTree({
 
       {/* Prefix tree */}
       {treeNodes.length === 0 ? (
-        <p className="px-2 py-1 text-[11px] text-[var(--text-muted)]">
+        <p className="px-2 py-1 text-[0.6875rem] text-[var(--text-muted)]">
           {loading ? "Scanning keys..." : "No keys matched pattern."}
         </p>
       ) : (
@@ -413,7 +413,7 @@ export function RedisKeyTree({
       )}
 
       {/* SCAN cursor footer */}
-      <div className="flex items-center justify-between px-1 pt-0.5 text-[10px] text-[var(--text-muted)]">
+      <div className="flex items-center justify-between px-1 pt-0.5 text-[0.625rem] text-[var(--text-muted)]">
         <span className="tabular-nums font-mono">{keys.length} scanned</span>
         {!finished && (
           <Button
@@ -422,7 +422,7 @@ export function RedisKeyTree({
             size="xs"
             disabled={loading}
             onClick={() => void runScan(cursor, true, db, pattern)}
-            className="h-5 px-1.5 text-[10px] text-[var(--accent)]"
+            className="h-5 px-1.5 text-[0.625rem] text-[var(--accent)]"
           >
             Load More (SCAN)
           </Button>

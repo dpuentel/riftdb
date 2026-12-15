@@ -73,7 +73,7 @@ export function CellInspector({ target, onClose }: CellInspectorProps) {
           <span className="truncate font-mono text-xs font-medium text-[var(--text-primary)]">
             {column.name}
           </span>
-          <span className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0 font-mono text-[10px] text-[var(--accent)]">
+          <span className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0 font-mono text-[0.625rem] text-[var(--accent)]">
             {badge}
           </span>
         </div>
@@ -87,20 +87,20 @@ export function CellInspector({ target, onClose }: CellInspectorProps) {
         </button>
       </div>
 
-      <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] px-3 py-2 text-[0.6875rem] text-[var(--text-secondary)]">
         <span className="tabular-nums font-mono">Row {rowIndex + 1}</span>
         <span>·</span>
         <span className="font-mono text-[var(--text-muted)]">
           {column.data_type}
         </span>
         {column.is_primary_key && (
-          <span className="inline-flex items-center gap-0.5 rounded bg-[var(--accent-soft)] px-1 text-[10px] text-[var(--accent)]">
+          <span className="inline-flex items-center gap-0.5 rounded bg-[var(--accent-soft)] px-1 text-[0.625rem] text-[var(--accent)]">
             <KeyRound className="h-2.5 w-2.5" />
             PK
           </span>
         )}
         {column.is_foreign_key && (
-          <span className="inline-flex items-center gap-0.5 rounded bg-[var(--status-info-soft)] px-1 text-[10px] text-[var(--status-info)]">
+          <span className="inline-flex items-center gap-0.5 rounded bg-[var(--status-info-soft)] px-1 text-[0.625rem] text-[var(--status-info)]">
             <Link2 className="h-2.5 w-2.5" />
             FK
           </span>
@@ -127,7 +127,7 @@ export function CellInspector({ target, onClose }: CellInspectorProps) {
 
       <div className="min-h-0 flex-1 overflow-auto p-3">
         {exceedsJsSafeInt && (
-          <div className="mb-2 rounded-[var(--radius-sm)] border border-[var(--status-warning)] bg-[var(--status-warning-soft)] px-2 py-1 text-[11px] text-[var(--status-warning)]">
+          <div className="mb-2 rounded-[var(--radius-sm)] border border-[var(--status-warning)] bg-[var(--status-warning-soft)] px-2 py-1 text-[0.6875rem] text-[var(--status-warning)]">
             Exact 64-bit integer preserved as string (exceeds IEEE-754 safe
             range).
           </div>
@@ -138,7 +138,7 @@ export function CellInspector({ target, onClose }: CellInspectorProps) {
             data-testid="cell-inspector-bytes"
             className="space-y-2 font-mono text-xs"
           >
-            <div className="tabular-nums text-[11px] text-[var(--text-secondary)]">
+            <div className="tabular-nums text-[0.6875rem] text-[var(--text-secondary)]">
               Binary payload · {value.value.byte_len.toLocaleString()} bytes
             </div>
             <pre className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 whitespace-pre-wrap break-all text-[var(--text-primary)]">
@@ -166,7 +166,7 @@ export function CellInspector({ target, onClose }: CellInspectorProps) {
         )}
       </div>
 
-      <div className="flex h-7 shrink-0 items-center justify-between border-t border-[var(--border-subtle)] px-3 text-[11px] text-[var(--text-muted)]">
+      <div className="flex h-7 shrink-0 items-center justify-between border-t border-[var(--border-subtle)] px-3 text-[0.6875rem] text-[var(--text-muted)]">
         <span className="tabular-nums font-mono">
           {rawText.length.toLocaleString()} chars
         </span>

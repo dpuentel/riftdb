@@ -248,7 +248,7 @@ export function TopBar({
             <span className="hidden sm:inline text-[var(--text-secondary)]">
               Commands
             </span>
-            <kbd className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 font-mono text-[10px] text-[var(--text-muted)]">
+            <kbd className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 font-mono text-[0.625rem] text-[var(--text-muted)]">
               {formatShortcutForDisplay(paletteChord)}
             </kbd>
           </Button>

@@ -347,7 +347,7 @@ export function SettingsModal({
                 <div className="font-medium text-[var(--text-primary)]">
                   Theme
                 </div>
-                <div className="text-[11px] text-[var(--text-secondary)]">
+                <div className="text-[0.6875rem] text-[var(--text-secondary)]">
                   Dark-first slate palette with full Light mode parity.
                 </div>
               </div>
@@ -375,7 +375,7 @@ export function SettingsModal({
                 >
                   UI Font Size ({uiFontSize}px)
                 </label>
-                <div className="text-[11px] text-[var(--text-secondary)]">
+                <div className="text-[0.6875rem] text-[var(--text-secondary)]">
                   Scales chrome controls and labels proportionally (13–22px).
                 </div>
               </div>
@@ -398,7 +398,7 @@ export function SettingsModal({
                 >
                   Code & Grid Font Size ({codeFontSize}px)
                 </label>
-                <div className="text-[11px] text-[var(--text-secondary)]">
+                <div className="text-[0.6875rem] text-[var(--text-secondary)]">
                   Applies to query editor, DataGrid cells, and JSON trees (11–22px).
                 </div>
               </div>
@@ -425,7 +425,7 @@ export function SettingsModal({
                 >
                   Explorer Page Size
                 </label>
-                <div className="text-[11px] text-[var(--text-secondary)]">
+                <div className="text-[0.6875rem] text-[var(--text-secondary)]">
                   Rows fetched per page when browsing tables or collections.
                 </div>
               </div>
@@ -450,7 +450,7 @@ export function SettingsModal({
                 >
                   Editor Safety Row Cap
                 </label>
-                <div className="text-[11px] text-[var(--text-secondary)]">
+                <div className="text-[0.6875rem] text-[var(--text-secondary)]">
                   Maximum rows returned per ad-hoc query before truncating.
                 </div>
               </div>
@@ -472,7 +472,7 @@ export function SettingsModal({
         {activeTab === "shortcuts" && (
           <div className="space-y-2 text-xs">
             <div className="flex items-center justify-between pb-1">
-              <span className="text-[11px] text-[var(--text-secondary)]">
+              <span className="text-[0.6875rem] text-[var(--text-secondary)]">
                 Click any binding and press your new key combination.
               </span>
               <Button variant="ghost" size="xs" onClick={resetShortcuts}>
@@ -494,7 +494,7 @@ export function SettingsModal({
                       <div className="font-medium text-[var(--text-primary)]">
                         {def.label}
                       </div>
-                      <div className="text-[10px] text-[var(--text-muted)]">
+                      <div className="text-[0.625rem] text-[var(--text-muted)]">
                         {def.category} · {def.scope}
                       </div>
                     </div>
@@ -507,7 +507,7 @@ export function SettingsModal({
                           handleShortcutRecord(def.id, e);
                         }
                       }}
-                      className={`h-6 min-w-24 rounded-[var(--radius-sm)] border px-2 font-mono text-[11px] cursor-pointer ${
+                      className={`h-6 min-w-24 rounded-[var(--radius-sm)] border px-2 font-mono text-[0.6875rem] cursor-pointer ${
                         isRecording
                           ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
                           : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
@@ -526,7 +526,7 @@ export function SettingsModal({
 
         {activeTab === "workspaces" && (
           <div className="space-y-4 text-xs">
-            <div className="flex items-start gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2.5 text-[11px] text-[var(--text-secondary)]">
+            <div className="flex items-start gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2.5 text-[0.6875rem] text-[var(--text-secondary)]">
               <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />
               <span>
                 Sanitized portability (
@@ -626,7 +626,7 @@ export function SettingsModal({
                   Load JSON File
                 </Button>
                 {importPath && (
-                  <span className="truncate font-mono text-[11px] text-[var(--text-secondary)]">
+                  <span className="truncate font-mono text-[0.6875rem] text-[var(--text-secondary)]">
                     {importPath}
                   </span>
                 )}
@@ -648,7 +648,7 @@ export function SettingsModal({
                 }}
                 rows={5}
                 placeholder='Paste "riftdb.workspace.v1" JSON here or load a file above...'
-                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[11px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[0.6875rem] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
               />
 
               <div className="flex justify-end">
@@ -676,7 +676,7 @@ export function SettingsModal({
                 <div className="font-medium text-[var(--text-primary)]">
                   RiftDB v{runtimeInfo?.version ?? updateInfo?.currentVersion ?? "0.1.0"}
                 </div>
-                <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                <div className="mt-0.5 text-[0.6875rem] text-[var(--text-secondary)]">
                   {runtimeInfo
                     ? `${runtimeInfo.platform} (${runtimeInfo.arch}) · package: ${runtimeInfo.packageFormat}`
                     : "Inspect runtime update channel and installed version"}
@@ -712,7 +712,7 @@ export function SettingsModal({
                 <div className="font-medium text-[var(--text-primary)]">
                   Auto-check for updates on startup
                 </div>
-                <div className="text-[11px] text-[var(--text-secondary)]">
+                <div className="text-[0.6875rem] text-[var(--text-secondary)]">
                   Checks GitHub Releases in the background when the desktop app starts.
                 </div>
               </div>
@@ -729,7 +729,7 @@ export function SettingsModal({
             </div>
 
             {updaterError && (
-              <div className="rounded-[var(--radius-md)] border border-[var(--status-danger)] bg-[var(--status-danger-soft)] px-3 py-2 text-[11px] text-[var(--status-danger)]">
+              <div className="rounded-[var(--radius-md)] border border-[var(--status-danger)] bg-[var(--status-danger-soft)] px-3 py-2 text-[0.6875rem] text-[var(--status-danger)]">
                 {updaterError}
               </div>
             )}
@@ -743,7 +743,7 @@ export function SettingsModal({
                         ? `Update available: v${updateInfo.latestVersion ?? ""}`
                         : "Up to date"}
                     </div>
-                    <div className="text-[11px] text-[var(--text-secondary)]">
+                    <div className="text-[0.6875rem] text-[var(--text-secondary)]">
                       {updateInfo.statusMessage}
                     </div>
                   </div>
@@ -767,7 +767,7 @@ export function SettingsModal({
 
                 {updaterProgress && updaterStatus === "downloading" && (
                   <div className="space-y-1">
-                    <div className="flex justify-between font-mono text-[11px] text-[var(--text-secondary)] tabular-nums">
+                    <div className="flex justify-between font-mono text-[0.6875rem] text-[var(--text-secondary)] tabular-nums">
                       <span>Downloading update package...</span>
                       <span>
                         {updaterProgress.totalBytes && updaterProgress.totalBytes > 0
@@ -803,7 +803,7 @@ export function SettingsModal({
                 )}
 
                 {updateInfo.releaseNotes && (
-                  <div className="max-h-36 overflow-auto rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[11px] whitespace-pre-wrap text-[var(--text-secondary)]">
+                  <div className="max-h-36 overflow-auto rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[0.6875rem] whitespace-pre-wrap text-[var(--text-secondary)]">
                     {updateInfo.releaseNotes}
                   </div>
                 )}
@@ -811,7 +811,7 @@ export function SettingsModal({
             )}
 
             {lastCheckedAt && (
-              <div className="text-[11px] text-[var(--text-muted)]">
+              <div className="text-[0.6875rem] text-[var(--text-muted)]">
                 Last checked: {new Date(lastCheckedAt).toLocaleString()}
               </div>
             )}

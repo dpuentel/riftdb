@@ -122,7 +122,7 @@ function SchemaTreeBranch({
                 <SchemaNodeIcon kind={node.kind} />
                 <span className="truncate">{node.name}</span>
                 {node.detail && (
-                  <span className="ml-auto shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+                  <span className="ml-auto shrink-0 font-mono text-[0.625rem] text-[var(--text-muted)]">
                     {node.detail}
                   </span>
                 )}
@@ -256,7 +256,7 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
       <div className="min-h-0 flex-1 overflow-y-auto px-1.5 py-2 space-y-4">
         {/* Connections */}
         <section>
-          <div className="mb-1 flex items-center justify-between px-1.5 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+          <div className="mb-1 flex items-center justify-between px-1.5 text-[0.6875rem] font-medium uppercase tracking-wider text-[var(--text-muted)]">
             <span>Connections</span>
             <div className="flex items-center gap-1.5">
               <span className="tabular-nums font-mono">
@@ -355,7 +355,7 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
 
         {/* Saved Queries */}
         <section>
-          <div className="mb-1 flex items-center justify-between px-1.5 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+          <div className="mb-1 flex items-center justify-between px-1.5 text-[0.6875rem] font-medium uppercase tracking-wider text-[var(--text-muted)]">
             <span>Saved Queries</span>
             <span className="tabular-nums font-mono">
               {filteredSaved.length}
@@ -396,7 +396,7 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
 
         {/* Recent History */}
         <section>
-          <div className="mb-1 flex items-center justify-between px-1.5 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+          <div className="mb-1 flex items-center justify-between px-1.5 text-[0.6875rem] font-medium uppercase tracking-wider text-[var(--text-muted)]">
             <span>History</span>
             <span className="tabular-nums font-mono">{history.length}</span>
           </div>
@@ -415,10 +415,10 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
                   className="flex h-7 w-full items-center gap-1.5 rounded-[var(--radius-sm)] px-2 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] cursor-pointer"
                 >
                   <Clock className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                  <span className="truncate font-mono text-[11px]">
+                  <span className="truncate font-mono text-[0.6875rem]">
                     {entry.body}
                   </span>
-                  <span className="ml-auto shrink-0 tabular-nums font-mono text-[10px] text-[var(--text-muted)]">
+                  <span className="ml-auto shrink-0 tabular-nums font-mono text-[0.625rem] text-[var(--text-muted)]">
                     {entry.duration_ms}ms
                   </span>
                 </button>

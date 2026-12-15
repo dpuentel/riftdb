@@ -76,7 +76,7 @@ export function DestructiveGuardModal({
         </div>
 
         <div>
-          <p className="mb-1 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+          <p className="mb-1 text-[0.6875rem] font-medium uppercase tracking-wider text-[var(--text-muted)]">
             Statement Preview
           </p>
           <pre

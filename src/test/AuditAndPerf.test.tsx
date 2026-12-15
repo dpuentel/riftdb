@@ -140,13 +140,14 @@ describe("Performance, Accessibility & Static Hygiene Audit (T019)", () => {
       expect(content).not.toMatch(/\btitle=/);
     }
 
-    // 3. Zero window.alert/confirm/prompt and zero hardcoded hex colors in TSX
+    // 3. Zero window.alert/confirm/prompt, hardcoded hex colors, or hardcoded px text sizes in TSX
     for (const file of tsxFiles) {
       const normalized = file.replace(/\\/g, "/");
       if (normalized.endsWith("src/test/AuditAndPerf.test.tsx")) continue;
       const content = fs.readFileSync(file, "utf8");
       expect(content).not.toMatch(/\bwindow\.(alert|confirm|prompt)\b/);
       expect(content).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+      expect(content).not.toMatch(/\btext-\[\d+px\]/);
     }
 
     // 4. Zero external font/CDN URLs in index.html, index.css, or tauri.conf.json
@@ -160,13 +161,28 @@ describe("Performance, Accessibility & Static Hygiene Audit (T019)", () => {
       expect(text).not.toMatch(/fonts\.googleapis\.com|fonts\.gstatic\.com|unpkg\.com|cdn\.jsdelivr\.net/);
     }
 
-    // 5. Tauri config security & metadata
+    // 5. Tauri config security, Linux desktop integration, & metadata
     const tauriConf = JSON.parse(tauriConfText) as {
       identifier: string;
-      app: { windows: Array<{ dragDropEnabled: boolean }> };
+      app: { enableGTKAppId?: boolean; windows: Array<{ dragDropEnabled: boolean }> };
+      bundle?: {
+        linux?: {
+          deb?: { desktopTemplate?: string };
+          rpm?: { desktopTemplate?: string };
+        };
+      };
     };
     expect(tauriConf.identifier).toBe("com.riftdb.app");
+    expect(tauriConf.app.enableGTKAppId).toBe(true);
     expect(tauriConf.app.windows[0]?.dragDropEnabled).toBe(false);
+    expect(tauriConf.bundle?.linux?.deb?.desktopTemplate).toBe("linux/riftdb.desktop");
+    expect(tauriConf.bundle?.linux?.rpm?.desktopTemplate).toBe("linux/riftdb.desktop");
+
+    const desktopTemplate = fs.readFileSync(
+      path.join(PROJECT_ROOT, "src-tauri/linux/riftdb.desktop"),
+      "utf8",
+    );
+    expect(desktopTemplate).toContain("StartupWMClass=com.riftdb.app");
 
     // 6. Redis driver forbids KEYS command invocations
     const redisFiles = collectFiles(

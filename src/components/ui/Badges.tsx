@@ -25,7 +25,7 @@ export function EngineBadge({ engine }: { engine: EngineKind }) {
   const meta = ENGINE_META[engine];
   return (
     <span
-      className="inline-flex shrink-0 items-center rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 py-0.5 font-mono text-[10px] font-semibold leading-none"
+      className="inline-flex shrink-0 items-center rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 py-0.5 font-mono text-[0.625rem] font-semibold leading-none"
       style={{ color: meta.colorVar }}
     >
       {meta.code}
@@ -37,7 +37,7 @@ export function EnvBadge({ environment }: { environment: EnvironmentTag }) {
   const meta = ENV_META[environment];
   return (
     <span
-      className="inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none"
+      className="inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 font-mono text-[0.625rem] font-medium leading-none"
       style={{
         color: meta.colorVar,
         borderColor: meta.colorVar,

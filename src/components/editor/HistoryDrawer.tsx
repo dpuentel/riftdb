@@ -90,7 +90,7 @@ export function HistoryDrawer({ onClose }: HistoryDrawerProps) {
           <span className="text-xs font-medium text-[var(--text-primary)]">
             Query History
           </span>
-          <span className="tabular-nums font-mono text-[10px] text-[var(--text-muted)]">
+          <span className="tabular-nums font-mono text-[0.625rem] text-[var(--text-muted)]">
             {filtered.length}
           </span>
         </div>
@@ -154,23 +154,23 @@ export function HistoryDrawer({ onClose }: HistoryDrawerProps) {
                   <div className="flex min-w-0 items-center gap-1.5">
                     <EngineBadge engine={entry.engine} />
                     {conn && (
-                      <span className="truncate text-[11px] text-[var(--text-secondary)]">
+                      <span className="truncate text-[0.6875rem] text-[var(--text-secondary)]">
                         {conn.name}
                       </span>
                     )}
                   </div>
                   <span
-                    className={`rounded border px-1 py-0 font-mono text-[10px] uppercase ${statusBadgeClass(entry.status)}`}
+                    className={`rounded border px-1 py-0 font-mono text-[0.625rem] uppercase ${statusBadgeClass(entry.status)}`}
                   >
                     {entry.status}
                   </span>
                 </div>
 
-                <pre className="max-h-16 overflow-hidden font-mono text-[11px] whitespace-pre-wrap break-all text-[var(--text-primary)]">
+                <pre className="max-h-16 overflow-hidden font-mono text-[0.6875rem] whitespace-pre-wrap break-all text-[var(--text-primary)]">
                   {entry.body}
                 </pre>
 
-                <div className="flex items-center justify-between pt-0.5 text-[10px] text-[var(--text-muted)]">
+                <div className="flex items-center justify-between pt-0.5 text-[0.625rem] text-[var(--text-muted)]">
                   <span className="tabular-nums font-mono">
                     {entry.duration_ms} ms
                     {entry.row_count != null ? ` · ${entry.row_count} rows` : ""}

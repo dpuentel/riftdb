@@ -72,15 +72,59 @@ function persistPref(key: string, value: unknown): void {
 }
 
 function applyToDocument(state: {
+  theme: ThemePreference;
   resolvedTheme: ResolvedTheme;
   uiFontSize: number;
   codeFontSize: number;
 }): void {
-  if (typeof document === "undefined") return;
-  const root = document.documentElement;
-  root.dataset.theme = state.resolvedTheme;
-  root.style.setProperty("--ui-font-size", `${state.uiFontSize}px`);
-  root.style.setProperty("--code-font-size", `${state.codeFontSize}px`);
+  if (typeof document !== "undefined") {
+    const root = document.documentElement;
+    root.dataset.theme = state.resolvedTheme;
+    root.style.setProperty("--ui-font-size", `${state.uiFontSize}px`);
+    root.style.setProperty("--code-font-size", `${state.codeFontSize}px`);
+    const meta = document.querySelector('meta[name="color-scheme"]');
+    if (meta) {
+      meta.setAttribute(
+        "content",
+        state.theme === "system" ? "light dark" : state.resolvedTheme,
+      );
+    }
+  }
+  try {
+    const storage =
+      typeof window !== "undefined" ? window.localStorage : undefined;
+    if (storage && typeof storage.setItem === "function") {
+      storage.setItem("riftdb-theme", state.theme);
+      storage.setItem("riftdb-ui-font-size", String(state.uiFontSize));
+      storage.setItem("riftdb-code-font-size", String(state.codeFontSize));
+    }
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+}
+
+let systemMediaCleanup: (() => void) | null = null;
+
+function attachSystemMediaListener(
+  pref: ThemePreference,
+  onChange: (resolved: ResolvedTheme) => void,
+): void {
+  if (systemMediaCleanup) {
+    systemMediaCleanup();
+    systemMediaCleanup = null;
+  }
+  if (
+    pref === "system" &&
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function"
+  ) {
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+    const listener = () => {
+      onChange(computeResolvedTheme("system"));
+    };
+    mq.addEventListener("change", listener);
+    systemMediaCleanup = () => mq.removeEventListener("change", listener);
+  }
 }
 
 export const MIN_UI_FONT_SIZE = 13;
@@ -200,7 +244,18 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         autoCheckUpdates,
         hydrated: true,
       });
-      applyToDocument({ resolvedTheme, uiFontSize, codeFontSize });
+      applyToDocument({ theme, resolvedTheme, uiFontSize, codeFontSize });
+      attachSystemMediaListener(theme, (nextResolved) => {
+        const s = get();
+        if (s.theme !== "system") return;
+        set({ resolvedTheme: nextResolved });
+        applyToDocument({
+          theme: "system",
+          resolvedTheme: nextResolved,
+          uiFontSize: s.uiFontSize,
+          codeFontSize: s.codeFontSize,
+        });
+      });
     } catch {
       const s = get();
       applyToDocument(s);
@@ -213,9 +268,21 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     const s = get();
     set({ theme, resolvedTheme });
     applyToDocument({
+      theme,
       resolvedTheme,
       uiFontSize: s.uiFontSize,
       codeFontSize: s.codeFontSize,
+    });
+    attachSystemMediaListener(theme, (nextResolved) => {
+      const curr = get();
+      if (curr.theme !== "system") return;
+      set({ resolvedTheme: nextResolved });
+      applyToDocument({
+        theme: "system",
+        resolvedTheme: nextResolved,
+        uiFontSize: curr.uiFontSize,
+        codeFontSize: curr.codeFontSize,
+      });
     });
     persistPref("appearance.theme", theme);
   },
@@ -231,6 +298,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     const s = get();
     set({ uiFontSize });
     applyToDocument({
+      theme: s.theme,
       resolvedTheme: s.resolvedTheme,
       uiFontSize,
       codeFontSize: s.codeFontSize,
@@ -243,6 +311,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     const s = get();
     set({ codeFontSize });
     applyToDocument({
+      theme: s.theme,
       resolvedTheme: s.resolvedTheme,
       uiFontSize: s.uiFontSize,
       codeFontSize,

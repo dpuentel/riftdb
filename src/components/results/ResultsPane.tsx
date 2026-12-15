@@ -171,7 +171,7 @@ export function ResultsPane({
                     }`}
                   >
                     <span className="font-medium">Result {idx + 1}</span>
-                    <span className="tabular-nums font-mono text-[10px] text-[var(--text-muted)]">
+                    <span className="tabular-nums font-mono text-[0.625rem] text-[var(--text-muted)]">
                       {countText} · {res.duration_ms}ms
                     </span>
                   </button>
@@ -189,14 +189,14 @@ export function ResultsPane({
           {staging && !staging.editable && staging.lockReason && (
             <span
               data-testid="editing-lock-indicator"
-              className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
+              className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-secondary)]"
             >
               <Lock className="h-2.5 w-2.5 text-[var(--status-warning)]" />
               {staging.lockReason}
             </span>
           )}
           {activeResult && (
-            <div className="tabular-nums flex items-center gap-2 font-mono text-[11px] text-[var(--text-secondary)]">
+            <div className="tabular-nums flex items-center gap-2 font-mono text-[0.6875rem] text-[var(--text-secondary)]">
               <span>{activeResult.rows.length.toLocaleString()} rows</span>
               <span>·</span>
               <span>{activeResult.duration_ms} ms</span>
@@ -209,7 +209,7 @@ export function ResultsPane({
                 </>
               )}
               {activeResult.truncated && !pagination && (
-                <span className="inline-flex items-center gap-1 rounded border border-[var(--status-warning)] bg-[var(--status-warning-soft)] px-1.5 py-0 text-[10px] text-[var(--status-warning)]">
+                <span className="inline-flex items-center gap-1 rounded border border-[var(--status-warning)] bg-[var(--status-warning-soft)] px-1.5 py-0 text-[0.625rem] text-[var(--status-warning)]">
                   <AlertTriangle className="h-2.5 w-2.5" />
                   Truncated
                 </span>
@@ -355,7 +355,7 @@ export function ResultsPane({
           className="flex h-8 shrink-0 items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 text-xs text-[var(--text-secondary)]"
         >
           <div className="flex items-center gap-2">
-            <label className="flex items-center gap-1.5 text-[11px]">
+            <label className="flex items-center gap-1.5 text-[0.6875rem]">
               <span>Page size</span>
               <select
                 aria-label="Page size"
@@ -363,7 +363,7 @@ export function ResultsPane({
                 onChange={(e) =>
                   pagination.onPageSizeChange(Number(e.target.value))
                 }
-                className="h-6 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 font-mono text-[11px] text-[var(--text-primary)]"
+                className="h-6 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 font-mono text-[0.6875rem] text-[var(--text-primary)]"
               >
                 {PAGE_SIZE_OPTIONS.map((size) => (
                   <option key={size} value={size}>
@@ -374,7 +374,7 @@ export function ResultsPane({
             </label>
 
             {sortColumn && sortDirection && (
-              <span className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-primary)]">
+              <span className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[0.625rem] text-[var(--text-primary)]">
                 Sort: {sortColumn} {sortDirection.toUpperCase()}
                 {pagination.onClearSort && (
                   <button
@@ -391,7 +391,7 @@ export function ResultsPane({
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="tabular-nums font-mono text-[11px]">
+            <span className="tabular-nums font-mono text-[0.6875rem]">
               Page {pagination.page + 1}
               {pagination.estimatedTotalRows != null
                 ? ` · ~${pagination.estimatedTotalRows.toLocaleString()} est. rows`

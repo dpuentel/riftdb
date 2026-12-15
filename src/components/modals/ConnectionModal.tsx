@@ -447,7 +447,7 @@ export function ConnectionModal({
                   }`}
                 >
                   <span
-                    className="font-mono text-[10px] font-semibold"
+                    className="font-mono text-[0.625rem] font-semibold"
                     style={{ color: meta.colorVar }}
                   >
                     {meta.code}
@@ -474,7 +474,7 @@ export function ConnectionModal({
                         ? { borderColor: meta.colorVar, color: meta.colorVar }
                         : undefined
                     }
-                    className={`h-6 rounded-[var(--radius-sm)] border px-1.5 font-mono text-[10px] cursor-pointer ${
+                    className={`h-6 rounded-[var(--radius-sm)] border px-1.5 font-mono text-[0.625rem] cursor-pointer ${
                       active
                         ? "bg-[var(--bg-elevated)] font-semibold"
                         : "border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -486,7 +486,7 @@ export function ConnectionModal({
               })}
             </div>
 
-            <label className="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-[11px] text-[var(--text-primary)]">
+            <label className="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-[0.6875rem] text-[var(--text-primary)]">
               <input
                 type="checkbox"
                 checked={readOnly}
@@ -526,7 +526,7 @@ export function ConnectionModal({
         {tab === "general" && (
           <div className="grid grid-cols-2 gap-3">
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] text-[var(--text-secondary)]">
+              <span className="text-[0.6875rem] text-[var(--text-secondary)]">
                 Connection Name
               </span>
               <Input
@@ -538,7 +538,7 @@ export function ConnectionModal({
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] text-[var(--text-secondary)]">
+              <span className="text-[0.6875rem] text-[var(--text-secondary)]">
                 Folder
               </span>
               <select
@@ -557,7 +557,7 @@ export function ConnectionModal({
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] text-[var(--text-secondary)]">
+              <span className="text-[0.6875rem] text-[var(--text-secondary)]">
                 Host
               </span>
               <Input
@@ -569,7 +569,7 @@ export function ConnectionModal({
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] text-[var(--text-secondary)]">
+              <span className="text-[0.6875rem] text-[var(--text-secondary)]">
                 Port
               </span>
               <Input
@@ -582,7 +582,7 @@ export function ConnectionModal({
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] text-[var(--text-secondary)]">
+              <span className="text-[0.6875rem] text-[var(--text-secondary)]">
                 {engine === "redis" ? "Database Index (0–15)" : "Database"}
               </span>
               <Input
@@ -595,7 +595,7 @@ export function ConnectionModal({
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] text-[var(--text-secondary)]">
+              <span className="text-[0.6875rem] text-[var(--text-secondary)]">
                 Username
               </span>
               <Input
@@ -607,7 +607,7 @@ export function ConnectionModal({
             </label>
 
             <label className="col-span-2 flex flex-col gap-1">
-              <span className="text-[11px] text-[var(--text-secondary)]">
+              <span className="text-[0.6875rem] text-[var(--text-secondary)]">
                 Password
               </span>
               <div className="relative flex items-center">
@@ -643,7 +643,7 @@ export function ConnectionModal({
         {tab === "tls" && (
           <div className="space-y-3">
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] text-[var(--text-secondary)]">
+              <span className="text-[0.6875rem] text-[var(--text-secondary)]">
                 TLS / SSL Mode (pure-Rust rustls)
               </span>
               <select
@@ -661,7 +661,7 @@ export function ConnectionModal({
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] text-[var(--text-secondary)]">
+              <span className="text-[0.6875rem] text-[var(--text-secondary)]">
                 Custom CA Certificate Path (PEM)
               </span>
               <Input
@@ -674,7 +674,7 @@ export function ConnectionModal({
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] text-[var(--text-secondary)]">
+              <span className="text-[0.6875rem] text-[var(--text-secondary)]">
                 mTLS Client Certificate Path (PEM)
               </span>
               <Input
@@ -687,7 +687,7 @@ export function ConnectionModal({
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] text-[var(--text-secondary)]">
+              <span className="text-[0.6875rem] text-[var(--text-secondary)]">
                 mTLS Client Private Key (PEM — stored in SecretStore)
               </span>
               <textarea
@@ -700,7 +700,7 @@ export function ConnectionModal({
                     ? "Client key stored securely (leave blank to keep existing)"
                     : "-----BEGIN PRIVATE KEY-----"
                 }
-                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[11px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[0.6875rem] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
               />
             </label>
           </div>
@@ -721,7 +721,7 @@ export function ConnectionModal({
             {sshEnabled && (
               <div className="grid grid-cols-2 gap-3">
                 <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-[var(--text-secondary)]">
+                  <span className="text-[0.6875rem] text-[var(--text-secondary)]">
                     Bastion Host
                   </span>
                   <Input
@@ -734,7 +734,7 @@ export function ConnectionModal({
                 </label>
 
                 <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-[var(--text-secondary)]">
+                  <span className="text-[0.6875rem] text-[var(--text-secondary)]">
                     SSH Port
                   </span>
                   <Input
@@ -747,7 +747,7 @@ export function ConnectionModal({
                 </label>
 
                 <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-[var(--text-secondary)]">
+                  <span className="text-[0.6875rem] text-[var(--text-secondary)]">
                     SSH Username
                   </span>
                   <Input
@@ -759,7 +759,7 @@ export function ConnectionModal({
                 </label>
 
                 <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-[var(--text-secondary)]">
+                  <span className="text-[0.6875rem] text-[var(--text-secondary)]">
                     Authentication Method
                   </span>
                   <select
@@ -778,7 +778,7 @@ export function ConnectionModal({
 
                 {sshAuthMethod === "password" && (
                   <label className="col-span-2 flex flex-col gap-1">
-                    <span className="text-[11px] text-[var(--text-secondary)]">
+                    <span className="text-[0.6875rem] text-[var(--text-secondary)]">
                       SSH Password
                     </span>
                     <Input
@@ -794,7 +794,7 @@ export function ConnectionModal({
                 {sshAuthMethod === "private_key" && (
                   <>
                     <label className="flex flex-col gap-1">
-                      <span className="text-[11px] text-[var(--text-secondary)]">
+                      <span className="text-[0.6875rem] text-[var(--text-secondary)]">
                         Private Key Path
                       </span>
                       <Input
@@ -806,7 +806,7 @@ export function ConnectionModal({
                       />
                     </label>
                     <label className="flex flex-col gap-1">
-                      <span className="text-[11px] text-[var(--text-secondary)]">
+                      <span className="text-[0.6875rem] text-[var(--text-secondary)]">
                         Key Passphrase
                       </span>
                       <Input
@@ -818,7 +818,7 @@ export function ConnectionModal({
                       />
                     </label>
                     <label className="col-span-2 flex flex-col gap-1">
-                      <span className="text-[11px] text-[var(--text-secondary)]">
+                      <span className="text-[0.6875rem] text-[var(--text-secondary)]">
                         Inline Private Key PEM (optional)
                       </span>
                       <textarea
@@ -826,14 +826,14 @@ export function ConnectionModal({
                         rows={3}
                         value={sshPrivateKey}
                         onChange={(e) => setSshPrivateKey(e.target.value)}
-                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[11px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[0.6875rem] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                       />
                     </label>
                   </>
                 )}
 
                 <label className="col-span-2 flex flex-col gap-1">
-                  <span className="text-[11px] text-[var(--text-secondary)]">
+                  <span className="text-[0.6875rem] text-[var(--text-secondary)]">
                     Expected Host Key Fingerprint (SHA-256)
                   </span>
                   <Input
@@ -852,7 +852,7 @@ export function ConnectionModal({
         {tab === "options" && (
           <div className="grid grid-cols-2 gap-3">
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] text-[var(--text-secondary)]">
+              <span className="text-[0.6875rem] text-[var(--text-secondary)]">
                 Explorer Page Size Override
               </span>
               <Input
@@ -867,7 +867,7 @@ export function ConnectionModal({
 
             {engine === "redis" && (
               <label className="flex flex-col gap-1">
-                <span className="text-[11px] text-[var(--text-secondary)]">
+                <span className="text-[0.6875rem] text-[var(--text-secondary)]">
                   Redis Key Delimiter
                 </span>
                 <Input

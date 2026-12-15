@@ -37,7 +37,7 @@ export function Tooltip({
         >
           <span>{content}</span>
           {shortcutLabel && (
-            <kbd className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-1 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+            <kbd className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-1 py-0.5 font-mono text-[0.6875rem] text-[var(--text-secondary)]">
               {shortcutLabel}
             </kbd>
           )}

@@ -40,6 +40,11 @@ describe("settingsStore", () => {
     // Clamps out-of-range values
     store.setUiFontSize(99);
     expect(useSettingsStore.getState().uiFontSize).toBe(22);
+
+    // Mirrors startup no-FOUC preferences in localStorage
+    expect(localStorage.getItem("riftdb-theme")).toBe("light");
+    expect(localStorage.getItem("riftdb-ui-font-size")).toBe("22");
+    expect(localStorage.getItem("riftdb-code-font-size")).toBe("17");
   });
 
   it("persists shortcut remaps and modal sizes via tauri preferences", async () => {

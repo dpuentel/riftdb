@@ -221,12 +221,12 @@ export function CommandPalette({
                   )}
                   <span className="truncate font-medium">{item.label}</span>
                   {item.detail && (
-                    <span className="ml-2 shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+                    <span className="ml-2 shrink-0 font-mono text-[0.625rem] text-[var(--text-muted)]">
                       {item.detail}
                     </span>
                   )}
                   {chord && (
-                    <kbd className="ml-auto shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                    <kbd className="ml-auto shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-1.5 py-0.5 font-mono text-[0.625rem] text-[var(--text-secondary)]">
                       {formatShortcutForDisplay(chord)}
                     </kbd>
                   )}

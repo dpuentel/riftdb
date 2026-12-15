@@ -371,7 +371,7 @@ export function MongoViewer({
           className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-1.5 text-xs"
         >
           <label className="flex min-w-44 flex-1 items-center gap-1">
-            <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+            <span className="text-[0.6875rem] font-medium text-[var(--text-secondary)]">
               Filter
             </span>
             <Input
@@ -379,11 +379,11 @@ export function MongoViewer({
               value={qbFilter}
               onChange={(e) => setQbFilter(e.target.value)}
               placeholder="{ status: 'active' }"
-              className="h-6 font-mono text-[11px]"
+              className="h-6 font-mono text-[0.6875rem]"
             />
           </label>
           <label className="flex min-w-32 items-center gap-1">
-            <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+            <span className="text-[0.6875rem] font-medium text-[var(--text-secondary)]">
               Projection
             </span>
             <Input
@@ -391,11 +391,11 @@ export function MongoViewer({
               value={qbProjection}
               onChange={(e) => setQbProjection(e.target.value)}
               placeholder="{ _id: 1 }"
-              className="h-6 w-28 font-mono text-[11px]"
+              className="h-6 w-28 font-mono text-[0.6875rem]"
             />
           </label>
           <label className="flex min-w-28 items-center gap-1">
-            <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+            <span className="text-[0.6875rem] font-medium text-[var(--text-secondary)]">
               Sort
             </span>
             <Input
@@ -403,11 +403,11 @@ export function MongoViewer({
               value={qbSort}
               onChange={(e) => setQbSort(e.target.value)}
               placeholder="{ _id: -1 }"
-              className="h-6 w-24 font-mono text-[11px]"
+              className="h-6 w-24 font-mono text-[0.6875rem]"
             />
           </label>
           <label className="flex items-center gap-1">
-            <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+            <span className="text-[0.6875rem] font-medium text-[var(--text-secondary)]">
               Limit
             </span>
             <Input
@@ -417,7 +417,7 @@ export function MongoViewer({
               max={10000}
               value={qbLimit}
               onChange={(e) => setQbLimit(e.target.value)}
-              className="h-6 w-16 tabular-nums font-mono text-[11px]"
+              className="h-6 w-16 tabular-nums font-mono text-[0.6875rem]"
             />
           </label>
           <Button type="submit" variant="primary" size="xs">
@@ -615,7 +615,7 @@ export function MongoViewer({
                               setEditingTreeRow(null);
                             }
                           }}
-                          className="h-5 flex-1 rounded border border-[var(--accent)] bg-[var(--bg-base)] px-1.5 font-mono text-[11px] text-[var(--text-primary)] focus:outline-none"
+                          className="h-5 flex-1 rounded border border-[var(--accent)] bg-[var(--bg-base)] px-1.5 font-mono text-[0.6875rem] text-[var(--text-primary)] focus:outline-none"
                         />
                         <button
                           type="button"
@@ -666,7 +666,7 @@ export function MongoViewer({
                                       : "",
                               })
                             }
-                            className="inline-flex h-5 items-center gap-1 rounded px-1 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-base)] hover:text-[var(--accent)] cursor-pointer"
+                            className="inline-flex h-5 items-center gap-1 rounded px-1 text-[0.625rem] text-[var(--text-muted)] hover:bg-[var(--bg-base)] hover:text-[var(--accent)] cursor-pointer"
                           >
                             <Pencil className="h-2.5 w-2.5" />
                             Edit
@@ -685,7 +685,7 @@ export function MongoViewer({
                                 rowIndex: item.rowIndex,
                               })
                             }
-                            className="inline-flex h-5 items-center gap-1 rounded px-1 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-base)] hover:text-[var(--status-danger)] cursor-pointer"
+                            className="inline-flex h-5 items-center gap-1 rounded px-1 text-[0.625rem] text-[var(--text-muted)] hover:bg-[var(--bg-base)] hover:text-[var(--status-danger)] cursor-pointer"
                           >
                             <Trash2 className="h-2.5 w-2.5" />
                             Delete
@@ -695,7 +695,7 @@ export function MongoViewer({
                         type="button"
                         aria-label={`Copy path ${item.path}`}
                         onClick={() => void copyPayload("path", item.path)}
-                        className="inline-flex h-5 items-center gap-1 rounded px-1 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-base)] hover:text-[var(--text-primary)] cursor-pointer"
+                        className="inline-flex h-5 items-center gap-1 rounded px-1 text-[0.625rem] text-[var(--text-muted)] hover:bg-[var(--bg-base)] hover:text-[var(--text-primary)] cursor-pointer"
                       >
                         <Braces className="h-2.5 w-2.5" />
                         Path
@@ -706,7 +706,7 @@ export function MongoViewer({
                         onClick={() =>
                           void copyPayload("EJSON value", item.ejsonCopyText)
                         }
-                        className="inline-flex h-5 items-center gap-1 rounded px-1 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-base)] hover:text-[var(--text-primary)] cursor-pointer"
+                        className="inline-flex h-5 items-center gap-1 rounded px-1 text-[0.625rem] text-[var(--text-muted)] hover:bg-[var(--bg-base)] hover:text-[var(--text-primary)] cursor-pointer"
                       >
                         <Copy className="h-2.5 w-2.5" />
                         EJSON

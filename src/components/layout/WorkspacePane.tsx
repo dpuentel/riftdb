@@ -437,7 +437,7 @@ export function WorkspacePane() {
                 <GitCommitHorizontal className="h-3 w-3" />
                 Review Changes
                 {stagedEntries.length > 0 && (
-                  <span className="tabular-nums rounded bg-[var(--bg-base)] px-1 font-mono text-[10px] text-[var(--text-primary)]">
+                  <span className="tabular-nums rounded bg-[var(--bg-base)] px-1 font-mono text-[0.625rem] text-[var(--text-primary)]">
                     {stagedEntries.length}
                   </span>
                 )}
@@ -454,7 +454,7 @@ export function WorkspacePane() {
                 onClick={() =>
                   setTabTableState(activeTab.id, { tableViewMode: "data" })
                 }
-                className={`flex h-5 items-center gap-1 rounded-[var(--radius-sm)] px-2 text-[11px] cursor-pointer ${
+                className={`flex h-5 items-center gap-1 rounded-[var(--radius-sm)] px-2 text-[0.6875rem] cursor-pointer ${
                   activeTab.tableViewMode === "data"
                     ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -468,7 +468,7 @@ export function WorkspacePane() {
                 onClick={() =>
                   setTabTableState(activeTab.id, { tableViewMode: "structure" })
                 }
-                className={`flex h-5 items-center gap-1 rounded-[var(--radius-sm)] px-2 text-[11px] cursor-pointer ${
+                className={`flex h-5 items-center gap-1 rounded-[var(--radius-sm)] px-2 text-[0.6875rem] cursor-pointer ${
                   activeTab.tableViewMode === "structure"
                     ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -822,7 +822,7 @@ export function WorkspacePane() {
                   </span>
                   <EnvBadge environment={activeConnection.environment} />
                   {activeConnection.read_only && (
-                    <span className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                    <span className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-secondary)]">
                       <Lock className="h-2.5 w-2.5" />
                       Read-Only
                     </span>
@@ -836,7 +836,7 @@ export function WorkspacePane() {
             </div>
 
             <div className="flex items-center gap-1.5">
-              <span className="tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+              <span className="tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[0.6875rem] text-[var(--text-secondary)]">
                 Limit {defaultEditorLimit.toLocaleString()}
               </span>
 
@@ -882,7 +882,7 @@ export function WorkspacePane() {
                     >
                       <GitCommitHorizontal className="h-3 w-3" />
                       Review Changes
-                      <span className="tabular-nums rounded bg-[var(--bg-base)] px-1 font-mono text-[10px] text-[var(--text-primary)]">
+                      <span className="tabular-nums rounded bg-[var(--bg-base)] px-1 font-mono text-[0.625rem] text-[var(--text-primary)]">
                         {entriesByTab[activeTab.id]?.length ?? 0}
                       </span>
                     </Button>

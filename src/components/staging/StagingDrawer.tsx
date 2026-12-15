@@ -241,11 +241,11 @@ export function StagingDrawer({
           <span className="text-xs font-medium text-[var(--text-primary)]">
             Review Changes
           </span>
-          <span className="tabular-nums rounded border border-[var(--status-warning)] bg-[var(--status-warning-soft)] px-1.5 py-0 font-mono text-[10px] text-[var(--status-warning)]">
+          <span className="tabular-nums rounded border border-[var(--status-warning)] bg-[var(--status-warning-soft)] px-1.5 py-0 font-mono text-[0.625rem] text-[var(--status-warning)]">
             {entries.length}
           </span>
           {environment && (
-            <span className="font-mono text-[10px] uppercase text-[var(--text-muted)]">
+            <span className="font-mono text-[0.625rem] uppercase text-[var(--text-muted)]">
               {environment}
             </span>
           )}
@@ -310,7 +310,7 @@ export function StagingDrawer({
 
         {/* Staged items list */}
         <div>
-          <h3 className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+          <h3 className="mb-1.5 text-[0.6875rem] font-medium uppercase tracking-wider text-[var(--text-muted)]">
             Staged Operations
           </h3>
           {entries.length === 0 ? (
@@ -329,11 +329,11 @@ export function StagingDrawer({
                   >
                     <div className="min-w-0 flex-1 space-y-1">
                       <span
-                        className={`inline-block rounded border px-1 py-0 font-mono text-[10px] font-medium ${summary.badgeClass}`}
+                        className={`inline-block rounded border px-1 py-0 font-mono text-[0.625rem] font-medium ${summary.badgeClass}`}
                       >
                         {summary.badge}
                       </span>
-                      <div className="break-all font-mono text-[11px] text-[var(--text-primary)]">
+                      <div className="break-all font-mono text-[0.6875rem] text-[var(--text-primary)]">
                         {summary.detail}
                       </div>
                     </div>
@@ -355,7 +355,7 @@ export function StagingDrawer({
         {/* SQL Preview */}
         {entries.length > 0 && (
           <div>
-            <h3 className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+            <h3 className="mb-1.5 text-[0.6875rem] font-medium uppercase tracking-wider text-[var(--text-muted)]">
               {engine === "mongo"
                 ? "MQL Mutation Preview"
                 : engine === "redis"
@@ -363,13 +363,13 @@ export function StagingDrawer({
                   : "Transactional SQL Preview"}
             </h3>
             {previewError ? (
-              <div className="rounded-[var(--radius-sm)] border border-[var(--status-danger)] bg-[var(--status-danger-soft)] p-2 font-mono text-[11px] text-[var(--status-danger)]">
+              <div className="rounded-[var(--radius-sm)] border border-[var(--status-danger)] bg-[var(--status-danger-soft)] p-2 font-mono text-[0.6875rem] text-[var(--status-danger)]">
                 {previewError}
               </div>
             ) : (
               <pre
                 data-testid="staging-sql-preview"
-                className="overflow-x-auto rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-[var(--text-primary)]"
+                className="overflow-x-auto rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 font-mono text-[0.6875rem] leading-relaxed whitespace-pre-wrap break-words text-[var(--text-primary)]"
               >
                 {previewSqlText}
               </pre>

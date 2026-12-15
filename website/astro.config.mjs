@@ -42,6 +42,7 @@ export default defineConfig({
             { label: "Exports & Workspace Bundles", slug: "docs/export-and-portability" },
             { label: "Shortcuts, Themes & Updates", slug: "docs/shortcuts-and-ux" },
             { label: "Development & Releases", slug: "docs/development-and-releases" },
+            { label: "Shared Desktop Standards", slug: "docs/desktop-app-standards" },
           ],
         },
       ],

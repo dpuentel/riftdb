@@ -27,3 +27,4 @@ RiftDB (`com.riftdb.app`) is a local-first, cross-platform desktop database IDE 
 5. [Streaming Exports & Workspace Portability](./export-and-portability.md)
 6. [Keyboard Shortcuts, Themes & IDE UX](./shortcuts-and-ux.md)
 7. [Development, Testing & Release Pipeline](./development-and-releases.md)
+8. [Shared Desktop App Standards (Rift Family Blueprint)](./desktop-app-standards.md)

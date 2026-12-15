@@ -18,6 +18,7 @@ riftdb/
 ├── AGENTS.md                   # Engineering rules, architecture boundaries, verification commands
 ├── BRANDING.md                 # Visual identity, Electric Cyan accent, engine colors, voice
 ├── DESIGN.md                   # Design tokens, density, IDE layout, staging & safety UX
+├── docs/                       # User & cross-app guides (see docs/desktop-app-standards.md)
 ├── tickets/                    # Incremental MVP & v2 roadmap (T001–T020, V2-01–V2-04)
 ├── docker-compose.dev.yml      # Opt-in 5-engine integration environment (PG, MySQL, MariaDB, Redis, Mongo)
 ├── package.json                # pnpm workspace scripts & frontend dependencies

@@ -75,6 +75,14 @@ const DOC_META = [
       "Tech stack, offline unit test suites, Docker 5-engine testing, pnpm release automation, updater signing, and Dokploy hosting.",
     order: 8,
   },
+  {
+    file: "desktop-app-standards.md",
+    slug: "desktop-app-standards",
+    title: "Shared Desktop App Standards",
+    description:
+      "Cross-app blueprint for Ubuntu dock pinning, no-FOUC theming, rem typography, pure-Rust networking, updater signing, CI/releases, and Astro docs.",
+    order: 9,
+  },
 ];
 
 function extractTitle(markdown, fallback) {

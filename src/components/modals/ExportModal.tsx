@@ -487,7 +487,7 @@ export function ExportModal({
           <div className="space-y-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3">
             <label
               htmlFor={progressId}
-              className="block text-[11px] font-medium text-[var(--text-primary)]"
+              className="block text-[0.6875rem] font-medium text-[var(--text-primary)]"
             >
               Streaming Export Progress
             </label>
@@ -499,7 +499,7 @@ export function ExportModal({
             <div
               role="status"
               aria-live="polite"
-              className="tabular-nums font-mono text-[11px] text-[var(--text-secondary)]"
+              className="tabular-nums font-mono text-[0.6875rem] text-[var(--text-secondary)]"
             >
               {statusText}
             </div>

@@ -180,7 +180,7 @@ export function RedisInspector({
                     type="button"
                     aria-pressed={stringView === mode}
                     onClick={() => setStringView(mode)}
-                    className={`rounded-[var(--radius-sm)] px-2 py-0.5 text-[11px] font-medium cursor-pointer ${
+                    className={`rounded-[var(--radius-sm)] px-2 py-0.5 text-[0.6875rem] font-medium cursor-pointer ${
                       stringView === mode
                         ? "bg-[var(--bg-elevated)] text-[var(--accent)]"
                         : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -194,7 +194,7 @@ export function RedisInspector({
                   </button>
                 ))}
               </div>
-              <span className="tabular-nums font-mono text-[11px] text-[var(--text-muted)]">
+              <span className="tabular-nums font-mono text-[0.6875rem] text-[var(--text-muted)]">
                 {strVal.byte_len} bytes{strVal.is_utf8 ? " · UTF-8" : " · Binary"}
               </span>
             </div>
@@ -210,7 +210,7 @@ export function RedisInspector({
               <div className="space-y-2">
                 <label
                   htmlFor={stringEditorId}
-                  className="block text-[11px] font-medium text-[var(--text-secondary)]"
+                  className="block text-[0.6875rem] font-medium text-[var(--text-secondary)]"
                 >
                   String Value {stringView === "json" && !pretty.valid ? "(raw text; invalid JSON)" : ""}
                 </label>
@@ -274,7 +274,7 @@ export function RedisInspector({
                 className="flex flex-wrap items-end gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2.5"
               >
                 <div className="min-w-36 flex-1 space-y-1">
-                  <label htmlFor={hashFieldId} className="block text-[10px] text-[var(--text-muted)]">
+                  <label htmlFor={hashFieldId} className="block text-[0.625rem] text-[var(--text-muted)]">
                     Field
                   </label>
                   <Input
@@ -286,7 +286,7 @@ export function RedisInspector({
                   />
                 </div>
                 <div className="min-w-44 flex-[2] space-y-1">
-                  <label htmlFor={hashValId} className="block text-[10px] text-[var(--text-muted)]">
+                  <label htmlFor={hashValId} className="block text-[0.625rem] text-[var(--text-muted)]">
                     Value
                   </label>
                   <Input
@@ -306,7 +306,7 @@ export function RedisInspector({
 
             <div className="overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-subtle)]">
               <table className="w-full border-collapse text-left text-xs">
-                <thead className="bg-[var(--bg-base)] text-[11px] text-[var(--text-muted)]">
+                <thead className="bg-[var(--bg-base)] text-[0.6875rem] text-[var(--text-muted)]">
                   <tr>
                     <th scope="col" className="border-b border-[var(--border-subtle)] px-3 py-1.5 font-medium">
                       Field
@@ -417,7 +417,7 @@ export function RedisInspector({
                 className="flex items-end gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2.5"
               >
                 <div className="flex-1 space-y-1">
-                  <label htmlFor={listItemId} className="block text-[10px] text-[var(--text-muted)]">
+                  <label htmlFor={listItemId} className="block text-[0.625rem] text-[var(--text-muted)]">
                     Append Item (RPUSH)
                   </label>
                   <Input
@@ -437,7 +437,7 @@ export function RedisInspector({
 
             <div className="overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-subtle)]">
               <table className="w-full border-collapse text-left text-xs">
-                <thead className="bg-[var(--bg-base)] text-[11px] text-[var(--text-muted)]">
+                <thead className="bg-[var(--bg-base)] text-[0.6875rem] text-[var(--text-muted)]">
                   <tr>
                     <th scope="col" className="w-16 border-b border-[var(--border-subtle)] px-3 py-1.5 font-medium">
                       Index
@@ -548,7 +548,7 @@ export function RedisInspector({
                 className="flex items-end gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2.5"
               >
                 <div className="flex-1 space-y-1">
-                  <label htmlFor={setMemberId} className="block text-[10px] text-[var(--text-muted)]">
+                  <label htmlFor={setMemberId} className="block text-[0.625rem] text-[var(--text-muted)]">
                     Add Member (SADD)
                   </label>
                   <Input
@@ -568,7 +568,7 @@ export function RedisInspector({
 
             <div className="overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-subtle)]">
               <table className="w-full border-collapse text-left text-xs">
-                <thead className="bg-[var(--bg-base)] text-[11px] text-[var(--text-muted)]">
+                <thead className="bg-[var(--bg-base)] text-[0.6875rem] text-[var(--text-muted)]">
                   <tr>
                     <th scope="col" className="border-b border-[var(--border-subtle)] px-3 py-1.5 font-medium">
                       Member
@@ -632,7 +632,7 @@ export function RedisInspector({
                 className="flex flex-wrap items-end gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2.5"
               >
                 <div className="min-w-44 flex-[2] space-y-1">
-                  <label htmlFor={zsetMemberId} className="block text-[10px] text-[var(--text-muted)]">
+                  <label htmlFor={zsetMemberId} className="block text-[0.625rem] text-[var(--text-muted)]">
                     Member
                   </label>
                   <Input
@@ -644,7 +644,7 @@ export function RedisInspector({
                   />
                 </div>
                 <div className="w-28 space-y-1">
-                  <label htmlFor={zsetScoreId} className="block text-[10px] text-[var(--text-muted)]">
+                  <label htmlFor={zsetScoreId} className="block text-[0.625rem] text-[var(--text-muted)]">
                     Score
                   </label>
                   <Input
@@ -664,7 +664,7 @@ export function RedisInspector({
 
             <div className="overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-subtle)]">
               <table className="w-full border-collapse text-left text-xs">
-                <thead className="bg-[var(--bg-base)] text-[11px] text-[var(--text-muted)]">
+                <thead className="bg-[var(--bg-base)] text-[0.6875rem] text-[var(--text-muted)]">
                   <tr>
                     <th scope="col" className="border-b border-[var(--border-subtle)] px-3 py-1.5 font-medium">
                       Member
@@ -735,7 +735,7 @@ export function RedisInspector({
                 className="flex flex-wrap items-end gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2.5"
               >
                 <div className="min-w-36 flex-1 space-y-1">
-                  <label htmlFor={streamFieldId} className="block text-[10px] text-[var(--text-muted)]">
+                  <label htmlFor={streamFieldId} className="block text-[0.625rem] text-[var(--text-muted)]">
                     Field
                   </label>
                   <Input
@@ -747,7 +747,7 @@ export function RedisInspector({
                   />
                 </div>
                 <div className="min-w-44 flex-[2] space-y-1">
-                  <label htmlFor={streamValId} className="block text-[10px] text-[var(--text-muted)]">
+                  <label htmlFor={streamValId} className="block text-[0.625rem] text-[var(--text-muted)]">
                     Value
                   </label>
                   <Input
@@ -767,7 +767,7 @@ export function RedisInspector({
 
             <div className="overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-subtle)]">
               <table className="w-full border-collapse text-left text-xs">
-                <thead className="bg-[var(--bg-base)] text-[11px] text-[var(--text-muted)]">
+                <thead className="bg-[var(--bg-base)] text-[0.6875rem] text-[var(--text-muted)]">
                   <tr>
                     <th scope="col" className="w-44 border-b border-[var(--border-subtle)] px-3 py-1.5 font-medium">
                       Entry ID
@@ -829,7 +829,7 @@ export function RedisInspector({
       {/* Key header */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+          <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[0.625rem] text-[var(--text-muted)]">
             db{db}
           </span>
           <span className="truncate font-mono text-xs font-medium text-[var(--text-primary)]">
@@ -847,28 +847,28 @@ export function RedisInspector({
               <Copy aria-hidden="true" className="h-3 w-3" />
             )}
           </Button>
-          <span className="rounded border border-[var(--engine-redis)] bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase text-[var(--engine-redis)]">
+          <span className="rounded border border-[var(--engine-redis)] bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[0.625rem] font-medium uppercase text-[var(--engine-redis)]">
             {inspection.key_type}
           </span>
           {inspection.encoding && (
-            <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+            <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[0.625rem] text-[var(--text-muted)]">
               {inspection.encoding}
             </span>
           )}
-          <span className="tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+          <span className="tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[0.625rem] text-[var(--text-secondary)]">
             {inspection.memory_bytes !== null
               ? `${inspection.memory_bytes} B`
               : "Memory N/A"}
           </span>
           <span
             data-testid="redis-ttl-badge"
-            className="tabular-nums inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--status-warning)]"
+            className="tabular-nums inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[0.625rem] text-[var(--status-warning)]"
           >
             <Clock aria-hidden="true" className="h-2.5 w-2.5" />
             {formatRedisTtlLabel(inspection.ttl_ms)}
           </span>
           {readOnly && (
-            <span className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+            <span className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-secondary)]">
               <Lock aria-hidden="true" className="h-2.5 w-2.5" />
               Read-Only
             </span>
@@ -887,7 +887,7 @@ export function RedisInspector({
                 value={ttlDraft}
                 onChange={(e) => setTtlDraft(e.target.value)}
                 placeholder="TTL (s)"
-                className="h-6 w-20 tabular-nums font-mono text-[11px]"
+                className="h-6 w-20 tabular-nums font-mono text-[0.6875rem]"
               />
               <Button type="submit" variant="ghost" size="xs">
                 Stage EXPIRE
@@ -917,7 +917,7 @@ export function RedisInspector({
             <Button variant="primary" size="xs" onClick={onOpenStaging}>
               <GitCommitHorizontal aria-hidden="true" className="h-3 w-3" />
               Review Changes
-              <span className="tabular-nums rounded bg-[var(--bg-base)] px-1 font-mono text-[10px] text-[var(--text-primary)]">
+              <span className="tabular-nums rounded bg-[var(--bg-base)] px-1 font-mono text-[0.625rem] text-[var(--text-primary)]">
                 {stagedCount}
               </span>
             </Button>
