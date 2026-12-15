@@ -96,17 +96,32 @@ pub fn list_connections(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn save_connection(
+pub async fn save_connection(
     state: State<'_, AppState>,
     payload: SaveConnectionPayload,
 ) -> RiftResult<ConnectionProfile> {
     let (profile, incoming) = payload.into_bundle_and_profile();
-    state.save_connection_with_secrets(profile, incoming)
+    let saved = state.save_connection_with_secrets(profile, incoming)?;
+    let _ = state.connections.disconnect(&saved.id).await;
+    Ok(saved)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn delete_connection(state: State<'_, AppState>, connection_id: String) -> RiftResult<()> {
+pub async fn delete_connection(
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> RiftResult<()> {
+    let _ = state.connections.disconnect(&connection_id).await;
     state.delete_connection_with_secrets(&connection_id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn reorder_connections(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    ordered_ids: Vec<String>,
+) -> RiftResult<()> {
+    state.store.reorder_connections(&workspace_id, &ordered_ids)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -128,6 +143,17 @@ pub fn delete_saved_query(state: State<'_, AppState>, query_id: String) -> RiftR
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub fn reorder_saved_queries(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    ordered_ids: Vec<String>,
+) -> RiftResult<()> {
+    state
+        .store
+        .reorder_saved_queries(&workspace_id, &ordered_ids)
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub fn list_query_history(
     state: State<'_, AppState>,
     workspace_id: String,
@@ -146,6 +172,11 @@ pub fn list_query_history(
 #[tauri::command(rename_all = "snake_case")]
 pub fn clear_query_history(state: State<'_, AppState>, workspace_id: String) -> RiftResult<()> {
     state.store.clear_query_history(&workspace_id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn delete_query_history_entry(state: State<'_, AppState>, entry_id: String) -> RiftResult<()> {
+    state.store.delete_query_history_entry(&entry_id)
 }
 
 #[tauri::command(rename_all = "snake_case")]

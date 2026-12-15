@@ -34,6 +34,7 @@ export function App() {
 
   const sidebarFilterRef = useRef<HTMLInputElement>(null);
   const startupUpdateCheckedRef = useRef(false);
+  const initialTabOpenedRef = useRef(false);
 
   const hydrateSettings = useSettingsStore((s) => s.hydrateSettings);
   const settingsHydrated = useSettingsStore((s) => s.hydrated);
@@ -45,9 +46,15 @@ export function App() {
 
   const hydrateWorkspace = useWorkspaceStore((s) => s.hydrateWorkspace);
   const connections = useWorkspaceStore((s) => s.connections);
+  const connectionEditorDrafts = useWorkspaceStore(
+    (s) => s.connectionEditorDrafts,
+  );
 
   const tabs = useTabsStore((s) => s.tabs);
   const activeTabId = useTabsStore((s) => s.activeTabId);
+  const openOrFocusConnectionTab = useTabsStore(
+    (s) => s.openOrFocusConnectionTab,
+  );
   const openNewQueryTab = useTabsStore((s) => s.openNewQueryTab);
   const closeTab = useTabsStore((s) => s.closeTab);
 
@@ -69,10 +76,24 @@ export function App() {
   }, [applyDomTokens, hydrateSettings, hydrateWorkspace, pushToast]);
 
   useEffect(() => {
-    if (tabs.length === 0 && connections.length > 0) {
-      openNewQueryTab(connections[0] ?? null);
+    if (
+      !initialTabOpenedRef.current &&
+      tabs.length === 0 &&
+      connections.length > 0
+    ) {
+      initialTabOpenedRef.current = true;
+      const firstConn = connections[0]!;
+      openOrFocusConnectionTab(
+        firstConn,
+        connectionEditorDrafts[firstConn.id] ?? null,
+      );
     }
-  }, [tabs.length, connections, openNewQueryTab]);
+  }, [
+    tabs.length,
+    connections,
+    connectionEditorDrafts,
+    openOrFocusConnectionTab,
+  ]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {

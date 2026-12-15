@@ -28,6 +28,8 @@ pub struct SavedQuery {
     pub title: String,
     pub engine: EngineKind,
     pub body: String,
+    #[serde(default)]
+    pub sort_order: i32,
     pub created_at: String,
     pub updated_at: String,
 }

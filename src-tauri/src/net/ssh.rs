@@ -198,7 +198,11 @@ pub async fn open_ssh_tunnel(
         observed_fingerprint: Arc::clone(&observed_fp),
     };
 
-    let config = Arc::new(client::Config::default());
+    let config = Arc::new(client::Config {
+        keepalive_interval: Some(std::time::Duration::from_secs(15)),
+        keepalive_max: 3,
+        ..Default::default()
+    });
     let mut handle = client::connect(config, (bastion_host.as_str(), ssh.port), handler)
         .await
         .map_err(|e| {

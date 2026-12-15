@@ -1,5 +1,6 @@
 use tauri::State;
 
+use crate::drivers::is_transport_closed_error;
 use crate::error::RiftResult;
 use crate::models::{
     utc_now_rfc3339, QueryExecutionRequest, QueryExecutionResponse, QueryHistoryEntry,
@@ -98,7 +99,18 @@ pub async fn list_schema_nodes(
         .connections
         .get_or_connect(&profile, bundle.as_ref(), None)
         .await?;
-    driver.list_schema_nodes(parent_id.as_deref()).await
+    match driver.list_schema_nodes(parent_id.as_deref()).await {
+        Ok(nodes) => Ok(nodes),
+        Err(err) if is_transport_closed_error(&err) => {
+            let _ = state.connections.disconnect(&connection_id).await;
+            let fresh = state
+                .connections
+                .get_or_connect(&profile, bundle.as_ref(), None)
+                .await?;
+            fresh.list_schema_nodes(parent_id.as_deref()).await
+        }
+        Err(err) => Err(err),
+    }
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -116,7 +128,18 @@ pub async fn describe_object(
         .connections
         .get_or_connect(&profile, bundle.as_ref(), None)
         .await?;
-    driver.describe_object(&object_id).await
+    match driver.describe_object(&object_id).await {
+        Ok(structure) => Ok(structure),
+        Err(err) if is_transport_closed_error(&err) => {
+            let _ = state.connections.disconnect(&connection_id).await;
+            let fresh = state
+                .connections
+                .get_or_connect(&profile, bundle.as_ref(), None)
+                .await?;
+            fresh.describe_object(&object_id).await
+        }
+        Err(err) => Err(err),
+    }
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -137,10 +160,27 @@ pub async fn fetch_table_page(
     let ctx = crate::drivers::ExecutionContext {
         query_id: uuid::Uuid::new_v4().to_string(),
         max_rows: request.page_size.clamp(1, 10_000),
-        tab_id,
+        tab_id: tab_id.clone(),
         cancellation: state.connections.cancellation_registry(),
     };
-    driver.fetch_table_page(ctx, &request).await
+    match driver.fetch_table_page(ctx, &request).await {
+        Ok(result) => Ok(result),
+        Err(err) if is_transport_closed_error(&err) => {
+            let _ = state.connections.disconnect(&request.connection_id).await;
+            let fresh = state
+                .connections
+                .get_or_connect(&profile, bundle.as_ref(), tab_id.as_deref())
+                .await?;
+            let retry_ctx = crate::drivers::ExecutionContext {
+                query_id: uuid::Uuid::new_v4().to_string(),
+                max_rows: request.page_size.clamp(1, 10_000),
+                tab_id,
+                cancellation: state.connections.cancellation_registry(),
+            };
+            fresh.fetch_table_page(retry_ctx, &request).await
+        }
+        Err(err) => Err(err),
+    }
 }
 
 #[tauri::command(rename_all = "snake_case")]

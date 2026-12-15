@@ -491,6 +491,7 @@ function createInitialMockState(): MockState {
         title: "Recent Ledger Entries",
         engine: "postgres",
         body: "SELECT id, account_id, amount, created_at FROM public.ledger ORDER BY id DESC LIMIT 100;",
+        sort_order: 0,
         created_at: NOW,
         updated_at: NOW,
       },
@@ -926,7 +927,9 @@ export async function listConnections(
     });
   }
   return structuredClone(
-    mockState.connections.filter((c) => c.workspace_id === workspaceId),
+    mockState.connections
+      .filter((c) => c.workspace_id === workspaceId)
+      .sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name)),
   );
 }
 
@@ -963,6 +966,24 @@ export async function deleteConnection(connectionId: string): Promise<void> {
   mockState.connections = mockState.connections.filter(
     (c) => c.id !== connectionId,
   );
+}
+
+export async function reorderConnections(
+  workspaceId: string,
+  orderedIds: string[],
+): Promise<void> {
+  if (isTauriRuntime()) {
+    return callTauri<void>("reorder_connections", {
+      workspace_id: workspaceId,
+      ordered_ids: orderedIds,
+    });
+  }
+  const rank = new Map(orderedIds.map((id, idx) => [id, idx]));
+  mockState.connections = mockState.connections.map((c) => {
+    if (c.workspace_id !== workspaceId) return c;
+    const idx = rank.get(c.id);
+    return idx !== undefined ? { ...c, sort_order: idx } : c;
+  });
 }
 
 export async function testConnection(
@@ -2043,7 +2064,13 @@ export async function listSavedQueries(
     });
   }
   return structuredClone(
-    mockState.savedQueries.filter((q) => q.workspace_id === workspaceId),
+    mockState.savedQueries
+      .filter((q) => q.workspace_id === workspaceId)
+      .sort(
+        (a, b) =>
+          (a.sort_order ?? 0) - (b.sort_order ?? 0) ||
+          a.title.localeCompare(b.title),
+      ),
   );
 }
 
@@ -2064,6 +2091,7 @@ export async function saveQuery(query: SavedQuery): Promise<SavedQuery> {
     ...structuredClone(query),
     id: query.id || `sq-${mockState.savedQueries.length + 1}`,
     title: trimmed,
+    sort_order: query.sort_order ?? 0,
     created_at: query.created_at || NOW,
     updated_at: NOW,
   };
@@ -2092,6 +2120,24 @@ export async function deleteSavedQuery(queryId: string): Promise<void> {
   mockState.savedQueries = mockState.savedQueries.filter(
     (q) => q.id !== queryId,
   );
+}
+
+export async function reorderSavedQueries(
+  workspaceId: string,
+  orderedIds: string[],
+): Promise<void> {
+  if (isTauriRuntime()) {
+    return callTauri<void>("reorder_saved_queries", {
+      workspace_id: workspaceId,
+      ordered_ids: orderedIds,
+    });
+  }
+  const rank = new Map(orderedIds.map((id, idx) => [id, idx]));
+  mockState.savedQueries = mockState.savedQueries.map((q) => {
+    if (q.workspace_id !== workspaceId) return q;
+    const idx = rank.get(q.id);
+    return idx !== undefined ? { ...q, sort_order: idx } : q;
+  });
 }
 
 export async function listQueryHistory(
@@ -2129,6 +2175,15 @@ export async function clearQueryHistory(workspaceId: string): Promise<void> {
   mockState.history = mockState.history.filter(
     (h) => h.workspace_id !== workspaceId,
   );
+}
+
+export async function deleteQueryHistoryEntry(entryId: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return callTauri<void>("delete_query_history_entry", {
+      entry_id: entryId,
+    });
+  }
+  mockState.history = mockState.history.filter((h) => h.id !== entryId);
 }
 
 export async function getPreferences(): Promise<Record<string, unknown>> {

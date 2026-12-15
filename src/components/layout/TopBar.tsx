@@ -151,23 +151,28 @@ export function TopBar({
 
       {/* Center: Draggable Multi-Session TabStrip */}
       <nav
+        role="tablist"
         aria-label="Workspace tabs"
-        className="mx-2 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
+        className="mx-2 flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto rift-scroll px-1"
       >
         {tabs.map((tab, index) => {
           const isActive = tab.id === activeTabId;
-          const engineColor = tab.engine
-            ? ENGINE_META[tab.engine].colorVar
-            : "var(--text-muted)";
+          const engineMeta = tab.engine ? ENGINE_META[tab.engine] : null;
+          const engineColor = engineMeta?.colorVar ?? "var(--text-muted)";
+          const engineLabel = engineMeta?.code ?? "SQL";
           const showEnvStripe =
             tab.environment === "prod" || tab.environment === "staging";
           const envColor = tab.environment
             ? ENV_META[tab.environment].colorVar
-            : "transparent";
+            : "var(--accent)";
+          const hasDirty = tab.dirty || tab.stagedCount > 0;
 
           return (
             <div
               key={tab.id}
+              role="tab"
+              aria-selected={isActive}
+              tabIndex={0}
               draggable
               data-testid={`tab-item-${tab.id}`}
               onDragStart={() => setDragIndex(index)}
@@ -183,31 +188,51 @@ export function TopBar({
               }}
               onDragEnd={() => setDragIndex(null)}
               onClick={() => setActiveTab(tab.id)}
-              className={`group relative flex h-7 max-w-48 min-w-24 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border px-2 text-xs transition-colors ${
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  setActiveTab(tab.id);
+                }
+              }}
+              onMouseDown={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault();
+                  closeTab(tab.id);
+                }
+              }}
+              className={`group relative flex h-7 max-w-[190px] min-w-[110px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs transition-colors select-none ${
                 isActive
-                  ? "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
-                  : "border-transparent bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                  ? "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+                  : "border-transparent bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               }`}
             >
-              {showEnvStripe && (
+              {(isActive || showEnvStripe) && (
                 <span
                   aria-hidden="true"
-                  className="absolute top-0 right-1 left-1 h-[2px] rounded-full"
-                  style={{ backgroundColor: envColor }}
+                  className="absolute inset-x-2 top-0 h-[1.5px] rounded-full"
+                  style={{
+                    backgroundColor: showEnvStripe ? envColor : "var(--accent)",
+                  }}
                 />
               )}
               <span
-                aria-hidden="true"
-                className="h-2 w-2 shrink-0 rounded-full"
-                style={{ backgroundColor: engineColor }}
-              />
-              <span className="truncate">{tab.title}</span>
-              {(tab.dirty || tab.stagedCount > 0) && (
+                className="shrink-0 font-mono-code text-[0.6875rem] font-semibold tracking-tight"
+                style={{ color: engineColor }}
+              >
+                {engineLabel}
+              </span>
+              <span className="truncate font-medium">{tab.title}</span>
+              {tab.running ? (
+                <span
+                  aria-label="Running query"
+                  className="ml-auto h-2 w-2 shrink-0 animate-pulse rounded-full bg-[var(--accent)]"
+                />
+              ) : hasDirty ? (
                 <span
                   aria-label="Unsaved or staged changes"
-                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--status-warning)]"
+                  className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)] group-hover:hidden"
                 />
-              )}
+              ) : null}
               <button
                 type="button"
                 aria-label={`Close ${tab.title}`}
@@ -215,7 +240,13 @@ export function TopBar({
                   e.stopPropagation();
                   closeTab(tab.id);
                 }}
-                className="ml-auto inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--text-muted)] opacity-60 hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] hover:opacity-100 cursor-pointer"
+                className={`ml-auto inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer ${
+                  hasDirty && !tab.running
+                    ? "hidden group-hover:inline-flex"
+                    : isActive
+                      ? "opacity-70 group-hover:opacity-100"
+                      : "opacity-0 group-hover:opacity-100 focus:opacity-100"
+                }`}
               >
                 <X className="h-3 w-3" />
               </button>
@@ -224,14 +255,14 @@ export function TopBar({
         })}
 
         <Tooltip content="New Query Tab" shortcutAction="tab.new">
-          <Button
-            variant="ghost"
-            size="xs"
+          <button
+            type="button"
             aria-label="New Query Tab"
             onClick={handleNewTab}
+            className="ml-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
           >
             <Plus className="h-3.5 w-3.5" />
-          </Button>
+          </button>
         </Tooltip>
       </nav>
 

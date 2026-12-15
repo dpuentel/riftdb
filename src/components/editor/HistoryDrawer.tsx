@@ -3,6 +3,7 @@ import { useState } from "react";
 import { EngineBadge } from "@/components/ui/Badges";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
+import { Tooltip } from "@/components/ui/Tooltip";
 import { useTabsStore, useToastStore, useWorkspaceStore } from "@/stores";
 import type { QueryHistoryEntry } from "@/types";
 
@@ -30,6 +31,7 @@ export function HistoryDrawer({ onClose }: HistoryDrawerProps) {
   const clearWorkspaceHistory = useWorkspaceStore(
     (s) => s.clearWorkspaceHistory,
   );
+  const deleteHistoryEntry = useWorkspaceStore((s) => s.deleteHistoryEntry);
   const activeTabId = useTabsStore((s) => s.activeTabId);
   const tabs = useTabsStore((s) => s.tabs);
   const updateTabQuery = useTabsStore((s) => s.updateTabQuery);
@@ -183,14 +185,26 @@ export function HistoryDrawer({ onClose }: HistoryDrawerProps) {
                     >
                       Load
                     </Button>
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      aria-label="Open history item in new tab"
-                      onClick={() => handleOpenInNewTab(entry)}
-                    >
-                      <Plus className="h-3 w-3" />
-                    </Button>
+                    <Tooltip content="Open in New Tab">
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        aria-label="Open history item in new tab"
+                        onClick={() => handleOpenInNewTab(entry)}
+                      >
+                        <Plus className="h-3 w-3" />
+                      </Button>
+                    </Tooltip>
+                    <Tooltip content="Delete entry">
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        aria-label={`Delete history entry ${entry.id}`}
+                        onClick={() => void deleteHistoryEntry(entry.id)}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </Button>
+                    </Tooltip>
                   </div>
                 </div>
               </div>

@@ -17,6 +17,8 @@ export interface WorkspaceTab {
   id: string;
   title: string;
   kind: TabKind;
+  isConnectionEditor: boolean;
+  savedQueryId: string | null;
   connectionId: string | null;
   engine: EngineKind | null;
   environment: EnvironmentTag | null;
@@ -47,6 +49,10 @@ interface TabsState {
   tabs: WorkspaceTab[];
   activeTabId: string | null;
 
+  openOrFocusConnectionTab: (
+    connection: ConnectionProfile,
+    savedDraft?: string | null,
+  ) => WorkspaceTab;
   openNewQueryTab: (connection?: ConnectionProfile | null) => WorkspaceTab;
   openSavedQueryTab: (
     savedQuery: SavedQuery,
@@ -135,12 +141,66 @@ export const useTabsStore = create<TabsState>((set, get) => ({
   tabs: [],
   activeTabId: null,
 
+  openOrFocusConnectionTab: (connection, savedDraft = null) => {
+    const existing = get().tabs.find(
+      (t) =>
+        t.kind === "query" &&
+        t.isConnectionEditor &&
+        t.connectionId === connection.id,
+    );
+    if (existing) {
+      set({ activeTabId: existing.id });
+      return existing;
+    }
+
+    const id = `tab-${++tabSeq}`;
+    const hasDraft = savedDraft !== null && savedDraft !== undefined;
+    const tab: WorkspaceTab = {
+      id,
+      title: connection.name,
+      kind: "query",
+      isConnectionEditor: true,
+      savedQueryId: null,
+      connectionId: connection.id,
+      engine: connection.engine,
+      environment: connection.environment,
+      database: connection.database_name ?? null,
+      query: hasDraft ? savedDraft : defaultQueryForEngine(connection.engine),
+      dirty: false,
+      stagedCount: 0,
+      running: false,
+      activeQueryId: null,
+      lastResponse: null,
+      lastError: null,
+      activeResultIndex: 0,
+      objectId: null,
+      tablePage: 0,
+      tablePageSize: 500,
+      tableSortColumn: null,
+      tableSortDirection: null,
+      tableFilter: null,
+      tableResult: null,
+      tableStructure: null,
+      tableViewMode: "data",
+      redisDb: 0,
+      redisKey: null,
+      redisInspection: null,
+    };
+    set((state) => ({
+      tabs: [...state.tabs, tab],
+      activeTabId: tab.id,
+    }));
+    return tab;
+  },
+
   openNewQueryTab: (connection = null) => {
     const id = `tab-${++tabSeq}`;
     const tab: WorkspaceTab = {
       id,
       title: connection ? `${connection.name}` : `Query ${tabSeq}`,
       kind: "query",
+      isConnectionEditor: false,
+      savedQueryId: null,
       connectionId: connection?.id ?? null,
       engine: connection?.engine ?? null,
       environment: connection?.environment ?? null,
@@ -179,6 +239,8 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       id,
       title: savedQuery.title,
       kind: "query",
+      isConnectionEditor: false,
+      savedQueryId: savedQuery.id,
       connectionId: connection?.id ?? savedQuery.connection_id,
       engine: connection?.engine ?? savedQuery.engine,
       environment: connection?.environment ?? null,
@@ -239,6 +301,8 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       id,
       title: objectName,
       kind: "table",
+      isConnectionEditor: false,
+      savedQueryId: null,
       connectionId: connection.id,
       engine: connection.engine,
       environment: connection.environment,
@@ -289,6 +353,8 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       id,
       title: key,
       kind: "redis_key",
+      isConnectionEditor: false,
+      savedQueryId: null,
       connectionId: connection.id,
       engine: connection.engine,
       environment: connection.environment,

@@ -9,11 +9,18 @@ pub struct Migration {
     pub sql: &'static str,
 }
 
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "001_init",
-    sql: include_str!("migrations/001_init.sql"),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "001_init",
+        sql: include_str!("migrations/001_init.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "002_saved_queries_sort_order",
+        sql: include_str!("migrations/002_saved_queries_sort_order.sql"),
+    },
+];
 
 pub fn run_migrations(conn: &mut Connection) -> RiftResult<()> {
     conn.execute_batch(

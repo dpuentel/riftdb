@@ -3,7 +3,7 @@ pub mod types;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use mysql_async::prelude::Queryable;
@@ -115,9 +115,13 @@ impl MysqlDriver {
             (profile.host.clone(), profile.port, None)
         };
 
-        let constraints = PoolConstraints::new(1, 16)
+        let constraints = PoolConstraints::new(0, 16)
             .ok_or_else(|| RiftError::Internal("Invalid MySQL pool constraints".to_string()))?;
-        let pool_opts = PoolOpts::new().with_constraints(constraints);
+        let pool_opts = PoolOpts::new()
+            .with_constraints(constraints)
+            .with_reset_connection(false)
+            .with_inactive_connection_ttl(Duration::from_secs(20))
+            .with_abs_conn_ttl(Some(Duration::from_secs(300)));
 
         let mut builder = OptsBuilder::default()
             .ip_or_hostname(effective_host)
@@ -138,6 +142,7 @@ impl MysqlDriver {
                     .map(ToString::to_string),
             )
             .prefer_socket(false)
+            .tcp_keepalive(Some(30_000_u32))
             .pool_opts(pool_opts);
 
         if let Some(ssl) = ssl_opts {
@@ -160,12 +165,22 @@ impl MysqlDriver {
     }
 
     async fn get_conn(&self) -> RiftResult<Conn> {
-        self.pool.get_conn().await.map_err(|e| {
+        let mut conn = self.pool.get_conn().await.map_err(|e| {
             RiftError::ConnectionFailed(self.sanitize(&format!(
                 "Failed acquiring {} connection: {e}",
                 self.dialect.label()
             )))
-        })
+        })?;
+        if conn.ping().await.is_err() {
+            drop(conn);
+            conn = self.pool.get_conn().await.map_err(|e| {
+                RiftError::ConnectionFailed(self.sanitize(&format!(
+                    "Failed acquiring {} connection: {e}",
+                    self.dialect.label()
+                )))
+            })?;
+        }
+        Ok(conn)
     }
 
     fn register_cancel(&self, ctx: &ExecutionContext, conn_id: u32) -> QueryCancellationGuard {
@@ -326,14 +341,15 @@ impl EngineDriver for MysqlDriver {
                     .as_deref()
                     .map(str::trim)
                     .unwrap_or("");
+                let escaped_default_db = escape_mysql_string_literal(default_db);
+                let sql = format!(
+                    "SELECT SCHEMA_NAME
+                     FROM information_schema.SCHEMATA
+                     WHERE SCHEMA_NAME NOT IN ('information_schema', 'performance_schema', 'mysql', 'sys')
+                     ORDER BY (SCHEMA_NAME = '{escaped_default_db}') DESC, SCHEMA_NAME ASC"
+                );
                 let rows: Vec<String> = conn
-                    .exec(
-                        "SELECT SCHEMA_NAME
-                         FROM information_schema.SCHEMATA
-                         WHERE SCHEMA_NAME NOT IN ('information_schema', 'performance_schema', 'mysql', 'sys')
-                         ORDER BY (SCHEMA_NAME = ?) DESC, SCHEMA_NAME ASC",
-                        (default_db,),
-                    )
+                    .query(sql)
                     .await
                     .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
 
@@ -355,15 +371,16 @@ impl EngineDriver for MysqlDriver {
                     .or_else(|| pid.strip_prefix("schema:"))
                     .unwrap_or(pid)
                     .trim();
+                let escaped_db = escape_mysql_string_literal(db);
 
+                let tables_sql = format!(
+                    "SELECT TABLE_NAME, TABLE_TYPE, TABLE_ROWS
+                     FROM information_schema.TABLES
+                     WHERE TABLE_SCHEMA = '{escaped_db}'
+                     ORDER BY TABLE_TYPE ASC, TABLE_NAME ASC"
+                );
                 let table_rows: Vec<(String, String, Option<u64>)> = conn
-                    .exec(
-                        "SELECT TABLE_NAME, TABLE_TYPE, TABLE_ROWS
-                         FROM information_schema.TABLES
-                         WHERE TABLE_SCHEMA = ?
-                         ORDER BY TABLE_TYPE ASC, TABLE_NAME ASC",
-                        (db,),
-                    )
+                    .query(tables_sql)
                     .await
                     .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
 
@@ -387,16 +404,14 @@ impl EngineDriver for MysqlDriver {
                     })
                     .collect();
 
-                let routine_rows: Vec<(String, String)> = conn
-                    .exec(
-                        "SELECT ROUTINE_NAME, ROUTINE_TYPE
-                         FROM information_schema.ROUTINES
-                         WHERE ROUTINE_SCHEMA = ?
-                         ORDER BY ROUTINE_NAME ASC",
-                        (db,),
-                    )
-                    .await
-                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                let routines_sql = format!(
+                    "SELECT ROUTINE_NAME, ROUTINE_TYPE
+                     FROM information_schema.ROUTINES
+                     WHERE ROUTINE_SCHEMA = '{escaped_db}'
+                     ORDER BY ROUTINE_NAME ASC"
+                );
+                let routine_rows: Vec<(String, String)> =
+                    conn.query(routines_sql).await.unwrap_or_default();
 
                 for (name, rtype) in routine_rows {
                     nodes.push(SchemaNode {
@@ -464,16 +479,14 @@ impl EngineDriver for MysqlDriver {
             .await
             .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
 
-        let row_count_estimate: Option<u64> = conn
-            .exec_first(
-                "SELECT TABLE_ROWS
-                 FROM information_schema.TABLES
-                 WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
-                (&db, &table),
-            )
-            .await
-            .ok()
-            .flatten();
+        let row_count_sql = format!(
+            "SELECT TABLE_ROWS
+             FROM information_schema.TABLES
+             WHERE TABLE_SCHEMA = '{}' AND TABLE_NAME = '{}'",
+            escape_mysql_string_literal(&db),
+            escape_mysql_string_literal(&table),
+        );
+        let row_count_estimate: Option<u64> = conn.query_first(row_count_sql).await.ok().flatten();
 
         let ddl_text = fetch_show_create_table(&mut conn, &db, &table)
             .await
@@ -763,31 +776,34 @@ async fn fetch_mysql_columns(
     table: &str,
     dialect: MysqlDialect,
 ) -> Result<Vec<ColumnMeta>, mysql_async::Error> {
+    let escaped_db = escape_mysql_string_literal(db);
+    let escaped_table = escape_mysql_string_literal(table);
+
     let json_cols: HashSet<String> = if dialect == MysqlDialect::MariaDb {
-        conn.exec::<(String,), _, _>(
+        let sql = format!(
             "SELECT CONSTRAINT_NAME
              FROM information_schema.CHECK_CONSTRAINTS
-             WHERE CONSTRAINT_SCHEMA = ? AND TABLE_NAME = ?
-               AND LOWER(CHECK_CLAUSE) LIKE '%json_valid%'",
-            (db, table),
-        )
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(c,)| c)
-        .collect()
+             WHERE CONSTRAINT_SCHEMA = '{escaped_db}' AND TABLE_NAME = '{escaped_table}'
+               AND LOWER(CHECK_CLAUSE) LIKE '%json_valid%'"
+        );
+        conn.query::<(String,), _>(sql)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(c,)| c)
+            .collect()
     } else {
         HashSet::new()
     };
 
+    let fk_sql = format!(
+        "SELECT COLUMN_NAME
+         FROM information_schema.KEY_COLUMN_USAGE
+         WHERE TABLE_SCHEMA = '{escaped_db}' AND TABLE_NAME = '{escaped_table}'
+           AND REFERENCED_TABLE_NAME IS NOT NULL"
+    );
     let fk_cols: HashSet<String> = conn
-        .exec::<(String,), _, _>(
-            "SELECT COLUMN_NAME
-             FROM information_schema.KEY_COLUMN_USAGE
-             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
-               AND REFERENCED_TABLE_NAME IS NOT NULL",
-            (db, table),
-        )
+        .query::<(String,), _>(fk_sql)
         .await
         .unwrap_or_default()
         .into_iter()
@@ -795,22 +811,20 @@ async fn fetch_mysql_columns(
         .collect();
 
     type MysqlColumnRow = (String, String, String, String, String, Option<String>, String);
-    let rows: Vec<MysqlColumnRow> = conn
-        .exec(
-            "SELECT
-                COLUMN_NAME,
-                DATA_TYPE,
-                COLUMN_TYPE,
-                IS_NULLABLE,
-                COLUMN_KEY,
-                COLUMN_DEFAULT,
-                EXTRA
-             FROM information_schema.COLUMNS
-             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
-             ORDER BY ORDINAL_POSITION ASC",
-            (db, table),
-        )
-        .await?;
+    let cols_sql = format!(
+        "SELECT
+            COLUMN_NAME,
+            DATA_TYPE,
+            COLUMN_TYPE,
+            IS_NULLABLE,
+            COLUMN_KEY,
+            COLUMN_DEFAULT,
+            EXTRA
+         FROM information_schema.COLUMNS
+         WHERE TABLE_SCHEMA = '{escaped_db}' AND TABLE_NAME = '{escaped_table}'
+         ORDER BY ORDINAL_POSITION ASC"
+    );
+    let rows: Vec<MysqlColumnRow> = conn.query(cols_sql).await?;
 
     Ok(rows
         .into_iter()
@@ -903,27 +917,27 @@ async fn fetch_mysql_foreign_keys(
     db: &str,
     table: &str,
 ) -> Result<Vec<ForeignKeyMeta>, mysql_async::Error> {
-    let rows: Vec<(String, String, String, String, String, String)> = conn
-        .exec(
-            "SELECT
-                kcu.CONSTRAINT_NAME,
-                kcu.COLUMN_NAME,
-                CONCAT(kcu.REFERENCED_TABLE_SCHEMA, '.', kcu.REFERENCED_TABLE_NAME) AS ref_table,
-                kcu.REFERENCED_COLUMN_NAME,
-                COALESCE(rc.DELETE_RULE, 'RESTRICT'),
-                COALESCE(rc.UPDATE_RULE, 'RESTRICT')
-             FROM information_schema.KEY_COLUMN_USAGE kcu
-             LEFT JOIN information_schema.REFERENTIAL_CONSTRAINTS rc
-               ON rc.CONSTRAINT_SCHEMA = kcu.CONSTRAINT_SCHEMA
-              AND rc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
-              AND rc.TABLE_NAME = kcu.TABLE_NAME
-             WHERE kcu.TABLE_SCHEMA = ?
-               AND kcu.TABLE_NAME = ?
-               AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
-             ORDER BY kcu.CONSTRAINT_NAME ASC, kcu.ORDINAL_POSITION ASC",
-            (db, table),
-        )
-        .await?;
+    let escaped_db = escape_mysql_string_literal(db);
+    let escaped_table = escape_mysql_string_literal(table);
+    let sql = format!(
+        "SELECT
+            kcu.CONSTRAINT_NAME,
+            kcu.COLUMN_NAME,
+            CONCAT(kcu.REFERENCED_TABLE_SCHEMA, '.', kcu.REFERENCED_TABLE_NAME) AS ref_table,
+            kcu.REFERENCED_COLUMN_NAME,
+            COALESCE(rc.DELETE_RULE, 'RESTRICT'),
+            COALESCE(rc.UPDATE_RULE, 'RESTRICT')
+         FROM information_schema.KEY_COLUMN_USAGE kcu
+         LEFT JOIN information_schema.REFERENTIAL_CONSTRAINTS rc
+           ON rc.CONSTRAINT_SCHEMA = kcu.CONSTRAINT_SCHEMA
+          AND rc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
+          AND rc.TABLE_NAME = kcu.TABLE_NAME
+         WHERE kcu.TABLE_SCHEMA = '{escaped_db}'
+           AND kcu.TABLE_NAME = '{escaped_table}'
+           AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
+         ORDER BY kcu.CONSTRAINT_NAME ASC, kcu.ORDINAL_POSITION ASC"
+    );
+    let rows: Vec<(String, String, String, String, String, String)> = conn.query(sql).await?;
 
     let map_rule = |rule: &str| -> Option<String> {
         match rule.trim().to_ascii_uppercase().as_str() {
@@ -961,6 +975,20 @@ async fn fetch_show_create_table(conn: &mut Conn, db: &str, table: &str) -> Opti
     );
     let row: Option<mysql_async::Row> = conn.query_first(sql).await.ok().flatten();
     row.and_then(|r| r.get::<String, usize>(1))
+}
+
+/// Escapes a value for safe interpolation inside single-quoted MySQL text-protocol literals.
+pub(crate) fn escape_mysql_string_literal(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("''"),
+            '\0' => out.push_str("\\0"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1283,6 +1311,15 @@ mod tests {
         assert!(ddl_sql.contains(
             "CONSTRAINT `fk_org` FOREIGN KEY (`org_id`) REFERENCES `app`.`orgs` (`id`) ON DELETE CASCADE"
         ));
+    }
+
+    #[test]
+    fn mysql_string_literal_escaping_handles_quotes_backslashes_and_nulls() {
+        assert_eq!(escape_mysql_string_literal("app_db"), "app_db");
+        assert_eq!(
+            escape_mysql_string_literal("o'reilly\\test\0x"),
+            "o''reilly\\\\test\\0x"
+        );
     }
 
     async fn run_mysql_integration_smoke(engine: EngineKind, port: u16) {

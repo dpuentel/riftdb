@@ -3,7 +3,9 @@ import {
   clearQueryHistory,
   createWorkspace,
   deleteConnection,
+  deleteQueryHistoryEntry,
   deleteSavedQuery,
+  getPreferences,
   importWorkspaceBundle,
   listConnections,
   listFolders,
@@ -11,8 +13,11 @@ import {
   listSavedQueries,
   listSchemaNodes,
   listWorkspaces,
+  reorderConnections,
+  reorderSavedQueries,
   saveConnection,
   saveQuery,
+  setPreference,
 } from "@/lib/tauri";
 import type {
   ConnectionFolder,
@@ -40,6 +45,7 @@ interface WorkspaceState {
   connections: ConnectionProfile[];
   savedQueries: SavedQuery[];
   history: QueryHistoryEntry[];
+  connectionEditorDrafts: Record<string, string>;
   schemaNodesByKey: Record<string, SchemaNode[]>;
   expandedNodeKeys: Record<string, boolean>;
   loadingNodeKeys: Record<string, boolean>;
@@ -53,6 +59,12 @@ interface WorkspaceState {
     payload: SaveConnectionPayload,
   ) => Promise<ConnectionProfile>;
   removeWorkspaceConnection: (connectionId: string) => Promise<void>;
+  reorderWorkspaceConnections: (orderedIds: string[]) => Promise<void>;
+  sortWorkspaceConnectionsAlphabetically: () => Promise<void>;
+  saveConnectionEditorDraft: (
+    connectionId: string,
+    query: string,
+  ) => Promise<void>;
   loadSchemaNodes: (
     connectionId: string,
     parentId?: string | null,
@@ -66,13 +78,31 @@ interface WorkspaceState {
   refreshHistory: () => Promise<void>;
   searchWorkspaceHistory: (search?: string) => Promise<void>;
   clearWorkspaceHistory: () => Promise<void>;
+  deleteHistoryEntry: (entryId: string) => Promise<void>;
   saveWorkspaceQuery: (query: SavedQuery) => Promise<SavedQuery>;
   removeWorkspaceQuery: (queryId: string) => Promise<void>;
+  reorderWorkspaceQueries: (orderedIds: string[]) => Promise<void>;
+  sortWorkspaceQueriesAlphabetically: () => Promise<void>;
   importWorkspace: (params: {
     jsonContent?: string | null;
     inputPath?: string | null;
     mode: WorkspaceImportMode;
   }) => Promise<WorkspaceImportSummary>;
+}
+
+const CONNECTION_DRAFTS_PREF_KEY = "editor.connection_drafts";
+
+function parseConnectionDrafts(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {};
+  }
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === "string") {
+      out[k] = v;
+    }
+  }
+  return out;
 }
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
@@ -82,6 +112,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   connections: [],
   savedQueries: [],
   history: [],
+  connectionEditorDrafts: {},
   schemaNodesByKey: {},
   expandedNodeKeys: {},
   loadingNodeKeys: {},
@@ -91,14 +122,22 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   hydrateWorkspace: async () => {
     set({ loading: true });
     try {
-      const workspaces = await listWorkspaces();
+      const [workspaces, prefs] = await Promise.all([
+        listWorkspaces(),
+        getPreferences().catch(() => ({}) as Record<string, unknown>),
+      ]);
+      const drafts = parseConnectionDrafts(prefs[CONNECTION_DRAFTS_PREF_KEY]);
       const targetId =
         get().activeWorkspaceId &&
         workspaces.some((w) => w.id === get().activeWorkspaceId)
           ? get().activeWorkspaceId
           : (workspaces[0]?.id ?? null);
 
-      set({ workspaces, activeWorkspaceId: targetId });
+      set({
+        workspaces,
+        activeWorkspaceId: targetId,
+        connectionEditorDrafts: drafts,
+      });
       if (targetId) {
         await get().selectWorkspace(targetId);
       }
@@ -150,9 +189,60 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   removeWorkspaceConnection: async (connectionId) => {
     await deleteConnection(connectionId);
+    const nextDrafts = { ...get().connectionEditorDrafts };
+    const hadDraft = Object.prototype.hasOwnProperty.call(
+      nextDrafts,
+      connectionId,
+    );
+    delete nextDrafts[connectionId];
     set((state) => ({
       connections: state.connections.filter((c) => c.id !== connectionId),
+      connectionEditorDrafts: nextDrafts,
     }));
+    if (hadDraft) {
+      await setPreference(CONNECTION_DRAFTS_PREF_KEY, nextDrafts);
+    }
+  },
+
+  reorderWorkspaceConnections: async (orderedIds) => {
+    const wsId = get().activeWorkspaceId;
+    if (!wsId || orderedIds.length === 0) return;
+    const byId = new Map(get().connections.map((c) => [c.id, c]));
+    const reordered: ConnectionProfile[] = [];
+    const seen = new Set<string>();
+    for (const id of orderedIds) {
+      const conn = byId.get(id);
+      if (conn && !seen.has(id)) {
+        seen.add(id);
+        reordered.push({ ...conn, sort_order: reordered.length });
+      }
+    }
+    for (const conn of get().connections) {
+      if (!seen.has(conn.id)) {
+        reordered.push({ ...conn, sort_order: reordered.length });
+      }
+    }
+    set({ connections: reordered });
+    await reorderConnections(
+      wsId,
+      reordered.map((c) => c.id),
+    );
+  },
+
+  sortWorkspaceConnectionsAlphabetically: async () => {
+    const sorted = [...get().connections].sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+    );
+    await get().reorderWorkspaceConnections(sorted.map((c) => c.id));
+  },
+
+  saveConnectionEditorDraft: async (connectionId, query) => {
+    const nextDrafts = {
+      ...get().connectionEditorDrafts,
+      [connectionId]: query,
+    };
+    set({ connectionEditorDrafts: nextDrafts });
+    await setPreference(CONNECTION_DRAFTS_PREF_KEY, nextDrafts);
   },
 
   loadSchemaNodes: async (connectionId, parentId = null) => {
@@ -212,6 +302,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({ history: [] });
   },
 
+  deleteHistoryEntry: async (entryId) => {
+    await deleteQueryHistoryEntry(entryId);
+    set((state) => ({
+      history: state.history.filter((entry) => entry.id !== entryId),
+    }));
+  },
+
   saveWorkspaceQuery: async (query) => {
     const saved = await saveQuery(query);
     set((state) => {
@@ -229,6 +326,38 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set((state) => ({
       savedQueries: state.savedQueries.filter((q) => q.id !== queryId),
     }));
+  },
+
+  reorderWorkspaceQueries: async (orderedIds) => {
+    const wsId = get().activeWorkspaceId;
+    if (!wsId || orderedIds.length === 0) return;
+    const byId = new Map(get().savedQueries.map((q) => [q.id, q]));
+    const reordered: SavedQuery[] = [];
+    const seen = new Set<string>();
+    for (const id of orderedIds) {
+      const q = byId.get(id);
+      if (q && !seen.has(id)) {
+        seen.add(id);
+        reordered.push({ ...q, sort_order: reordered.length });
+      }
+    }
+    for (const q of get().savedQueries) {
+      if (!seen.has(q.id)) {
+        reordered.push({ ...q, sort_order: reordered.length });
+      }
+    }
+    set({ savedQueries: reordered });
+    await reorderSavedQueries(
+      wsId,
+      reordered.map((q) => q.id),
+    );
+  },
+
+  sortWorkspaceQueriesAlphabetically: async () => {
+    const sorted = [...get().savedQueries].sort((a, b) =>
+      a.title.localeCompare(b.title, undefined, { sensitivity: "base" }),
+    );
+    await get().reorderWorkspaceQueries(sorted.map((q) => q.id));
   },
 
   importWorkspace: async (params) => {

@@ -1,6 +1,7 @@
 use tauri::State;
 
 use crate::commands::storage::SaveConnectionPayload;
+use crate::drivers::is_transport_closed_error;
 use crate::error::RiftResult;
 use crate::models::ServerInfo;
 use crate::net;
@@ -21,7 +22,18 @@ pub async fn test_connection(
             .connections
             .get_or_connect(&profile, bundle.as_ref(), None)
             .await?;
-        return driver.test_connection().await;
+        match driver.test_connection().await {
+            Ok(info) => return Ok(info),
+            Err(err) if is_transport_closed_error(&err) => {
+                let _ = state.connections.disconnect(&connection_id).await;
+                let fresh = state
+                    .connections
+                    .get_or_connect(&profile, bundle.as_ref(), None)
+                    .await?;
+                return fresh.test_connection().await;
+            }
+            Err(err) => return Err(err),
+        }
     }
     net::probe_connection(&profile, bundle.as_ref()).await
 }

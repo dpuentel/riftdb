@@ -401,6 +401,20 @@ impl SqliteStore {
         Ok(secret_ref)
     }
 
+    pub fn reorder_connections(&self, workspace_id: &str, ordered_ids: &[String]) -> RiftResult<()> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction().map_err(map_db_err)?;
+        for (idx, id) in ordered_ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE connections SET sort_order = ?1 WHERE id = ?2 AND workspace_id = ?3",
+                params![idx as i32, id, workspace_id],
+            )
+            .map_err(map_db_err)?;
+        }
+        tx.commit().map_err(map_db_err)?;
+        Ok(())
+    }
+
     // -----------------------------------------------------------------------
     // Saved Queries
     // -----------------------------------------------------------------------
@@ -410,10 +424,10 @@ impl SqliteStore {
         let mut stmt = conn
             .prepare(
                 "SELECT id, workspace_id, connection_id, folder_name, title, engine, body,
-                        created_at, updated_at
+                        sort_order, created_at, updated_at
                  FROM saved_queries
                  WHERE workspace_id = ?1
-                 ORDER BY updated_at DESC, title ASC",
+                 ORDER BY sort_order ASC, title ASC, updated_at DESC",
             )
             .map_err(map_db_err)?;
         let rows = stmt
@@ -437,8 +451,9 @@ impl SqliteStore {
                     title: row.get(4)?,
                     engine,
                     body: row.get(6)?,
-                    created_at: row.get(7)?,
-                    updated_at: row.get(8)?,
+                    sort_order: row.get(7)?,
+                    created_at: row.get(8)?,
+                    updated_at: row.get(9)?,
                 })
             })
             .map_err(map_db_err)?;
@@ -468,15 +483,16 @@ impl SqliteStore {
         conn.execute(
             "INSERT INTO saved_queries (
                 id, workspace_id, connection_id, folder_name, title, engine, body,
-                created_at, updated_at
+                sort_order, created_at, updated_at
              )
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(id) DO UPDATE SET
                 connection_id = excluded.connection_id,
                 folder_name = excluded.folder_name,
                 title = excluded.title,
                 engine = excluded.engine,
                 body = excluded.body,
+                sort_order = excluded.sort_order,
                 updated_at = excluded.updated_at",
             params![
                 saved.id,
@@ -486,6 +502,7 @@ impl SqliteStore {
                 saved.title,
                 engine_str,
                 saved.body,
+                saved.sort_order,
                 saved.created_at,
                 saved.updated_at,
             ],
@@ -504,6 +521,24 @@ impl SqliteStore {
                 "Saved query '{query_id}' not found."
             )));
         }
+        Ok(())
+    }
+
+    pub fn reorder_saved_queries(
+        &self,
+        workspace_id: &str,
+        ordered_ids: &[String],
+    ) -> RiftResult<()> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction().map_err(map_db_err)?;
+        for (idx, id) in ordered_ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE saved_queries SET sort_order = ?1 WHERE id = ?2 AND workspace_id = ?3",
+                params![idx as i32, id, workspace_id],
+            )
+            .map_err(map_db_err)?;
+        }
+        tx.commit().map_err(map_db_err)?;
         Ok(())
     }
 
@@ -620,6 +655,19 @@ impl SqliteStore {
             [workspace_id],
         )
         .map_err(map_db_err)?;
+        Ok(())
+    }
+
+    pub fn delete_query_history_entry(&self, entry_id: &str) -> RiftResult<()> {
+        let conn = self.lock_conn()?;
+        let deleted = conn
+            .execute("DELETE FROM query_history WHERE id = ?1", [entry_id])
+            .map_err(map_db_err)?;
+        if deleted == 0 {
+            return Err(RiftError::NotFound(format!(
+                "Query history entry '{entry_id}' not found."
+            )));
+        }
         Ok(())
     }
 
@@ -915,6 +963,7 @@ mod tests {
                 title: "Active Users".to_string(),
                 engine: EngineKind::Postgres,
                 body: "SELECT * FROM users WHERE active = true;".to_string(),
+                sort_order: 0,
                 created_at: String::new(),
                 updated_at: String::new(),
             })
@@ -978,5 +1027,99 @@ mod tests {
             store.list_preferences().expect("list prefs").get("ui.font_size"),
             Some(&serde_json::json!(14))
         );
+    }
+
+    #[test]
+    fn reorder_connections_saved_queries_and_delete_individual_history_work() {
+        let store = SqliteStore::open_in_memory().expect("open in-memory");
+        let ws = store.list_workspaces().expect("ws").remove(0);
+
+        let conn_a = store
+            .save_connection(&sample_connection(&ws.id, None, "Zeta"))
+            .expect("conn_a");
+        let conn_b = store
+            .save_connection(&sample_connection(&ws.id, None, "Alpha"))
+            .expect("conn_b");
+
+        store
+            .reorder_connections(&ws.id, &[conn_a.id.clone(), conn_b.id.clone()])
+            .expect("reorder connections");
+        let listed_conns = store.list_connections(&ws.id).expect("list conns");
+        assert_eq!(listed_conns[0].id, conn_a.id);
+        assert_eq!(listed_conns[0].sort_order, 0);
+        assert_eq!(listed_conns[1].id, conn_b.id);
+        assert_eq!(listed_conns[1].sort_order, 1);
+
+        let q1 = store
+            .save_query(&SavedQuery {
+                id: String::new(),
+                workspace_id: ws.id.clone(),
+                connection_id: Some(conn_a.id.clone()),
+                folder_name: None,
+                title: "Second Query".to_string(),
+                engine: EngineKind::Postgres,
+                body: "SELECT 2;".to_string(),
+                sort_order: 1,
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .expect("q1");
+        let q2 = store
+            .save_query(&SavedQuery {
+                id: String::new(),
+                workspace_id: ws.id.clone(),
+                connection_id: Some(conn_a.id.clone()),
+                folder_name: None,
+                title: "First Query".to_string(),
+                engine: EngineKind::Postgres,
+                body: "SELECT 1;".to_string(),
+                sort_order: 0,
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .expect("q2");
+
+        store
+            .reorder_saved_queries(&ws.id, &[q1.id.clone(), q2.id.clone()])
+            .expect("reorder queries");
+        let listed_queries = store.list_saved_queries(&ws.id).expect("list queries");
+        assert_eq!(listed_queries[0].id, q1.id);
+        assert_eq!(listed_queries[0].sort_order, 0);
+        assert_eq!(listed_queries[1].id, q2.id);
+        assert_eq!(listed_queries[1].sort_order, 1);
+
+        for idx in 1..=2 {
+            store
+                .record_query_history(
+                    &QueryHistoryEntry {
+                        id: format!("hist-{idx}"),
+                        workspace_id: ws.id.clone(),
+                        connection_id: Some(conn_a.id.clone()),
+                        engine: EngineKind::Postgres,
+                        database_name: None,
+                        body: format!("SELECT {idx};"),
+                        duration_ms: 1,
+                        row_count: Some(1),
+                        status: QueryHistoryStatus::Success,
+                        error_summary: None,
+                        executed_at: format!("2026-12-15T10:00:0{idx}Z"),
+                    },
+                    50,
+                )
+                .expect("record");
+        }
+        store
+            .delete_query_history_entry("hist-1")
+            .expect("delete individual entry");
+        let remaining = store
+            .list_query_history(&ws.id, None, 10, 0)
+            .expect("remaining");
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, "hist-2");
+
+        assert!(matches!(
+            store.delete_query_history_entry("missing-id"),
+            Err(RiftError::NotFound(_))
+        ));
     }
 }

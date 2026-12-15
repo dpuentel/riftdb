@@ -23,6 +23,20 @@ use crate::secrets::SecretBundle;
 
 pub use cancellation::{AsyncCancelFn, CancellationRegistry, QueryCancellationGuard};
 
+pub fn is_transport_closed_error(err: &RiftError) -> bool {
+    let msg = err.to_string().to_ascii_lowercase();
+    [
+        "connection closed",
+        "broken pipe",
+        "unexpected eof",
+        "connection reset",
+        "channel closed",
+        "input/output error",
+    ]
+    .iter()
+    .any(|needle| msg.contains(needle))
+}
+
 #[derive(Clone)]
 pub struct ExecutionContext {
     pub query_id: String,
@@ -494,5 +508,21 @@ mod tests {
         }
         assert_eq!(registry.active_count(), 0);
         assert!(!registry.cancel("q-scoped").await.expect("already cleaned"));
+    }
+
+    #[test]
+    fn detects_transport_closed_errors_accurately() {
+        assert!(is_transport_closed_error(&RiftError::QueryExecution(
+            "Input/output error: Input/output error: connection closed".to_string()
+        )));
+        assert!(is_transport_closed_error(&RiftError::ConnectionFailed(
+            "Broken pipe during handshake".to_string()
+        )));
+        assert!(!is_transport_closed_error(&RiftError::AuthenticationFailed(
+            "Access denied for user 'root'".to_string()
+        )));
+        assert!(!is_transport_closed_error(&RiftError::QueryExecution(
+            "You have an error in your SQL syntax".to_string()
+        )));
     }
 }

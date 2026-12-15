@@ -10,7 +10,12 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { App } from "@/App";
 import { getDefaultShortcutMap } from "@/lib/shortcuts";
 import { __resetMockBackend } from "@/lib/tauri";
-import { useSettingsStore, useTabsStore, useToastStore } from "@/stores";
+import {
+  useSettingsStore,
+  useTabsStore,
+  useToastStore,
+  useWorkspaceStore,
+} from "@/stores";
 
 async function waitForHydratedIde() {
   const sidebar = screen.getByLabelText("Database explorer sidebar");
@@ -143,5 +148,169 @@ describe("IDE Shell interactions", () => {
       useTabsStore.getState().closeTab(secondTabId);
     });
     expect(useTabsStore.getState().tabs).toHaveLength(1);
+  });
+
+  it("reuses connection tab, closes tabs on middle-click, and restores saved per-connection editor drafts", async () => {
+    render(<App />);
+    await waitForHydratedIde();
+
+    const sidebar = screen.getByLabelText("Database explorer sidebar");
+    const tablist = screen.getByRole("tablist", { name: "Workspace tabs" });
+
+    // Initial tab is local-postgres with RiftQL-style PG badge + connection name
+    await waitFor(() => {
+      expect(useTabsStore.getState().tabs).toHaveLength(1);
+    });
+    const initialTabEl = screen.getByTestId(
+      `tab-item-${useTabsStore.getState().tabs[0]!.id}`,
+    );
+    expect(within(initialTabEl).getByText("PG")).toBeInTheDocument();
+    expect(within(initialTabEl).getByText("local-postgres")).toBeInTheDocument();
+
+    // Clicking local-postgres repeatedly reuses the existing tab instead of opening duplicates
+    fireEvent.click(within(sidebar).getByText("local-postgres"));
+    fireEvent.click(within(sidebar).getByText("local-postgres"));
+    expect(useTabsStore.getState().tabs).toHaveLength(1);
+
+    // Clicking dev-mysql opens/focuses its own tab, and clicking again reuses it
+    fireEvent.click(within(sidebar).getByText("dev-mysql"));
+    expect(useTabsStore.getState().tabs).toHaveLength(2);
+    const mysqlTab = useTabsStore
+      .getState()
+      .tabs.find((t) => t.connectionId === "conn-my-dev")!;
+    expect(useTabsStore.getState().activeTabId).toBe(mysqlTab.id);
+
+    const mysqlTabEl = within(tablist).getByTestId(`tab-item-${mysqlTab.id}`);
+    expect(within(mysqlTabEl).getByText("MY")).toBeInTheDocument();
+
+    // Edit MySQL editor and save draft for this connection
+    act(() => {
+      useTabsStore
+        .getState()
+        .updateTabQuery(mysqlTab.id, "SELECT * FROM mysql_saved_table LIMIT 10;");
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
+    await waitFor(() => {
+      expect(
+        useWorkspaceStore.getState().connectionEditorDrafts["conn-my-dev"],
+      ).toBe("SELECT * FROM mysql_saved_table LIMIT 10;");
+    });
+
+    // Middle-click closes the MySQL tab
+    fireEvent.mouseDown(mysqlTabEl, { button: 1 });
+    expect(
+      useTabsStore.getState().tabs.some((t) => t.id === mysqlTab.id),
+    ).toBe(false);
+
+    // Clicking dev-mysql again restores the saved editor content
+    fireEvent.click(within(sidebar).getByText("dev-mysql"));
+    const reopenedTab = useTabsStore
+      .getState()
+      .tabs.find((t) => t.connectionId === "conn-my-dev")!;
+    expect(reopenedTab.query).toBe(
+      "SELECT * FROM mysql_saved_table LIMIT 10;",
+    );
+    expect(reopenedTab.dirty).toBe(false);
+  });
+
+  it("reorders connections and saved queries manually and alphabetically", async () => {
+    render(<App />);
+    await waitForHydratedIde();
+
+    // Seed a second saved query for sort/reorder tests
+    await act(async () => {
+      await useWorkspaceStore.getState().saveWorkspaceQuery({
+        id: "",
+        workspace_id: "ws-default",
+        connection_id: "conn-pg-local",
+        folder_name: null,
+        title: "Alpha Query",
+        engine: "postgres",
+        body: "SELECT 1;",
+        created_at: "",
+        updated_at: "",
+      });
+    });
+
+    // Alphabetical sort on Connections
+    fireEvent.click(screen.getByLabelText("Sort Connections A-Z"));
+    await waitFor(() => {
+      expect(
+        useWorkspaceStore.getState().connections.map((c) => c.name),
+      ).toEqual([
+        "dev-mongodb",
+        "dev-mysql",
+        "local-postgres",
+        "prod-redis-ro",
+        "staging-mariadb",
+      ]);
+    });
+
+    // Manual drag-and-drop connection reorder
+    const sourceConn = screen.getByTestId("sidebar-connection-conn-pg-local");
+    const targetConn = screen.getByTestId("sidebar-connection-conn-mg-dev");
+    fireEvent.dragStart(sourceConn);
+    fireEvent.dragOver(targetConn);
+    fireEvent.drop(targetConn);
+    await waitFor(() => {
+      expect(useWorkspaceStore.getState().connections[0]!.id).toBe(
+        "conn-pg-local",
+      );
+    });
+
+    // Alphabetical sort on Saved Queries ("Alpha Query" before "Recent Ledger Entries")
+    fireEvent.click(screen.getByLabelText("Sort Saved Queries A-Z"));
+    await waitFor(() => {
+      expect(
+        useWorkspaceStore.getState().savedQueries.map((q) => q.title),
+      ).toEqual(["Alpha Query", "Recent Ledger Entries"]);
+    });
+
+    // Manual drag-and-drop saved query reorder
+    const sqRows = useWorkspaceStore.getState().savedQueries;
+    const secondSq = screen.getByTestId(`sidebar-saved-query-${sqRows[1]!.id}`);
+    const firstSq = screen.getByTestId(`sidebar-saved-query-${sqRows[0]!.id}`);
+    fireEvent.dragStart(secondSq);
+    fireEvent.dragOver(firstSq);
+    fireEvent.drop(firstSq);
+    await waitFor(() => {
+      expect(useWorkspaceStore.getState().savedQueries[0]!.id).toBe(
+        sqRows[1]!.id,
+      );
+    });
+  });
+
+  it("supports deleting individual history entries and clearing all history from Sidebar", async () => {
+    render(<App />);
+    await waitForHydratedIde();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Run$/i }));
+    await waitFor(() => {
+      expect(useWorkspaceStore.getState().history).toHaveLength(1);
+    });
+
+    act(() => {
+      useTabsStore
+        .getState()
+        .updateTabQuery(useTabsStore.getState().tabs[0]!.id, "SELECT 42;");
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Run$/i }));
+    await waitFor(() => {
+      expect(useWorkspaceStore.getState().history).toHaveLength(2);
+    });
+
+    const firstId = useWorkspaceStore.getState().history[0]!.id;
+    const sidebar = screen.getByLabelText("Database explorer sidebar");
+    fireEvent.click(
+      within(sidebar).getByLabelText(`Delete history entry ${firstId}`),
+    );
+    await waitFor(() => {
+      expect(useWorkspaceStore.getState().history).toHaveLength(1);
+    });
+
+    fireEvent.click(within(sidebar).getByLabelText("Clear query history"));
+    await waitFor(() => {
+      expect(useWorkspaceStore.getState().history).toHaveLength(0);
+    });
   });
 });

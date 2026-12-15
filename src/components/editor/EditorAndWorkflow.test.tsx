@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { createRef } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -205,5 +206,14 @@ describe("QueryEditor, DestructiveGuardModal, SavedQueries & HistoryDrawer", () 
     expect(useTabsStore.getState().tabs[0]!.query).toBe(
       "SELECT id FROM public.ledger",
     );
+
+    // Delete individual entry in HistoryDrawer
+    const entryId = useWorkspaceStore.getState().history[0]!.id;
+    fireEvent.click(
+      within(historyDrawer).getByLabelText(`Delete history entry ${entryId}`),
+    );
+    await waitFor(() => {
+      expect(useWorkspaceStore.getState().history).toHaveLength(0);
+    });
   });
 });

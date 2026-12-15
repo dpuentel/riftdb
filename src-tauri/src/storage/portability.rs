@@ -70,6 +70,8 @@ pub struct ExportedSavedQuery {
     pub title: String,
     pub engine: EngineKind,
     pub body: String,
+    #[serde(default)]
+    pub sort_order: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -247,6 +249,7 @@ impl SqliteStore {
                 title: sq.title,
                 engine: sq.engine,
                 body: sq.body,
+                sort_order: sq.sort_order,
             })
             .collect();
 
@@ -507,6 +510,7 @@ impl SqliteStore {
                 title: trimmed_title.to_string(),
                 engine: sq.engine,
                 body: sq.body.clone(),
+                sort_order: sq.sort_order,
                 created_at: now.clone(),
                 updated_at: now.clone(),
             };
@@ -514,9 +518,9 @@ impl SqliteStore {
             tx.execute(
                 "INSERT INTO saved_queries (
                     id, workspace_id, connection_id, folder_name, title, engine, body,
-                    created_at, updated_at
+                    sort_order, created_at, updated_at
                  )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     model.id,
                     model.workspace_id,
@@ -525,6 +529,7 @@ impl SqliteStore {
                     model.title,
                     engine_str,
                     model.body,
+                    model.sort_order,
                     model.created_at,
                     model.updated_at,
                 ],
@@ -628,6 +633,7 @@ mod tests {
                 title: "Daily Revenue".to_string(),
                 engine: EngineKind::Postgres,
                 body: "SELECT SUM(amount) FROM ledger;".to_string(),
+                sort_order: 0,
                 created_at: String::new(),
                 updated_at: String::new(),
             })

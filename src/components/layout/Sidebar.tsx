@@ -1,4 +1,5 @@
 import {
+  ArrowDownAZ,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -14,7 +15,7 @@ import {
   Table2,
   Trash2,
 } from "lucide-react";
-import { forwardRef, useRef } from "react";
+import { forwardRef, useRef, useState } from "react";
 import { EngineBadge, EnvBadge } from "@/components/ui/Badges";
 import { Input } from "@/components/ui/Input";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -178,16 +179,41 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
   const connections = useWorkspaceStore((s) => s.connections);
   const savedQueries = useWorkspaceStore((s) => s.savedQueries);
   const removeWorkspaceQuery = useWorkspaceStore((s) => s.removeWorkspaceQuery);
+  const reorderWorkspaceConnections = useWorkspaceStore(
+    (s) => s.reorderWorkspaceConnections,
+  );
+  const sortWorkspaceConnectionsAlphabetically = useWorkspaceStore(
+    (s) => s.sortWorkspaceConnectionsAlphabetically,
+  );
+  const reorderWorkspaceQueries = useWorkspaceStore(
+    (s) => s.reorderWorkspaceQueries,
+  );
+  const sortWorkspaceQueriesAlphabetically = useWorkspaceStore(
+    (s) => s.sortWorkspaceQueriesAlphabetically,
+  );
+  const connectionEditorDrafts = useWorkspaceStore(
+    (s) => s.connectionEditorDrafts,
+  );
   const history = useWorkspaceStore((s) => s.history);
+  const deleteHistoryEntry = useWorkspaceStore((s) => s.deleteHistoryEntry);
+  const clearWorkspaceHistory = useWorkspaceStore(
+    (s) => s.clearWorkspaceHistory,
+  );
   const sidebarFilter = useWorkspaceStore((s) => s.sidebarFilter);
   const setSidebarFilter = useWorkspaceStore((s) => s.setSidebarFilter);
   const expandedNodeKeys = useWorkspaceStore((s) => s.expandedNodeKeys);
   const toggleNodeExpanded = useWorkspaceStore((s) => s.toggleNodeExpanded);
 
+  const openOrFocusConnectionTab = useTabsStore(
+    (s) => s.openOrFocusConnectionTab,
+  );
   const openNewQueryTab = useTabsStore((s) => s.openNewQueryTab);
   const openSavedQueryTab = useTabsStore((s) => s.openSavedQueryTab);
   const updateTabQuery = useTabsStore((s) => s.updateTabQuery);
   const pushToast = useToastStore((s) => s.pushToast);
+
+  const [dragConnId, setDragConnId] = useState<string | null>(null);
+  const [dragQueryId, setDragQueryId] = useState<string | null>(null);
 
   const widthRef = useRef(sidebarWidth);
   widthRef.current = sidebarWidth;
@@ -230,6 +256,17 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
     window.addEventListener("pointerup", onUp);
   };
 
+  const moveIdOrder = (ids: string[], sourceId: string, targetId: string) => {
+    const from = ids.indexOf(sourceId);
+    const to = ids.indexOf(targetId);
+    if (from < 0 || to < 0 || from === to) return null;
+    const next = [...ids];
+    const [moved] = next.splice(from, 1);
+    if (!moved) return null;
+    next.splice(to, 0, moved);
+    return next;
+  };
+
   return (
     <aside
       aria-label="Database explorer sidebar"
@@ -258,10 +295,22 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
         <section>
           <div className="mb-1 flex items-center justify-between px-1.5 text-[0.6875rem] font-medium uppercase tracking-wider text-[var(--text-muted)]">
             <span>Connections</span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1">
               <span className="tabular-nums font-mono">
                 {filteredConnections.length}
               </span>
+              {connections.length > 1 && (
+                <Tooltip content="Sort Connections A-Z">
+                  <button
+                    type="button"
+                    aria-label="Sort Connections A-Z"
+                    onClick={() => void sortWorkspaceConnectionsAlphabetically()}
+                    className="inline-flex h-4 w-4 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--accent)] cursor-pointer"
+                  >
+                    <ArrowDownAZ className="h-3 w-3" />
+                  </button>
+                </Tooltip>
+              )}
               <Tooltip content="New Connection">
                 <button
                   type="button"
@@ -279,7 +328,32 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
               const rootKey = `${conn.id}:root`;
               const isExpanded = Boolean(expandedNodeKeys[rootKey]);
               return (
-                <div key={conn.id}>
+                <div
+                  key={conn.id}
+                  data-testid={`sidebar-connection-${conn.id}`}
+                  draggable={!queryFilter}
+                  onDragStart={() => setDragConnId(conn.id)}
+                  onDragOver={(e) => {
+                    if (!queryFilter && dragConnId && dragConnId !== conn.id) {
+                      e.preventDefault();
+                    }
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (!queryFilter && dragConnId && dragConnId !== conn.id) {
+                      const nextOrder = moveIdOrder(
+                        connections.map((c) => c.id),
+                        dragConnId,
+                        conn.id,
+                      );
+                      if (nextOrder) {
+                        void reorderWorkspaceConnections(nextOrder);
+                      }
+                    }
+                    setDragConnId(null);
+                  }}
+                  onDragEnd={() => setDragConnId(null)}
+                >
                   <div className="group flex h-7 items-center gap-1 rounded-[var(--radius-sm)] px-1 hover:bg-[var(--bg-elevated)]">
                     <button
                       type="button"
@@ -308,7 +382,12 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
                     </button>
                     <button
                       type="button"
-                      onClick={() => openNewQueryTab(conn)}
+                      onClick={() =>
+                        openOrFocusConnectionTab(
+                          conn,
+                          connectionEditorDrafts[conn.id] ?? null,
+                        )
+                      }
                       className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-xs text-[var(--text-primary)] cursor-pointer"
                     >
                       <EngineBadge engine={conn.engine} />
@@ -357,9 +436,23 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
         <section>
           <div className="mb-1 flex items-center justify-between px-1.5 text-[0.6875rem] font-medium uppercase tracking-wider text-[var(--text-muted)]">
             <span>Saved Queries</span>
-            <span className="tabular-nums font-mono">
-              {filteredSaved.length}
-            </span>
+            <div className="flex items-center gap-1">
+              <span className="tabular-nums font-mono">
+                {filteredSaved.length}
+              </span>
+              {savedQueries.length > 1 && (
+                <Tooltip content="Sort Saved Queries A-Z">
+                  <button
+                    type="button"
+                    aria-label="Sort Saved Queries A-Z"
+                    onClick={() => void sortWorkspaceQueriesAlphabetically()}
+                    className="inline-flex h-4 w-4 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--accent)] cursor-pointer"
+                  >
+                    <ArrowDownAZ className="h-3 w-3" />
+                  </button>
+                </Tooltip>
+              )}
+            </div>
           </div>
           <div className="flex flex-col gap-0.5">
             {filteredSaved.map((sq) => {
@@ -368,6 +461,29 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
               return (
                 <div
                   key={sq.id}
+                  data-testid={`sidebar-saved-query-${sq.id}`}
+                  draggable={!queryFilter}
+                  onDragStart={() => setDragQueryId(sq.id)}
+                  onDragOver={(e) => {
+                    if (!queryFilter && dragQueryId && dragQueryId !== sq.id) {
+                      e.preventDefault();
+                    }
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (!queryFilter && dragQueryId && dragQueryId !== sq.id) {
+                      const nextOrder = moveIdOrder(
+                        savedQueries.map((q) => q.id),
+                        dragQueryId,
+                        sq.id,
+                      );
+                      if (nextOrder) {
+                        void reorderWorkspaceQueries(nextOrder);
+                      }
+                    }
+                    setDragQueryId(null);
+                  }}
+                  onDragEnd={() => setDragQueryId(null)}
                   className="group flex h-7 items-center gap-1 rounded-[var(--radius-sm)] px-2 hover:bg-[var(--bg-elevated)]"
                 >
                   <button
@@ -398,30 +514,66 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
         <section>
           <div className="mb-1 flex items-center justify-between px-1.5 text-[0.6875rem] font-medium uppercase tracking-wider text-[var(--text-muted)]">
             <span>History</span>
-            <span className="tabular-nums font-mono">{history.length}</span>
+            <div className="flex items-center gap-1">
+              <span className="tabular-nums font-mono">{history.length}</span>
+              {history.length > 0 && (
+                <Tooltip content="Clear Query History">
+                  <button
+                    type="button"
+                    aria-label="Clear query history"
+                    onClick={() => {
+                      void clearWorkspaceHistory().then(() => {
+                        pushToast({
+                          variant: "info",
+                          title: "Execution history cleared",
+                        });
+                      });
+                    }}
+                    className="inline-flex h-4 w-4 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--status-danger)] cursor-pointer"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </Tooltip>
+              )}
+            </div>
           </div>
           <div className="flex flex-col gap-0.5">
             {history.slice(0, 12).map((entry) => {
               const conn =
                 connections.find((c) => c.id === entry.connection_id) ?? null;
               return (
-                <button
+                <div
                   key={entry.id}
-                  type="button"
-                  onClick={() => {
-                    const tab = openNewQueryTab(conn);
-                    updateTabQuery(tab.id, entry.body);
-                  }}
-                  className="flex h-7 w-full items-center gap-1.5 rounded-[var(--radius-sm)] px-2 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] cursor-pointer"
+                  data-testid={`sidebar-history-${entry.id}`}
+                  className="group flex h-7 items-center gap-1 rounded-[var(--radius-sm)] px-1 hover:bg-[var(--bg-elevated)]"
                 >
-                  <Clock className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                  <span className="truncate font-mono text-[0.6875rem]">
-                    {entry.body}
-                  </span>
-                  <span className="ml-auto shrink-0 tabular-nums font-mono text-[0.625rem] text-[var(--text-muted)]">
-                    {entry.duration_ms}ms
-                  </span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const tab = openNewQueryTab(conn);
+                      updateTabQuery(tab.id, entry.body);
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-1.5 px-1 text-left text-xs text-[var(--text-secondary)] group-hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <Clock className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                    <span className="truncate font-mono text-[0.6875rem]">
+                      {entry.body}
+                    </span>
+                    <span className="ml-auto shrink-0 tabular-nums font-mono text-[0.625rem] text-[var(--text-muted)]">
+                      {entry.duration_ms}ms
+                    </span>
+                  </button>
+                  <Tooltip content="Delete history entry">
+                    <button
+                      type="button"
+                      aria-label={`Delete history entry ${entry.id}`}
+                      onClick={() => void deleteHistoryEntry(entry.id)}
+                      className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-muted)] opacity-0 group-hover:opacity-100 hover:bg-[var(--bg-surface)] hover:text-[var(--status-danger)] focus:opacity-100 cursor-pointer"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </Tooltip>
+                </div>
               );
             })}
             {history.length === 0 && (

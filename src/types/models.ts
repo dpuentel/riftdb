@@ -268,6 +268,7 @@ export interface SavedQuery {
   title: string;
   engine: EngineKind;
   body: string;
+  sort_order?: number;
   created_at: string;
   updated_at: string;
 }

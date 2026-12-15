@@ -65,8 +65,13 @@ export function WorkspacePane() {
   const setTabRedisState = useTabsStore((s) => s.setTabRedisState);
 
   const connections = useWorkspaceStore((s) => s.connections);
+  const savedQueries = useWorkspaceStore((s) => s.savedQueries);
   const schemaNodesByKey = useWorkspaceStore((s) => s.schemaNodesByKey);
   const refreshHistory = useWorkspaceStore((s) => s.refreshHistory);
+  const saveConnectionEditorDraft = useWorkspaceStore(
+    (s) => s.saveConnectionEditorDraft,
+  );
+  const saveWorkspaceQuery = useWorkspaceStore((s) => s.saveWorkspaceQuery);
 
   const defaultEditorLimit = useSettingsStore((s) => s.defaultEditorLimit);
   const editorSplitRatio = useSettingsStore((s) => s.editorSplitRatio);
@@ -773,6 +778,44 @@ export function WorkspacePane() {
     updateTabQuery(activeTab.id, formatted);
   };
 
+  const handleSave = async () => {
+    if (activeTab.isConnectionEditor && activeTab.connectionId) {
+      await saveConnectionEditorDraft(activeTab.connectionId, activeTab.query);
+      setTabExecutionState(activeTab.id, { dirty: false });
+      pushToast({
+        variant: "success",
+        title: "Editor saved",
+        description: activeConnection?.name ?? activeTab.title,
+      });
+      return;
+    }
+
+    if (activeTab.savedQueryId) {
+      const existing = savedQueries.find(
+        (q) => q.id === activeTab.savedQueryId,
+      );
+      if (existing) {
+        const updated = await saveWorkspaceQuery({
+          ...existing,
+          connection_id: activeTab.connectionId,
+          body: activeTab.query,
+        });
+        setTabExecutionState(activeTab.id, {
+          title: updated.title,
+          dirty: false,
+        });
+        pushToast({
+          variant: "success",
+          title: "Saved query updated",
+          description: updated.title,
+        });
+        return;
+      }
+    }
+
+    setSaveModalOpen(true);
+  };
+
   const handleCancel = async () => {
     if (!activeTab.activeQueryId) return;
     await cancelQuery(activeTab.activeQueryId);
@@ -847,16 +890,37 @@ export function WorkspacePane() {
                 </Button>
               </Tooltip>
 
-              <Tooltip content="Save Query" shortcutAction="query.save">
+              <Tooltip
+                content={
+                  activeTab.isConnectionEditor
+                    ? "Save Connection Editor"
+                    : activeTab.savedQueryId
+                      ? "Update Saved Query"
+                      : "Save Query"
+                }
+                shortcutAction="query.save"
+              >
                 <Button
                   variant="ghost"
                   size="xs"
-                  onClick={() => setSaveModalOpen(true)}
+                  onClick={() => void handleSave()}
                 >
                   <Save className="h-3 w-3" />
                   Save
                 </Button>
               </Tooltip>
+
+              {(activeTab.isConnectionEditor || activeTab.savedQueryId) && (
+                <Tooltip content="Save as Named Query">
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setSaveModalOpen(true)}
+                  >
+                    Save As
+                  </Button>
+                </Tooltip>
+              )}
 
               <Button
                 variant={historyOpen ? "default" : "ghost"}
@@ -929,7 +993,7 @@ export function WorkspacePane() {
             onRun={(sqlText) => void runSql(sqlText)}
             onRunSelection={(sqlText) => void runSql(sqlText)}
             onFormat={handleFormat}
-            onSave={() => setSaveModalOpen(true)}
+            onSave={() => void handleSave()}
           />
         </section>
 

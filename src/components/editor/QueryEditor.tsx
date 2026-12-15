@@ -172,6 +172,7 @@ export const QueryEditor = forwardRef<QueryEditorHandle, QueryEditorProps>(
   ) {
     const hostRef = useRef<HTMLDivElement>(null);
     const viewRef = useRef<EditorView | null>(null);
+    const syncingExternalRef = useRef(false);
     const languageCompartment = useMemo(() => new Compartment(), []);
 
     const catalogRef = useRef<SqlSchemaCatalog>(catalog);
@@ -305,7 +306,7 @@ export const QueryEditor = forwardRef<QueryEditorHandle, QueryEditorProps>(
           ]),
           EditorView.contentAttributes.of({ "aria-label": "Query editor" }),
           EditorView.updateListener.of((update) => {
-            if (update.docChanged) {
+            if (update.docChanged && !syncingExternalRef.current) {
               callbacksRef.current.onChange(update.state.doc.toString());
             }
           }),
@@ -331,9 +332,14 @@ export const QueryEditor = forwardRef<QueryEditorHandle, QueryEditorProps>(
       if (!view) return;
       const current = view.state.doc.toString();
       if (current !== value) {
-        view.dispatch({
-          changes: { from: 0, to: current.length, insert: value },
-        });
+        syncingExternalRef.current = true;
+        try {
+          view.dispatch({
+            changes: { from: 0, to: current.length, insert: value },
+          });
+        } finally {
+          syncingExternalRef.current = false;
+        }
       }
     }, [value]);
 
