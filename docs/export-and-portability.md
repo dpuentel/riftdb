@@ -43,3 +43,17 @@ Configure folder-based Git synchronization in **Settings -> Git Sync** (your dat
   - **2s Disk Watcher & 3-Way Merge:** Detects external edits (`git pull`, `git checkout`), updates clean connections/saved queries without interrupting open tabs, and lets you resolve conflicts (`Keep Local` / `Take Disk`).
   - **Auto-Commit & Push:** Optionally auto-commits and pushes local edits to `origin` after a configurable quiet delay (`10s`, `15s` default, `30s`, `60s`) with a pulsing `Pushing…` status indicator in the status bar and safe non-fast-forward handling (never force-pushes).
   - **Periodic Auto-Fetch & Remote Updates Modal:** Silently runs `git fetch origin --prune` every `1–60 min`, surfaces a persistent notification (`View & Pull…`, `Later (Xm)`, `Mute`) plus a clickable **`↓N`** badge in the status bar, and offers **Pull Now** (`--ff-only`) or **Pull (Rebase & Autostash)** when local changes or unpushed commits exist.
+
+## Bulk Data Import
+
+Import large **CSV**, **JSON** (array of objects), **NDJSON**, or **SQL Dump** files directly from disk via the **Import** button in any Table Explorer or Query Editor toolbar (supported for PostgreSQL, MySQL, MariaDB, and MongoDB):
+
+- **3-Step Streaming Wizard:**
+  1. **Source & Target:** Auto-detects format from file extension (with CSV delimiter/header options and SQL dump blocked on MongoDB) and reads only the first 50 rows into the WebView for previewing.
+  2. **Column Mapping & Preview:** Infers column types (`integer`, `float`, `boolean`, `temporal`, `json`, `text`), supports case-insensitive **Auto-Map** against target columns or manual remapping/exclusion, and renders a lossless 50-row preview.
+  3. **Execution & Error Policy:** Choose **Stop & Rollback** (transactional abort on first failure) or **Skip Failed Rows** (uses PostgreSQL/MySQL `SAVEPOINT` recovery or unordered MongoDB `insert_many` with line-level error reporting) alongside live `import:progress` byte/row telemetry and **Cancel**.
+- **Native Engine Fast Paths:**
+  - **PostgreSQL:** Streams rows via `COPY ... FROM STDIN WITH (FORMAT csv)`.
+  - **MySQL / MariaDB:** Executes batched parameterized `INSERT` statements.
+  - **MongoDB:** Streams documents via batched `insert_many`.
+- **Backend Safety Enforcement:** Blocks bulk import on `Read-Only` connections, rejects SQL dumps on MongoDB and all imports on Redis, and enforces `DestructiveGuardModal` hash confirmation on `Prod` (and `Staging` SQL) connections.

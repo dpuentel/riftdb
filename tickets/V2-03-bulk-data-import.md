@@ -2,7 +2,7 @@
 | :--- | :--- |
 | **ID** | V2-03 |
 | **Phase** | Backlog v2 (Post-MVP) |
-| **Status** | `backlog-v2` |
+| **Status** | `done` |
 | **Priority** | P2 |
 | **Dependencies** | T014 |
 | **Area** | Both |
@@ -21,8 +21,8 @@ Allow streaming import of local `CSV`, `JSON`, `NDJSON`, and SQL files into Post
 - Cross-database live ETL / CDC pipelines.
 
 ## Acceptance Criteria
-- [ ] Streams large CSV/NDJSON files from Rust without loading entire file into frontend memory.
-- [ ] Reports inserted/skipped row counts and line-level error summaries without leaking secrets.
+- [x] Streams large CSV/NDJSON files from Rust without loading entire file into frontend memory.
+- [x] Reports inserted/skipped row counts and line-level error summaries without leaking secrets.
 
 ## Verification & Tests
 - Offline Rust parser & column-mapping tests on malformed/quoted CSV and NDJSON edge cases.
