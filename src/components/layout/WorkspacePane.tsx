@@ -1,6 +1,9 @@
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
+  ChevronDown,
   Clock,
   FileCode2,
+  GitBranch,
   GitCommitHorizontal,
   Lock,
   Play,
@@ -40,6 +43,7 @@ import {
   cancelQuery,
   describeObject,
   executeQuery,
+  explainQuery,
   fetchTablePage,
   redisInspectKey,
   RiftIpcError,
@@ -102,7 +106,10 @@ export function WorkspacePane() {
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [destructivePrompt, setDestructivePrompt] = useState<{
+    kind: "query" | "explain";
     sqlText: string;
+    analyze?: boolean;
+    rollbackDryRun?: boolean;
     statementHash: string;
     reason: string;
   } | null>(null);
@@ -731,6 +738,7 @@ export function WorkspacePane() {
         running: false,
         activeQueryId: null,
         lastResponse: response,
+        resultsViewMode: "results",
         activeResultIndex: 0,
         lastError: null,
       });
@@ -746,6 +754,7 @@ export function WorkspacePane() {
           activeQueryId: null,
         });
         setDestructivePrompt({
+          kind: "query",
           sqlText: queryToRun,
           statementHash: err.payload.statement_hash,
           reason: err.payload.message,
@@ -768,6 +777,93 @@ export function WorkspacePane() {
         variant: "error",
         title:
           err instanceof RiftIpcError ? err.payload.code : "Execution failed",
+        description: msg,
+      });
+    }
+  };
+
+  const runExplain = async (
+    sqlText: string,
+    analyze: boolean,
+    rollbackDryRun: boolean,
+    confirmedDestructiveHash: string | null = null,
+  ) => {
+    if (!activeTab.connectionId) {
+      pushToast({
+        variant: "warning",
+        title: "No connection selected",
+        description: "Pick a database connection before running EXPLAIN.",
+      });
+      return;
+    }
+
+    const queryToExplain = sqlText.trim() || activeTab.query.trim();
+    if (!queryToExplain) return;
+
+    const queryId = `exp-${Date.now()}`;
+    setTabExecutionState(activeTab.id, {
+      running: true,
+      activeQueryId: queryId,
+      lastError: null,
+    });
+
+    try {
+      const plan = await explainQuery(
+        {
+          connection_id: activeTab.connectionId,
+          database: activeTab.database,
+          query: queryToExplain,
+          analyze,
+          rollback_dry_run: rollbackDryRun,
+          query_id: queryId,
+          confirmed_destructive_hash: confirmedDestructiveHash,
+        },
+        activeTab.id,
+      );
+      setDestructivePrompt(null);
+      setTabExecutionState(activeTab.id, {
+        running: false,
+        activeQueryId: null,
+        lastExplainPlan: plan,
+        resultsViewMode: "explain",
+        lastError: null,
+      });
+    } catch (err) {
+      if (
+        err instanceof RiftIpcError &&
+        err.payload.code === "DESTRUCTIVE_CONFIRMATION_REQUIRED" &&
+        err.payload.statement_hash
+      ) {
+        setTabExecutionState(activeTab.id, {
+          running: false,
+          activeQueryId: null,
+        });
+        setDestructivePrompt({
+          kind: "explain",
+          sqlText: queryToExplain,
+          analyze,
+          rollbackDryRun,
+          statementHash: err.payload.statement_hash,
+          reason: err.payload.message,
+        });
+        return;
+      }
+
+      const msg =
+        err instanceof RiftIpcError
+          ? err.payload.message
+          : err instanceof Error
+            ? err.message
+            : String(err);
+      setTabExecutionState(activeTab.id, {
+        running: false,
+        activeQueryId: null,
+        lastError: msg,
+      });
+      pushToast({
+        variant: "error",
+        title:
+          err instanceof RiftIpcError ? err.payload.code : "Explain failed",
         description: msg,
       });
     }
@@ -953,6 +1049,93 @@ export function WorkspacePane() {
                   </Tooltip>
                 )}
 
+              {!activeTab.running &&
+                activeConnection &&
+                activeConnection.engine !== "redis" && (
+                  <div className="inline-flex items-center">
+                    <Tooltip content="Explain Execution Plan (Planner Only)">
+                      <Button
+                        variant="default"
+                        size="xs"
+                        aria-label="Explain query"
+                        onClick={() =>
+                          void runExplain(
+                            editorRef.current?.getRunTarget(false) ??
+                              activeTab.query,
+                            false,
+                            false,
+                          )
+                        }
+                        className="rounded-r-none border-r-0"
+                      >
+                        <GitBranch className="h-3 w-3 text-[var(--accent)]" />
+                        Explain
+                      </Button>
+                    </Tooltip>
+                    <DropdownMenu.Root>
+                      <DropdownMenu.Trigger asChild>
+                        <Button
+                          variant="default"
+                          size="xs"
+                          aria-label="Explain options"
+                          className="rounded-l-none px-1.5"
+                        >
+                          <ChevronDown className="h-3 w-3" />
+                        </Button>
+                      </DropdownMenu.Trigger>
+                      <DropdownMenu.Portal>
+                        <DropdownMenu.Content
+                          align="end"
+                          sideOffset={4}
+                          className="z-50 w-60 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 shadow-xl"
+                        >
+                          <DropdownMenu.Item
+                            onSelect={() =>
+                              void runExplain(
+                                editorRef.current?.getRunTarget(false) ??
+                                  activeTab.query,
+                                false,
+                                false,
+                              )
+                            }
+                            className="flex h-7 cursor-pointer items-center rounded-[var(--radius-sm)] px-2 text-xs text-[var(--text-primary)] outline-none hover:bg-[var(--accent-soft)]"
+                          >
+                            Explain (Plan Only)
+                          </DropdownMenu.Item>
+                          <DropdownMenu.Item
+                            onSelect={() =>
+                              void runExplain(
+                                editorRef.current?.getRunTarget(false) ??
+                                  activeTab.query,
+                                true,
+                                false,
+                              )
+                            }
+                            className="flex h-7 cursor-pointer items-center rounded-[var(--radius-sm)] px-2 text-xs text-[var(--text-primary)] outline-none hover:bg-[var(--accent-soft)]"
+                          >
+                            Explain Analyze (Execute)
+                          </DropdownMenu.Item>
+                          {activeConnection.engine !== "mongo" && (
+                            <DropdownMenu.Item
+                              onSelect={() =>
+                                void runExplain(
+                                  editorRef.current?.getRunTarget(false) ??
+                                    activeTab.query,
+                                  true,
+                                  true,
+                                )
+                              }
+                              className="flex h-7 cursor-pointer items-center rounded-[var(--radius-sm)] px-2 text-xs text-[var(--text-primary)] outline-none hover:bg-[var(--accent-soft)]"
+                            >
+                              Explain Analyze (Rollback Dry Run)
+                            </DropdownMenu.Item>
+                          )}
+                        </DropdownMenu.Content>
+                      </DropdownMenu.Portal>
+                    </DropdownMenu.Root>
+                  </div>
+                )}
+
               {activeTab.running ? (
                 <Tooltip content="Cancel Query" shortcutAction="query.cancel">
                   <Button
@@ -1012,6 +1195,11 @@ export function WorkspacePane() {
           activeResultIndex={activeTab.activeResultIndex}
           onSelectResultIndex={(index) =>
             setTabExecutionState(activeTab.id, { activeResultIndex: index })
+          }
+          explainPlan={activeTab.lastExplainPlan}
+          viewMode={activeTab.resultsViewMode}
+          onViewModeChange={(mode) =>
+            setTabExecutionState(activeTab.id, { resultsViewMode: mode })
           }
           loading={activeTab.running}
           error={activeTab.lastError}
@@ -1085,10 +1273,19 @@ export function WorkspacePane() {
         submitting={activeTab.running}
         onConfirm={() => {
           if (destructivePrompt) {
-            void runSql(
-              destructivePrompt.sqlText,
-              destructivePrompt.statementHash,
-            );
+            if (destructivePrompt.kind === "explain") {
+              void runExplain(
+                destructivePrompt.sqlText,
+                Boolean(destructivePrompt.analyze),
+                Boolean(destructivePrompt.rollbackDryRun),
+                destructivePrompt.statementHash,
+              );
+            } else {
+              void runSql(
+                destructivePrompt.sqlText,
+                destructivePrompt.statementHash,
+              );
+            }
           }
         }}
       />

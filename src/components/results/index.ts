@@ -1,5 +1,9 @@
 export { CellInspector, type CellInspectorProps } from "./CellInspector";
 export {
+  ExplainPlanViewer,
+  type ExplainPlanViewerProps,
+} from "./ExplainPlanViewer";
+export {
   DataGrid,
   type DataGridProps,
   type DataGridStagingProps,

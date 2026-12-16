@@ -10,6 +10,8 @@ import type {
   ConnectionFolder,
   ConnectionProfile,
   EngineKind,
+  ExplainPlanResponse,
+  ExplainRequest,
   ExportProgressEvent,
   ExportRequest,
   ExportSummary,
@@ -2128,6 +2130,350 @@ export async function executeQuery(
       statement_hash: null,
       reason: null,
       matched_statements: [],
+    },
+  };
+}
+
+export async function explainQuery(
+  request: ExplainRequest,
+  tabId: string | null = null,
+): Promise<ExplainPlanResponse> {
+  if (isTauriRuntime()) {
+    return callTauri<ExplainPlanResponse>("explain_query", {
+      request,
+      tab_id: tabId,
+    });
+  }
+
+  const conn = mockState.connections.find((c) => c.id === request.connection_id);
+  if (!conn) {
+    throw new RiftIpcError({
+      code: "NOT_FOUND",
+      message: `Connection '${request.connection_id}' not found.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  if (conn.engine === "redis") {
+    throw new RiftIpcError({
+      code: "UNSUPPORTED",
+      message:
+        "Visual EXPLAIN plans are supported for PostgreSQL, MySQL, MariaDB, and MongoDB.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  if (!request.query.trim()) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "Enter a query before requesting an EXPLAIN plan.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+
+  const strippedSql = request.query
+    .trim()
+    .replace(/^EXPLAIN\s*(?:\([^)]*\)|ANALYZE|FORMAT\s*=?\s*JSON)?\s*/i, "");
+  const mutating = mockIsMutating(strippedSql, conn.engine);
+  const destructive = mockIsDestructive(strippedSql, conn.engine);
+
+  if (request.analyze && conn.read_only && mutating) {
+    throw new RiftIpcError({
+      code: "READ_ONLY_VIOLATION",
+      message: `Connection '${conn.name}' is configured as Read-Only; EXPLAIN ANALYZE on mutating statements is blocked.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+
+  if (
+    request.analyze &&
+    destructive &&
+    (conn.environment === "staging" || conn.environment === "prod")
+  ) {
+    const hash = mockHash(strippedSql);
+    if (request.confirmed_destructive_hash !== hash) {
+      throw new RiftIpcError({
+        code: "DESTRUCTIVE_CONFIRMATION_REQUIRED",
+        message: `EXPLAIN ANALYZE on a destructive operation requires confirmation on ${conn.environment.toUpperCase()} connection '${conn.name}'.`,
+        retryable: true,
+        statement_hash: hash,
+      });
+    }
+  }
+
+  const queryId = request.query_id ?? `exp-${Date.now()}`;
+  const rolledBack = Boolean(
+    request.analyze && request.rollback_dry_run && conn.engine !== "mongo",
+  );
+
+  if (conn.engine === "mongo") {
+    return {
+      query_id: queryId,
+      engine: "mongo",
+      analyzed: request.analyze,
+      rolled_back: false,
+      planning_time_ms: null,
+      execution_time_ms: request.analyze ? 68.4 : null,
+      total_cost: null,
+      warnings: [],
+      safety: null,
+      raw_json: JSON.stringify(
+        {
+          queryPlanner: { namespace: `${conn.database_name ?? "events"}.events` },
+          executionStats: request.analyze
+            ? { executionTimeMillis: 68.4, totalDocsExamined: 12500, nReturned: 40 }
+            : undefined,
+        },
+        null,
+        2,
+      ),
+      root: {
+        id: "mg-node-1",
+        node_type: "SORT",
+        relation: `${conn.database_name ?? "events"}.events`,
+        alias: null,
+        index_name: null,
+        scan_type: "SORT",
+        filter: null,
+        startup_cost: null,
+        total_cost: null,
+        plan_rows: null,
+        actual_rows: request.analyze ? 40 : null,
+        actual_time_ms: request.analyze ? 68.4 : null,
+        self_time_ms: request.analyze ? 6.4 : null,
+        actual_loops: null,
+        keys_examined: request.analyze ? 0 : null,
+        docs_examined: request.analyze ? 12500 : null,
+        buffers: null,
+        hotspots: [],
+        extra: ["Memory: 16384 B"],
+        children: [
+          {
+            id: "mg-node-2",
+            node_type: "COLLSCAN",
+            relation: `${conn.database_name ?? "events"}.events`,
+            alias: null,
+            index_name: null,
+            scan_type: "COLLSCAN",
+            filter: 'filter: {"status":"active"}',
+            startup_cost: null,
+            total_cost: null,
+            plan_rows: null,
+            actual_rows: request.analyze ? 40 : null,
+            actual_time_ms: request.analyze ? 62.0 : null,
+            self_time_ms: request.analyze ? 62.0 : null,
+            actual_loops: null,
+            keys_examined: request.analyze ? 0 : null,
+            docs_examined: request.analyze ? 12500 : null,
+            buffers: null,
+            hotspots: request.analyze ? ["seq_scan", "slow_stage"] : ["seq_scan"],
+            extra: ["Direction: forward"],
+            children: [],
+          },
+        ],
+      },
+    };
+  }
+
+  if (conn.engine === "mysql" || conn.engine === "mariadb") {
+    const isMysql = conn.engine === "mysql";
+    return {
+      query_id: queryId,
+      engine: conn.engine,
+      analyzed: isMysql ? false : request.analyze,
+      rolled_back: !isMysql && rolledBack,
+      planning_time_ms: null,
+      execution_time_ms: !isMysql && request.analyze ? 54.2 : null,
+      total_cost: 184.5,
+      warnings:
+        isMysql && request.analyze
+          ? [
+              "MySQL 8 EXPLAIN ANALYZE outputs TREE text rather than JSON; showing planner cost plan (EXPLAIN FORMAT=JSON) instead.",
+            ]
+          : [],
+      safety: null,
+      raw_json: JSON.stringify(
+        {
+          query_block: {
+            select_id: 1,
+            cost_info: { query_cost: "184.50" },
+          },
+        },
+        null,
+        2,
+      ),
+      root: {
+        id: "my-node-1",
+        node_type: "Sort (Filesort)",
+        relation: null,
+        alias: null,
+        index_name: null,
+        scan_type: null,
+        filter: null,
+        startup_cost: null,
+        total_cost: 184.5,
+        plan_rows: null,
+        actual_rows: !isMysql && request.analyze ? 120 : null,
+        actual_time_ms: !isMysql && request.analyze ? 54.2 : null,
+        self_time_ms: !isMysql && request.analyze ? 3.2 : null,
+        actual_loops: !isMysql && request.analyze ? 1 : null,
+        keys_examined: null,
+        docs_examined: null,
+        buffers: null,
+        hotspots: [],
+        extra: ["Using filesort"],
+        children: [
+          {
+            id: "my-node-2",
+            node_type: "Table Scan (ALL)",
+            relation: "orders",
+            alias: null,
+            index_name: null,
+            scan_type: "ALL",
+            filter: "(`orders`.`status` = 'pending')",
+            startup_cost: 10.0,
+            total_cost: 130.0,
+            plan_rows: 1200,
+            actual_rows: !isMysql && request.analyze ? 1200 : null,
+            actual_time_ms: !isMysql && request.analyze ? 51.0 : null,
+            self_time_ms: !isMysql && request.analyze ? 51.0 : null,
+            actual_loops: !isMysql && request.analyze ? 1 : null,
+            keys_examined: null,
+            docs_examined: null,
+            buffers: null,
+            hotspots:
+              !isMysql && request.analyze
+                ? ["seq_scan", "slow_stage", "high_cost"]
+                : ["seq_scan", "high_cost"],
+            extra: ["Filtered: 10.0%"],
+            children: [],
+          },
+        ],
+      },
+    };
+  }
+
+  return {
+    query_id: queryId,
+    engine: "postgres",
+    analyzed: request.analyze,
+    rolled_back: rolledBack,
+    planning_time_ms: 0.42,
+    execution_time_ms: request.analyze ? 65.1 : null,
+    total_cost: 450.25,
+    warnings: [],
+    safety: null,
+    raw_json: JSON.stringify(
+      [
+        {
+          Plan: {
+            "Node Type": "Hash Join",
+            "Total Cost": 450.25,
+          },
+          "Planning Time": 0.42,
+          ...(request.analyze ? { "Execution Time": 65.1 } : {}),
+        },
+      ],
+      null,
+      2,
+    ),
+    root: {
+      id: "pg-node-1",
+      node_type: "Hash Join",
+      relation: null,
+      alias: null,
+      index_name: null,
+      scan_type: "Hash Join",
+      filter: "Hash Cond: (l.account_id = a.id)",
+      startup_cost: 38.5,
+      total_cost: 450.25,
+      plan_rows: 120,
+      actual_rows: request.analyze ? 115 : null,
+      actual_time_ms: request.analyze ? 64.5 : null,
+      self_time_ms: request.analyze ? 5.6 : null,
+      actual_loops: request.analyze ? 1 : null,
+      keys_examined: null,
+      docs_examined: null,
+      buffers: request.analyze
+        ? {
+            shared_hit: 412,
+            shared_read: 25,
+            shared_dirtied: 0,
+            shared_written: 0,
+            temp_read: null,
+            temp_written: null,
+          }
+        : null,
+      hotspots: [],
+      extra: ["Join Type: Inner"],
+      children: [
+        {
+          id: "pg-node-2",
+          node_type: "Seq Scan",
+          relation: "public.ledger",
+          alias: "l",
+          index_name: null,
+          scan_type: "Seq Scan",
+          filter: "Filter: (status = 'settled')",
+          startup_cost: 0,
+          total_cost: 360.0,
+          plan_rows: 50,
+          actual_rows: request.analyze ? 5200 : null,
+          actual_time_ms: request.analyze ? 58.1 : null,
+          self_time_ms: request.analyze ? 58.1 : null,
+          actual_loops: request.analyze ? 1 : null,
+          keys_examined: null,
+          docs_examined: null,
+          buffers: request.analyze
+            ? {
+                shared_hit: 300,
+                shared_read: 25,
+                shared_dirtied: null,
+                shared_written: null,
+                temp_read: null,
+                temp_written: null,
+              }
+            : null,
+          hotspots: request.analyze
+            ? ["seq_scan", "row_estimate_skew", "slow_stage", "high_cost"]
+            : ["seq_scan", "high_cost"],
+          extra: request.analyze ? ["Rows Removed by Filter: 310"] : [],
+          children: [],
+        },
+        {
+          id: "pg-node-3",
+          node_type: "Index Scan",
+          relation: "public.accounts",
+          alias: "a",
+          index_name: "accounts_pkey",
+          scan_type: "Index Scan (Forward)",
+          filter: null,
+          startup_cost: 0.28,
+          total_cost: 22.0,
+          plan_rows: 1000,
+          actual_rows: request.analyze ? 1000 : null,
+          actual_time_ms: request.analyze ? 0.8 : null,
+          self_time_ms: request.analyze ? 0.8 : null,
+          actual_loops: request.analyze ? 1 : null,
+          keys_examined: null,
+          docs_examined: null,
+          buffers: request.analyze
+            ? {
+                shared_hit: 112,
+                shared_read: null,
+                shared_dirtied: null,
+                shared_written: null,
+                temp_read: null,
+                temp_written: null,
+              }
+            : null,
+          hotspots: [],
+          extra: [],
+          children: [],
+        },
+      ],
     },
   };
 }

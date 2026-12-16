@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Copy,
   Download,
+  GitBranch,
   Lock,
   PanelRight,
   X,
@@ -20,13 +21,19 @@ import {
   serializeRowsAsSqlInsert,
 } from "@/lib/formatters";
 import { useToastStore } from "@/stores";
-import type { EngineKind, QueryResult, SortDirection } from "@/types";
+import type {
+  EngineKind,
+  ExplainPlanResponse,
+  QueryResult,
+  SortDirection,
+} from "@/types";
 import { CellInspector } from "./CellInspector";
 import {
   DataGrid,
   type DataGridStagingProps,
   type SelectedCellTarget,
 } from "./DataGrid";
+import { ExplainPlanViewer } from "./ExplainPlanViewer";
 import {
   MongoViewer,
   type MongoQuickBarProps,
@@ -55,6 +62,9 @@ export interface ResultsPaneProps {
   sortDirection?: SortDirection | null;
   onSort?: (columnName: string) => void;
   onExport?: () => void;
+  explainPlan?: ExplainPlanResponse | null;
+  viewMode?: "results" | "explain";
+  onViewModeChange?: (mode: "results" | "explain") => void;
   pagination?: TablePaginationState;
   staging?: DataGridStagingProps;
   mongoQuickBar?: MongoQuickBarProps;
@@ -75,6 +85,9 @@ export function ResultsPane({
   sortDirection = null,
   onSort,
   onExport,
+  explainPlan = null,
+  viewMode = "results",
+  onViewModeChange,
   pagination,
   staging,
   mongoQuickBar,
@@ -91,6 +104,7 @@ export function ResultsPane({
     Math.max(0, results.length - 1),
   );
   const activeResult = results[safeIndex] ?? null;
+  const showingExplain = viewMode === "explain" && explainPlan !== null;
 
   useEffect(() => {
     setSelectedCell(null);
@@ -144,14 +158,14 @@ export function ResultsPane({
       {/* MultiResultBar + Telemetry Toolbar */}
       <div className="flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-1 text-xs">
         <div className="flex min-w-0 items-center gap-1.5">
-          {results.length > 0 ? (
+          {results.length > 0 || explainPlan ? (
             <div
               role="tablist"
               aria-label="Query result sets"
               className="flex items-center gap-1"
             >
               {results.map((res, idx) => {
-                const selected = idx === safeIndex;
+                const selected = !showingExplain && idx === safeIndex;
                 const countText =
                   res.columns.length > 0
                     ? `${res.rows.length.toLocaleString()} rows`
@@ -163,7 +177,10 @@ export function ResultsPane({
                     role="tab"
                     aria-selected={selected}
                     data-testid={`result-tab-${idx}`}
-                    onClick={() => onSelectResultIndex?.(idx)}
+                    onClick={() => {
+                      onViewModeChange?.("results");
+                      onSelectResultIndex?.(idx);
+                    }}
                     className={`flex h-6 items-center gap-1.5 rounded-[var(--radius-sm)] border px-2 text-xs transition-colors cursor-pointer ${
                       selected
                         ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]"
@@ -177,6 +194,24 @@ export function ResultsPane({
                   </button>
                 );
               })}
+
+              {explainPlan && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={showingExplain}
+                  data-testid="result-tab-explain"
+                  onClick={() => onViewModeChange?.("explain")}
+                  className={`flex h-6 items-center gap-1.5 rounded-[var(--radius-sm)] border px-2 text-xs transition-colors cursor-pointer ${
+                    showingExplain
+                      ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]"
+                      : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <GitBranch className="h-3 w-3 text-[var(--accent)]" />
+                  <span className="font-medium">Explain Plan</span>
+                </button>
+              )}
             </div>
           ) : (
             <span className="font-medium text-[var(--text-secondary)]">
@@ -195,7 +230,7 @@ export function ResultsPane({
               {staging.lockReason}
             </span>
           )}
-          {activeResult && (
+          {!showingExplain && activeResult && (
             <div className="tabular-nums flex items-center gap-2 font-mono text-[0.6875rem] text-[var(--text-secondary)]">
               <span>{activeResult.rows.length.toLocaleString()} rows</span>
               <span>·</span>
@@ -217,7 +252,7 @@ export function ResultsPane({
             </div>
           )}
 
-          {activeResult && activeResult.columns.length > 0 && (
+          {!showingExplain && activeResult && activeResult.columns.length > 0 && (
             <>
               <DropdownMenu.Root>
                 <DropdownMenu.Trigger asChild>
@@ -295,10 +330,12 @@ export function ResultsPane({
               {error}
             </div>
           </div>
-        ) : loading && !activeResult ? (
+        ) : loading && !activeResult && !showingExplain ? (
           <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--text-secondary)]">
             Executing query...
           </div>
+        ) : showingExplain && explainPlan ? (
+          <ExplainPlanViewer plan={explainPlan} />
         ) : activeResult ? (
           <>
             {engine === "mongo" ? (

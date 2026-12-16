@@ -4,6 +4,7 @@ import type {
   ConnectionProfile,
   EngineKind,
   EnvironmentTag,
+  ExplainPlanResponse,
   QueryExecutionResponse,
   QueryResult,
   RedisKeyInspection,
@@ -30,6 +31,8 @@ export interface WorkspaceTab {
   running: boolean;
   activeQueryId: string | null;
   lastResponse: QueryExecutionResponse | null;
+  lastExplainPlan: ExplainPlanResponse | null;
+  resultsViewMode: "results" | "explain";
   lastError: string | null;
   activeResultIndex: number;
   objectId: string | null;
@@ -96,6 +99,8 @@ interface TabsState {
         | "running"
         | "activeQueryId"
         | "lastResponse"
+        | "lastExplainPlan"
+        | "resultsViewMode"
         | "lastError"
         | "dirty"
         | "stagedCount"
@@ -253,6 +258,8 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       lastResponse: null,
       lastError: null,
       activeResultIndex: 0,
+      lastExplainPlan: null,
+      resultsViewMode: "results",
       objectId: null,
       tablePage: 0,
       tablePageSize: 500,
@@ -294,6 +301,8 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       lastResponse: null,
       lastError: null,
       activeResultIndex: 0,
+      lastExplainPlan: null,
+      resultsViewMode: "results",
       objectId: null,
       tablePage: 0,
       tablePageSize: 500,
@@ -335,6 +344,8 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       lastResponse: null,
       lastError: null,
       activeResultIndex: 0,
+      lastExplainPlan: null,
+      resultsViewMode: "results",
       objectId: null,
       tablePage: 0,
       tablePageSize: 500,
@@ -398,6 +409,8 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       lastResponse: null,
       lastError: null,
       activeResultIndex: 0,
+      lastExplainPlan: null,
+      resultsViewMode: "results",
       objectId,
       tablePage: 0,
       tablePageSize: defaultPageSize,
@@ -451,6 +464,8 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       lastResponse: null,
       lastError: null,
       activeResultIndex: 0,
+      lastExplainPlan: null,
+      resultsViewMode: "results",
       objectId: `key:${db}:${key}`,
       tablePage: 0,
       tablePageSize: 500,
@@ -616,6 +631,8 @@ export const useTabsStore = create<TabsState>((set, get) => ({
           lastResponse: null,
           lastError: null,
           activeResultIndex: 0,
+      lastExplainPlan: null,
+      resultsViewMode: "results",
           objectId: item.objectId ?? null,
           tablePage: 0,
           tablePageSize: 500,

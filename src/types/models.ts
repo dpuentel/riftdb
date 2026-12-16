@@ -600,3 +600,65 @@ export interface GitSyncPullResult {
   report: GitSyncReport;
   status: GitSyncStatus;
 }
+
+export interface ExplainRequest {
+  connection_id: string;
+  database: string | null;
+  query: string;
+  analyze: boolean;
+  rollback_dry_run: boolean;
+  query_id: string | null;
+  confirmed_destructive_hash: string | null;
+}
+
+export interface ExplainBuffers {
+  shared_hit: number | null;
+  shared_read: number | null;
+  shared_dirtied: number | null;
+  shared_written: number | null;
+  temp_read: number | null;
+  temp_written: number | null;
+}
+
+export type ExplainHotspotKind =
+  | "seq_scan"
+  | "row_estimate_skew"
+  | "slow_stage"
+  | "high_cost";
+
+export interface ExplainPlanNode {
+  id: string;
+  node_type: string;
+  relation: string | null;
+  alias: string | null;
+  index_name: string | null;
+  scan_type: string | null;
+  filter: string | null;
+  startup_cost: number | null;
+  total_cost: number | null;
+  plan_rows: number | null;
+  actual_rows: number | null;
+  actual_time_ms: number | null;
+  self_time_ms: number | null;
+  actual_loops: number | null;
+  keys_examined: number | null;
+  docs_examined: number | null;
+  buffers: ExplainBuffers | null;
+  hotspots: ExplainHotspotKind[];
+  extra: string[];
+  children: ExplainPlanNode[];
+}
+
+export interface ExplainPlanResponse {
+  query_id: string;
+  engine: EngineKind;
+  analyzed: boolean;
+  rolled_back: boolean;
+  planning_time_ms: number | null;
+  execution_time_ms: number | null;
+  total_cost: number | null;
+  root: ExplainPlanNode;
+  raw_json: string;
+  warnings: string[];
+  safety: SafetyAssessment | null;
+}
