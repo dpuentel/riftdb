@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Sidebar,
   StatusBar,
@@ -8,12 +8,18 @@ import {
 import {
   CommandPalette,
   ConnectionModal,
+  GitRemoteUpdateModal,
   SettingsModal,
   type SettingsTab,
 } from "@/components/modals";
 import { ToastContainer, TooltipProvider } from "@/components/ui";
 import { matchesChord } from "@/lib/shortcuts";
-import { isTauriRuntime, onGitSyncChanged } from "@/lib/tauri";
+import {
+  isTauriRuntime,
+  onGitRemoteUpdates,
+  onGitSyncChanged,
+  onGitSyncStatus,
+} from "@/lib/tauri";
 import {
   useGitSyncStore,
   useSettingsStore,
@@ -23,7 +29,9 @@ import {
   useUpdaterStore,
   useWorkspaceStore,
 } from "@/stores";
-import type { ConnectionProfile } from "@/types";
+import type { ConnectionProfile, GitRemoteUpdateInfo } from "@/types";
+
+const REMOTE_UPDATE_TOAST_ID = "git-remote-update-toast";
 
 export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -32,10 +40,18 @@ export function App() {
   const [connectionModalOpen, setConnectionModalOpen] = useState(false);
   const [editingConnection, setEditingConnection] =
     useState<ConnectionProfile | null>(null);
+  const [remoteUpdateState, setRemoteUpdateState] = useState<{
+    workspaceId: string;
+    info: GitRemoteUpdateInfo;
+  } | null>(null);
+  const [remoteUpdateModalOpen, setRemoteUpdateModalOpen] = useState(false);
 
   const sidebarFilterRef = useRef<HTMLInputElement>(null);
   const startupUpdateCheckedRef = useRef(false);
   const initialTabOpenedRef = useRef(false);
+  const snoozeUntilMsRef = useRef<number>(0);
+  const mutedForSessionRef = useRef<boolean>(false);
+  const fetchSnoozeMinsRef = useRef<number>(30);
 
   const hydrateSettings = useSettingsStore((s) => s.hydrateSettings);
   const settingsHydrated = useSettingsStore((s) => s.hydrated);
@@ -64,6 +80,119 @@ export function App() {
   const hydrateSessionTabs = useTabsStore((s) => s.hydrateSessionTabs);
 
   const pushToast = useToastStore((s) => s.pushToast);
+  const dismissToast = useToastStore((s) => s.dismissToast);
+  const activeSyncStatus = useGitSyncStore((s) =>
+    activeWorkspaceId ? s.statusByWorkspace[activeWorkspaceId] : undefined,
+  );
+  fetchSnoozeMinsRef.current = activeSyncStatus?.fetch_snooze_mins ?? 30;
+
+  const snoozeRemoteNotifications = useCallback(() => {
+    const mins = fetchSnoozeMinsRef.current;
+    snoozeUntilMsRef.current = Date.now() + mins * 60_000;
+    dismissToast(REMOTE_UPDATE_TOAST_ID);
+  }, [dismissToast]);
+
+  const muteRemoteNotificationsForSession = useCallback(() => {
+    mutedForSessionRef.current = true;
+    dismissToast(REMOTE_UPDATE_TOAST_ID);
+  }, [dismissToast]);
+
+  const presentRemoteUpdateNotification = useCallback(
+    (workspaceId: string, info: GitRemoteUpdateInfo, force = false) => {
+      setRemoteUpdateState({ workspaceId, info });
+      if (
+        !force &&
+        (mutedForSessionRef.current || Date.now() < snoozeUntilMsRef.current)
+      ) {
+        return;
+      }
+      const snoozeMins = fetchSnoozeMinsRef.current;
+      pushToast({
+        id: REMOTE_UPDATE_TOAST_ID,
+        variant: "info",
+        title: `Updates available in ${info.repo_name}`,
+        description: `${info.behind} new commit${info.behind === 1 ? "" : "s"} on branch ${info.branch}.`,
+        durationMs: 0,
+        actions: [
+          {
+            label: "View & Pull…",
+            variant: "primary",
+            onClick: () => {
+              setRemoteUpdateModalOpen(true);
+            },
+          },
+          {
+            label: `Later (${snoozeMins}m)`,
+            variant: "secondary",
+            onClick: () => snoozeRemoteNotifications(),
+          },
+          {
+            label: "Mute",
+            variant: "ghost",
+            onClick: () => muteRemoteNotificationsForSession(),
+          },
+        ],
+      });
+    },
+    [pushToast, snoozeRemoteNotifications, muteRemoteNotificationsForSession],
+  );
+
+  const handlePullRemoteUpdates = useCallback(
+    async (rebase: boolean) => {
+      const wsId =
+        remoteUpdateState?.workspaceId ??
+        activeWorkspaceId ??
+        useWorkspaceStore.getState().workspaces[0]?.id;
+      if (!wsId) return;
+      const result = await useGitSyncStore.getState().pullRemote(wsId, rebase);
+      setRemoteUpdateState(
+        result.status.remote_update
+          ? { workspaceId: wsId, info: result.status.remote_update }
+          : null,
+      );
+      snoozeUntilMsRef.current = 0;
+      dismissToast(REMOTE_UPDATE_TOAST_ID);
+      pushToast({
+        variant: "success",
+        title: "Pulled latest changes",
+        description: result.message || "Pulled latest changes from Git remote.",
+      });
+    },
+    [remoteUpdateState, activeWorkspaceId, dismissToast, pushToast],
+  );
+
+  const handleOpenRemoteUpdates = useCallback(async () => {
+    const wsId = activeWorkspaceId ?? useWorkspaceStore.getState().workspaces[0]?.id;
+    if (remoteUpdateState?.info) {
+      setRemoteUpdateModalOpen(true);
+      return;
+    }
+    if (wsId && activeSyncStatus?.remote_update) {
+      setRemoteUpdateState({
+        workspaceId: wsId,
+        info: activeSyncStatus.remote_update,
+      });
+      setRemoteUpdateModalOpen(true);
+      return;
+    }
+    if (wsId) {
+      try {
+        const res = await useGitSyncStore.getState().fetchRemote(wsId);
+        if (res.status.remote_update) {
+          setRemoteUpdateState({
+            workspaceId: wsId,
+            info: res.status.remote_update,
+          });
+          setRemoteUpdateModalOpen(true);
+          return;
+        }
+      } catch {
+        // Fall through to opening Git Sync settings
+      }
+    }
+    setSettingsTab("git-sync");
+    setSettingsOpen(true);
+  }, [remoteUpdateState, activeWorkspaceId, activeSyncStatus]);
 
   useEffect(() => {
     applyDomTokens();
@@ -201,13 +330,28 @@ export function App() {
 
   useEffect(() => {
     if (activeWorkspaceId) {
-      void useGitSyncStore.getState().loadStatus(activeWorkspaceId).catch(() => {});
+      void useGitSyncStore
+        .getState()
+        .loadStatus(activeWorkspaceId)
+        .then((status) => {
+          if (status.remote_update) {
+            setRemoteUpdateState({
+              workspaceId: activeWorkspaceId,
+              info: status.remote_update,
+            });
+          } else {
+            setRemoteUpdateState((prev) =>
+              prev?.workspaceId === activeWorkspaceId ? null : prev,
+            );
+          }
+        })
+        .catch(() => {});
     }
   }, [activeWorkspaceId]);
 
   useEffect(() => {
     let active = true;
-    let unlisten: (() => void) | undefined;
+    const cleanups: Array<() => void> = [];
 
     void onGitSyncChanged((event) => {
       if (!active) return;
@@ -221,12 +365,12 @@ export function App() {
               variant: "warning",
               title: `Git Sync conflict (${event.report.conflicts.length})`,
               description:
-                "External folder changes conflict with local edits. Review in Settings → Data.",
+                "External folder changes conflict with local edits. Review in Settings → Git Sync.",
               durationMs: 8000,
               action: {
                 label: "Review",
                 onClick: () => {
-                  setSettingsTab("data");
+                  setSettingsTab("git-sync");
                   setSettingsOpen(true);
                 },
               },
@@ -240,18 +384,50 @@ export function App() {
           }
         });
     }).then((fn) => {
-      if (active) {
-        unlisten = fn;
-      } else {
-        fn();
+      if (active) cleanups.push(fn);
+      else fn();
+    });
+
+    void onGitSyncStatus((status) => {
+      if (!active) return;
+      useGitSyncStore.getState().applyStatusEvent(status);
+      const currentWs = useWorkspaceStore.getState().activeWorkspaceId;
+      if (status.workspace_id === currentWs) {
+        if (!status.remote_update) {
+          setRemoteUpdateState(null);
+          dismissToast(REMOTE_UPDATE_TOAST_ID);
+        } else {
+          setRemoteUpdateState({
+            workspaceId: status.workspace_id,
+            info: status.remote_update,
+          });
+        }
       }
+    }).then((fn) => {
+      if (active) cleanups.push(fn);
+      else fn();
+    });
+
+    void onGitRemoteUpdates((event) => {
+      if (!active) return;
+      useGitSyncStore
+        .getState()
+        .applyRemoteUpdateEvent(event.workspace_id, event.info);
+      if (event.info.behind > 0) {
+        presentRemoteUpdateNotification(event.workspace_id, event.info);
+      }
+    }).then((fn) => {
+      if (active) cleanups.push(fn);
+      else fn();
     });
 
     return () => {
       active = false;
-      unlisten?.();
+      for (const fn of cleanups) {
+        fn();
+      }
     };
-  }, [pushToast]);
+  }, [pushToast, dismissToast, presentRemoteUpdateNotification]);
 
   return (
     <TooltipProvider delayDuration={300}>
@@ -285,9 +461,10 @@ export function App() {
 
         <StatusBar
           onOpenGitSync={() => {
-            setSettingsTab("data");
+            setSettingsTab("git-sync");
             setSettingsOpen(true);
           }}
+          onOpenRemoteUpdates={() => void handleOpenRemoteUpdates()}
         />
 
         <CommandPalette
@@ -299,6 +476,10 @@ export function App() {
           }}
           onOpenWorkspacePortability={() => {
             setSettingsTab("data");
+            setSettingsOpen(true);
+          }}
+          onOpenGitSync={() => {
+            setSettingsTab("git-sync");
             setSettingsOpen(true);
           }}
           onNewConnection={() => {
@@ -315,6 +496,22 @@ export function App() {
           open={settingsOpen}
           onOpenChange={setSettingsOpen}
           initialTab={settingsTab}
+          onRemoteUpdateFound={(workspaceId, info) => {
+            presentRemoteUpdateNotification(workspaceId, info, true);
+          }}
+        />
+        <GitRemoteUpdateModal
+          open={remoteUpdateModalOpen}
+          onOpenChange={setRemoteUpdateModalOpen}
+          updateInfo={remoteUpdateState?.info ?? null}
+          snoozeMins={activeSyncStatus?.fetch_snooze_mins ?? 30}
+          onPull={handlePullRemoteUpdates}
+          onSnooze={snoozeRemoteNotifications}
+          onMuteSession={muteRemoteNotificationsForSession}
+          onOpenGitSettings={() => {
+            setSettingsTab("git-sync");
+            setSettingsOpen(true);
+          }}
         />
         <ToastContainer />
       </div>

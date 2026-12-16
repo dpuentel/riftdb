@@ -4,6 +4,8 @@ export type ToastVariant = "info" | "success" | "warning" | "error";
 
 export interface ToastAction {
   label: string;
+  variant?: "primary" | "secondary" | "ghost";
+  keepOpen?: boolean;
   onClick: () => void;
 }
 
@@ -13,14 +15,17 @@ export interface ToastItem {
   title: string;
   description?: string;
   action?: ToastAction;
+  actions?: ToastAction[];
   durationMs: number;
 }
 
 export interface PushToastInput {
+  id?: string;
   variant?: ToastVariant;
   title: string;
   description?: string;
   action?: ToastAction;
+  actions?: ToastAction[];
   durationMs?: number;
 }
 
@@ -37,18 +42,25 @@ export const useToastStore = create<ToastState>((set) => ({
   toasts: [],
 
   pushToast: (input) => {
-    const id = `toast-${++toastSeq}`;
+    const id = input.id ?? `toast-${++toastSeq}`;
     const item: ToastItem = {
       id,
       variant: input.variant ?? "info",
       title: input.title,
       description: input.description,
       action: input.action,
-      durationMs: input.durationMs ?? (input.variant === "error" ? 6500 : 4000),
+      actions: input.actions,
+      durationMs:
+        input.durationMs ?? (input.variant === "error" ? 6500 : 4000),
     };
-    set((state) => ({
-      toasts: [...state.toasts.slice(-4), item],
-    }));
+    set((state) => {
+      const filtered = input.id
+        ? state.toasts.filter((t) => t.id !== id)
+        : state.toasts;
+      return {
+        toasts: [...filtered.slice(-4), item],
+      };
+    });
     return id;
   },
 

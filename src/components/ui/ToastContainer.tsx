@@ -6,7 +6,12 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { useToastStore, type ToastItem, type ToastVariant } from "@/stores/toastStore";
+import {
+  useToastStore,
+  type ToastAction,
+  type ToastItem,
+  type ToastVariant,
+} from "@/stores/toastStore";
 
 const VARIANT_META: Record<
   ToastVariant,
@@ -34,6 +39,17 @@ const VARIANT_META: Record<
   },
 };
 
+function actionClasses(variant: ToastAction["variant"] = "secondary"): string {
+  switch (variant) {
+    case "primary":
+      return "border border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]";
+    case "ghost":
+      return "border border-transparent bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]";
+    default:
+      return "border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--accent)] hover:border-[var(--accent)]";
+  }
+}
+
 function ToastCard({ toast }: { toast: ToastItem }) {
   const dismissToast = useToastStore((s) => s.dismissToast);
   const [paused, setPaused] = useState(false);
@@ -48,6 +64,11 @@ function ToastCard({ toast }: { toast: ToastItem }) {
 
   const { color, border, Icon } = VARIANT_META[toast.variant];
   const isAlert = toast.variant === "warning" || toast.variant === "error";
+  const allActions: ToastAction[] = toast.actions?.length
+    ? toast.actions
+    : toast.action
+      ? [toast.action]
+      : [];
 
   return (
     <div
@@ -65,17 +86,24 @@ function ToastCard({ toast }: { toast: ToastItem }) {
             {toast.description}
           </div>
         )}
-        {toast.action && (
-          <button
-            type="button"
-            onClick={() => {
-              toast.action?.onClick();
-              dismissToast(toast.id);
-            }}
-            className="mt-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
-          >
-            {toast.action.label}
-          </button>
+        {allActions.length > 0 && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            {allActions.map((act) => (
+              <button
+                key={act.label}
+                type="button"
+                onClick={() => {
+                  act.onClick();
+                  if (!act.keepOpen) {
+                    dismissToast(toast.id);
+                  }
+                }}
+                className={`rounded px-2 py-0.5 text-[0.6875rem] font-medium transition-colors cursor-pointer ${actionClasses(act.variant)}`}
+              >
+                {act.label}
+              </button>
+            ))}
+          </div>
         )}
       </div>
       <button

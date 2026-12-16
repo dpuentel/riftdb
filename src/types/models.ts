@@ -529,6 +529,12 @@ export interface AppUpdateProgress {
 
 export type GitSyncInitialStrategy = "merge" | "pull_disk" | "push_local";
 
+export type GitSyncMigrationMode =
+  | "migrate-to-folder"
+  | "import-from-folder"
+  | "clone-repo"
+  | "merge";
+
 export type GitSyncEntityKind =
   | "workspace"
   | "folder"
@@ -551,14 +557,75 @@ export interface GitSyncConflict {
   remote_preview: string | null;
 }
 
+export interface GitChangedFile {
+  status: string;
+  path: string;
+}
+
+export interface GitRemoteCommitSummary {
+  hash: string;
+  author: string;
+  message: string;
+  date: string;
+}
+
+export interface GitRemoteUpdateInfo {
+  repo_name: string;
+  branch: string;
+  remote_url: string | null;
+  behind: number;
+  ahead: number;
+  changed_files: number;
+  commits: GitRemoteCommitSummary[];
+  remote_head: string;
+}
+
+export interface GitRepoStatus {
+  git_available: boolean;
+  git_version: string | null;
+  is_git_repo: boolean;
+  branch: string | null;
+  remote_url: string | null;
+  ahead: number;
+  behind: number;
+  has_remote: boolean;
+  changed_files: number;
+  dirty_files: GitChangedFile[];
+}
+
+export interface FolderInspection {
+  exists: boolean;
+  is_empty: boolean;
+  has_riftdb_workspace: boolean;
+  folder_count: number;
+  connection_count: number;
+  saved_query_count: number;
+  git: GitRepoStatus;
+}
+
 export interface GitSyncStatus {
   workspace_id: string;
+  enabled: boolean;
   bound: boolean;
   sync_dir: string | null;
+  remote_url: string | null;
+  branch: string | null;
   auto_sync: boolean;
+  auto_push: boolean;
+  auto_push_delay_secs: number;
+  auto_fetch: boolean;
+  auto_fetch_interval_mins: number;
+  fetch_snooze_mins: number;
+  is_pushing: boolean;
+  auth_username: string | null;
+  has_credentials: boolean;
   last_synced_at: string | null;
+  last_fetched_at: string | null;
   conflicts: GitSyncConflict[];
   last_error: string | null;
+  last_fetch_error: string | null;
+  remote_update: GitRemoteUpdateInfo | null;
+  git: GitRepoStatus;
 }
 
 export interface GitSyncReport {
@@ -569,25 +636,22 @@ export interface GitSyncReport {
   synced_at: string;
 }
 
+export interface GitSyncActionResult {
+  status: GitSyncStatus;
+  message: string;
+  workspace_reloaded: boolean;
+  report: GitSyncReport | null;
+}
+
 export interface GitSyncEvent {
   workspace_id: string;
   report: GitSyncReport;
   status: GitSyncStatus;
 }
 
-export interface GitChangedFile {
-  status: string;
-  path: string;
-}
-
-export interface GitRepoStatus {
-  git_available: boolean;
-  is_git_repo: boolean;
-  branch: string | null;
-  ahead: number;
-  behind: number;
-  has_remote: boolean;
-  dirty_files: GitChangedFile[];
+export interface GitRemoteUpdateEvent {
+  workspace_id: string;
+  info: GitRemoteUpdateInfo;
 }
 
 export interface GitSyncCliResult {

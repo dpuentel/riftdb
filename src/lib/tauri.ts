@@ -15,13 +15,18 @@ import type {
   ExportProgressEvent,
   ExportRequest,
   ExportSummary,
+  FolderInspection,
+  GitRemoteUpdateEvent,
+  GitRemoteUpdateInfo,
   GitRepoStatus,
+  GitSyncActionResult,
   GitSyncCliResult,
   GitSyncConflict,
   GitSyncConflictResolution,
   GitSyncEntityKind,
   GitSyncEvent,
   GitSyncInitialStrategy,
+  GitSyncMigrationMode,
   GitSyncPullResult,
   GitSyncReport,
   GitSyncStatus,
@@ -150,10 +155,24 @@ interface MockSyncSnapshot {
 
 interface MockGitSyncBinding {
   sync_dir: string;
+  enabled: boolean;
+  remote_url: string | null;
+  branch: string | null;
   auto_sync: boolean;
+  auto_push: boolean;
+  auto_push_delay_secs: number;
+  auto_fetch: boolean;
+  auto_fetch_interval_mins: number;
+  fetch_snooze_mins: number;
+  is_pushing: boolean;
+  auth_username: string | null;
+  auth_password: string | null;
   last_synced_at: string | null;
+  last_fetched_at: string | null;
   base: MockSyncSnapshot;
   last_error: string | null;
+  last_fetch_error: string | null;
+  remote_update: GitRemoteUpdateInfo | null;
 }
 
 interface MockState {
@@ -177,6 +196,7 @@ interface MockState {
   gitSyncDiskSnapshots: Record<string, MockSyncSnapshot>;
   gitSyncConflicts: Record<string, GitSyncConflict[]>;
   gitSyncRepos: Record<string, GitRepoStatus>;
+  gitSyncRemoteRepos: Record<string, MockSyncSnapshot>;
 }
 
 function makeHexPreview(text: string): string {
@@ -586,17 +606,22 @@ function createInitialMockState(): MockState {
     gitSyncDiskSnapshots: {},
     gitSyncConflicts: {},
     gitSyncRepos: {},
+    gitSyncRemoteRepos: {},
   };
 }
 
 let mockState: MockState = createInitialMockState();
 const mockExportProgressListeners = new Set<(ev: ExportProgressEvent) => void>();
 const mockGitSyncListeners = new Set<(ev: GitSyncEvent) => void>();
+const mockGitSyncStatusListeners = new Set<(ev: GitSyncStatus) => void>();
+const mockGitRemoteUpdatesListeners = new Set<(ev: GitRemoteUpdateEvent) => void>();
 
 export function __resetMockBackend(): void {
   mockState = createInitialMockState();
   mockExportProgressListeners.clear();
   mockGitSyncListeners.clear();
+  mockGitSyncStatusListeners.clear();
+  mockGitRemoteUpdatesListeners.clear();
 }
 
 function mockEngineVersion(engine: EngineKind): string {
@@ -3884,27 +3909,75 @@ function mergeMockSnapshots(
   };
 }
 
+function emptyMockRepoStatus(): GitRepoStatus {
+  return {
+    git_available: true,
+    git_version: "git version 2.43.0",
+    is_git_repo: false,
+    branch: null,
+    remote_url: null,
+    ahead: 0,
+    behind: 0,
+    has_remote: false,
+    changed_files: 0,
+    dirty_files: [],
+  };
+}
+
 function buildMockSyncStatus(workspaceId: string): GitSyncStatus {
   const binding = mockState.gitSyncBindings[workspaceId];
   if (!binding) {
     return {
       workspace_id: workspaceId,
+      enabled: false,
       bound: false,
       sync_dir: null,
+      remote_url: null,
+      branch: null,
       auto_sync: false,
+      auto_push: false,
+      auto_push_delay_secs: 15,
+      auto_fetch: false,
+      auto_fetch_interval_mins: 5,
+      fetch_snooze_mins: 30,
+      is_pushing: false,
+      auth_username: null,
+      has_credentials: false,
       last_synced_at: null,
+      last_fetched_at: null,
       conflicts: [],
       last_error: null,
+      last_fetch_error: null,
+      remote_update: null,
+      git: emptyMockRepoStatus(),
     };
   }
+  const git = structuredClone(
+    mockState.gitSyncRepos[workspaceId] ?? emptyMockRepoStatus(),
+  );
   return {
     workspace_id: workspaceId,
-    bound: true,
-    sync_dir: binding.sync_dir,
+    enabled: binding.enabled,
+    bound: binding.enabled,
+    sync_dir: binding.sync_dir || null,
+    remote_url: binding.remote_url ?? git.remote_url,
+    branch: binding.branch ?? git.branch,
     auto_sync: binding.auto_sync,
+    auto_push: binding.auto_push,
+    auto_push_delay_secs: binding.auto_push_delay_secs,
+    auto_fetch: binding.auto_fetch,
+    auto_fetch_interval_mins: binding.auto_fetch_interval_mins,
+    fetch_snooze_mins: binding.fetch_snooze_mins,
+    is_pushing: binding.is_pushing,
+    auth_username: binding.auth_username,
+    has_credentials: Boolean(binding.auth_password),
     last_synced_at: binding.last_synced_at,
+    last_fetched_at: binding.last_fetched_at,
     conflicts: structuredClone(mockState.gitSyncConflicts[workspaceId] ?? []),
     last_error: binding.last_error,
+    last_fetch_error: binding.last_fetch_error,
+    remote_update: structuredClone(binding.remote_update),
+    git,
   };
 }
 
@@ -3946,7 +4019,7 @@ function runMockSync(workspaceId: string): GitSyncReport {
 
 function notifyMockGitSyncLocalChange(workspaceId: string): void {
   const binding = mockState.gitSyncBindings[workspaceId];
-  if (!binding || !binding.auto_sync) return;
+  if (!binding || !binding.enabled || !binding.auto_sync) return;
   runMockSync(workspaceId);
 }
 
@@ -3977,6 +4050,65 @@ export async function __simulateExternalGitSyncChange(
   return event;
 }
 
+export function __emitMockGitSyncStatus(
+  workspaceId: string,
+  patch?: Partial<GitSyncStatus>,
+): GitSyncStatus {
+  const status = { ...buildMockSyncStatus(workspaceId), ...patch };
+  for (const listener of mockGitSyncStatusListeners) {
+    listener(structuredClone(status));
+  }
+  return status;
+}
+
+export function __emitMockGitRemoteUpdates(
+  workspaceId: string,
+  info: GitRemoteUpdateInfo,
+): void {
+  const binding = mockState.gitSyncBindings[workspaceId];
+  if (binding) {
+    binding.remote_update = structuredClone(info);
+    const repo = mockState.gitSyncRepos[workspaceId];
+    if (repo) {
+      repo.behind = info.behind;
+      repo.ahead = info.ahead;
+      repo.changed_files = info.changed_files;
+    }
+  }
+  const payload: GitRemoteUpdateEvent = {
+    workspace_id: workspaceId,
+    info: structuredClone(info),
+  };
+  for (const listener of mockGitRemoteUpdatesListeners) {
+    listener(structuredClone(payload));
+  }
+}
+
+export function __setMockRemoteUpdate(
+  workspaceId: string,
+  info: GitRemoteUpdateInfo | null,
+): void {
+  const binding = mockState.gitSyncBindings[workspaceId];
+  if (binding) {
+    binding.remote_update = structuredClone(info);
+  }
+  const repo = mockState.gitSyncRepos[workspaceId];
+  if (repo && info) {
+    repo.behind = info.behind;
+    repo.ahead = info.ahead;
+    repo.changed_files = info.changed_files;
+  } else if (repo && !info) {
+    repo.behind = 0;
+  }
+}
+
+export function __seedMockGitDiskSnapshot(
+  folderPath: string,
+  snapshot: MockSyncSnapshot,
+): void {
+  mockState.gitSyncDiskSnapshots[folderPath] = structuredClone(snapshot);
+}
+
 export async function getGitSyncStatus(
   workspaceId: string,
 ): Promise<GitSyncStatus> {
@@ -3988,31 +4120,76 @@ export async function getGitSyncStatus(
   return buildMockSyncStatus(workspaceId);
 }
 
-export async function bindWorkspaceGitSync(
-  workspaceId: string,
-  syncDir: string,
-  autoSync: boolean,
-  strategy: GitSyncInitialStrategy,
-): Promise<GitSyncReport> {
+export async function inspectGitSyncFolder(
+  folderPath: string,
+): Promise<FolderInspection> {
   if (isTauriRuntime()) {
-    return callTauri<GitSyncReport>("bind_workspace_git_sync", {
-      workspace_id: workspaceId,
-      sync_dir: syncDir,
-      auto_sync: autoSync,
-      strategy,
+    return callTauri<FolderInspection>("inspect_git_sync_folder", {
+      folder_path: folderPath,
     });
   }
-  const trimmed = syncDir.trim();
+  const trimmed = folderPath.trim();
   if (!trimmed) {
     throw new RiftIpcError({
       code: "VALIDATION_ERROR",
-      message: "Sync folder path cannot be empty.",
+      message: "Folder path cannot be empty.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  const disk = mockState.gitSyncDiskSnapshots[trimmed];
+  const matchedWs = Object.entries(mockState.gitSyncBindings).find(
+    ([, b]) => b.sync_dir === trimmed,
+  )?.[0];
+  const git = matchedWs
+    ? structuredClone(mockState.gitSyncRepos[matchedWs] ?? emptyMockRepoStatus())
+    : emptyMockRepoStatus();
+  return {
+    exists: Boolean(disk || matchedWs),
+    is_empty: !disk,
+    has_riftdb_workspace: Boolean(disk),
+    folder_count: disk ? Object.keys(disk.folders).length : 0,
+    connection_count: disk ? Object.keys(disk.connections).length : 0,
+    saved_query_count: disk ? Object.keys(disk.saved_queries).length : 0,
+    git,
+  };
+}
+
+export async function configureGitSync(params: {
+  workspaceId: string;
+  folderPath: string;
+  remoteUrl: string | null;
+  branch: string | null;
+  migrationMode: GitSyncMigrationMode;
+  initGit: boolean;
+  autoSync: boolean;
+  username: string | null;
+  password: string | null;
+}): Promise<GitSyncActionResult> {
+  if (isTauriRuntime()) {
+    return callTauri<GitSyncActionResult>("configure_git_sync", {
+      workspace_id: params.workspaceId,
+      folder_path: params.folderPath,
+      remote_url: params.remoteUrl,
+      branch: params.branch,
+      migration_mode: params.migrationMode,
+      init_git: params.initGit,
+      auto_sync: params.autoSync,
+      username: params.username,
+      password: params.password,
+    });
+  }
+  const trimmed = params.folderPath.trim();
+  if (!trimmed) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "Workspace folder path is required.",
       retryable: false,
       statement_hash: null,
     });
   }
   for (const [otherWs, b] of Object.entries(mockState.gitSyncBindings)) {
-    if (otherWs !== workspaceId && b.sync_dir === trimmed) {
+    if (otherWs !== params.workspaceId && b.enabled && b.sync_dir === trimmed) {
       throw new RiftIpcError({
         code: "VALIDATION_ERROR",
         message: `Folder '${trimmed}' is already bound to another workspace.`,
@@ -4022,22 +4199,45 @@ export async function bindWorkspaceGitSync(
     }
   }
 
-  const local = snapshotFromMockWorkspace(workspaceId);
+  const local = snapshotFromMockWorkspace(params.workspaceId);
+  const cleanRemote = params.remoteUrl?.trim() || null;
+  const cleanBranch = params.branch?.trim() || null;
   const disk = mockState.gitSyncDiskSnapshots[trimmed];
+
+  if (params.migrationMode === "clone-repo" && !cleanRemote) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "A Git repository URL is required to clone.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  if (params.migrationMode === "import-from-folder" && !disk) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: `No RiftDB workspace.json found in '${trimmed}'.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+
   let nextLocal = local;
   let nextRemote = local;
   let nextBase = local;
   let conflicts: GitSyncConflict[] = [];
   let pulledCount = 0;
   let pushedCount = 0;
+  let reloaded = false;
+  let message = "";
 
-  if (!disk) {
+  if (params.migrationMode === "migrate-to-folder") {
     pushedCount =
       1 +
       Object.keys(local.folders).length +
       Object.keys(local.connections).length +
       Object.keys(local.saved_queries).length;
-  } else if (strategy === "pull_disk") {
+    message = `Migrated SQLite workspace to '${trimmed}' and enabled Git sync.`;
+  } else if (params.migrationMode === "import-from-folder" && disk) {
     nextLocal = structuredClone(disk);
     nextRemote = structuredClone(disk);
     nextBase = structuredClone(disk);
@@ -4046,12 +4246,35 @@ export async function bindWorkspaceGitSync(
       Object.keys(disk.folders).length +
       Object.keys(disk.connections).length +
       Object.keys(disk.saved_queries).length;
-  } else if (strategy === "push_local") {
+    reloaded = !stableEquals(nextLocal, local);
+    message = `Imported workspace from '${trimmed}' and enabled Git sync.`;
+  } else if (params.migrationMode === "clone-repo") {
+    if (disk) {
+      nextLocal = structuredClone(disk);
+      nextRemote = structuredClone(disk);
+      nextBase = structuredClone(disk);
+      pulledCount =
+        1 +
+        Object.keys(disk.folders).length +
+        Object.keys(disk.connections).length +
+        Object.keys(disk.saved_queries).length;
+      reloaded = !stableEquals(nextLocal, local);
+      message = `Cloned repository and imported workspace from '${trimmed}'.`;
+    } else {
+      pushedCount =
+        1 +
+        Object.keys(local.folders).length +
+        Object.keys(local.connections).length +
+        Object.keys(local.saved_queries).length;
+      message = `Cloned empty repository and migrated SQLite workspace to '${trimmed}'.`;
+    }
+  } else if (!disk) {
     pushedCount =
       1 +
       Object.keys(local.folders).length +
       Object.keys(local.connections).length +
       Object.keys(local.saved_queries).length;
+    message = `Merged and enabled Git sync for '${trimmed}'.`;
   } else {
     const outcome = mergeMockSnapshots(
       {
@@ -4069,40 +4292,530 @@ export async function bindWorkspaceGitSync(
     conflicts = outcome.conflicts;
     pulledCount = outcome.pulledCount;
     pushedCount = outcome.pushedCount;
+    reloaded = !stableEquals(nextLocal, local);
+    message = `Merged and enabled Git sync for '${trimmed}'.`;
   }
 
-  if (!stableEquals(nextLocal, local)) {
-    applyMockSyncSnapshotToWorkspace(workspaceId, nextLocal);
+  if (reloaded) {
+    applyMockSyncSnapshotToWorkspace(params.workspaceId, nextLocal);
   }
+
   const now = new Date().toISOString();
+  const prev = mockState.gitSyncBindings[params.workspaceId];
   mockState.gitSyncDiskSnapshots[trimmed] = structuredClone(nextRemote);
-  mockState.gitSyncBindings[workspaceId] = {
+  mockState.gitSyncBindings[params.workspaceId] = {
     sync_dir: trimmed,
-    auto_sync: autoSync,
+    enabled: true,
+    remote_url: cleanRemote ?? prev?.remote_url ?? null,
+    branch: cleanBranch ?? prev?.branch ?? "main",
+    auto_sync: params.autoSync,
+    auto_push: prev?.auto_push ?? false,
+    auto_push_delay_secs: prev?.auto_push_delay_secs ?? 15,
+    auto_fetch: prev?.auto_fetch ?? false,
+    auto_fetch_interval_mins: prev?.auto_fetch_interval_mins ?? 5,
+    fetch_snooze_mins: prev?.fetch_snooze_mins ?? 30,
+    is_pushing: false,
+    auth_username: params.username?.trim() || prev?.auth_username || null,
+    auth_password: params.password || prev?.auth_password || null,
     last_synced_at: now,
+    last_fetched_at: prev?.last_fetched_at ?? null,
     base: structuredClone(nextBase),
     last_error: null,
+    last_fetch_error: null,
+    remote_update: null,
   };
-  mockState.gitSyncConflicts[workspaceId] = conflicts;
-  if (!mockState.gitSyncRepos[workspaceId]) {
-    mockState.gitSyncRepos[workspaceId] = {
-      git_available: true,
-      is_git_repo: true,
-      branch: "main",
-      ahead: 0,
-      behind: 0,
-      has_remote: true,
-      dirty_files: [],
-    };
-  }
+  mockState.gitSyncConflicts[params.workspaceId] = conflicts;
+  const shouldBeRepo =
+    params.initGit ||
+    params.migrationMode === "clone-repo" ||
+    Boolean(cleanRemote) ||
+    Boolean(mockState.gitSyncRepos[params.workspaceId]?.is_git_repo);
+  mockState.gitSyncRepos[params.workspaceId] = {
+    git_available: true,
+    git_version: "git version 2.43.0",
+    is_git_repo: shouldBeRepo,
+    branch: shouldBeRepo ? cleanBranch ?? "main" : null,
+    remote_url: cleanRemote ?? prev?.remote_url ?? null,
+    ahead: 0,
+    behind: 0,
+    has_remote: Boolean(cleanRemote ?? prev?.remote_url),
+    changed_files: 0,
+    dirty_files: [],
+  };
 
   return {
-    workspace_id: workspaceId,
-    pulled_count: pulledCount,
-    pushed_count: pushedCount,
-    conflicts: structuredClone(conflicts),
-    synced_at: now,
+    status: buildMockSyncStatus(params.workspaceId),
+    message,
+    workspace_reloaded: reloaded,
+    report: {
+      workspace_id: params.workspaceId,
+      pulled_count: pulledCount,
+      pushed_count: pushedCount,
+      conflicts: structuredClone(conflicts),
+      synced_at: now,
+    },
   };
+}
+
+export async function disableGitSync(workspaceId: string): Promise<GitSyncStatus> {
+  if (isTauriRuntime()) {
+    return callTauri<GitSyncStatus>("disable_git_sync", {
+      workspace_id: workspaceId,
+    });
+  }
+  const binding = mockState.gitSyncBindings[workspaceId];
+  if (binding) {
+    binding.enabled = false;
+    binding.remote_update = null;
+    binding.last_error = null;
+  }
+  mockState.gitSyncConflicts[workspaceId] = [];
+  return buildMockSyncStatus(workspaceId);
+}
+
+export async function saveGitCredentials(params: {
+  workspaceId: string;
+  username: string | null;
+  password: string | null;
+  clear: boolean;
+}): Promise<GitSyncStatus> {
+  if (isTauriRuntime()) {
+    return callTauri<GitSyncStatus>("save_git_credentials", {
+      workspace_id: params.workspaceId,
+      username: params.username,
+      password: params.password,
+      clear: params.clear,
+    });
+  }
+  let binding = mockState.gitSyncBindings[params.workspaceId];
+  if (params.clear) {
+    if (binding) {
+      binding.auth_username = null;
+      binding.auth_password = null;
+    }
+    return buildMockSyncStatus(params.workspaceId);
+  }
+  if (!params.password && !binding?.auth_password) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message:
+        "Enter a Personal Access Token or Password to save HTTPS credentials.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  if (!binding) {
+    binding = {
+      sync_dir: "",
+      enabled: false,
+      remote_url: null,
+      branch: null,
+      auto_sync: true,
+      auto_push: false,
+      auto_push_delay_secs: 15,
+      auto_fetch: false,
+      auto_fetch_interval_mins: 5,
+      fetch_snooze_mins: 30,
+      is_pushing: false,
+      auth_username: null,
+      auth_password: null,
+      last_synced_at: null,
+      last_fetched_at: null,
+      base: {
+        workspace_name: "",
+        folders: {},
+        connections: {},
+        saved_queries: {},
+      },
+      last_error: null,
+      last_fetch_error: null,
+      remote_update: null,
+    };
+    mockState.gitSyncBindings[params.workspaceId] = binding;
+  }
+  if (params.username?.trim()) {
+    binding.auth_username = params.username.trim();
+  }
+  if (params.password) {
+    binding.auth_password = params.password;
+  }
+  return buildMockSyncStatus(params.workspaceId);
+}
+
+export async function updateGitSyncOptions(params: {
+  workspaceId: string;
+  autoSync: boolean;
+  autoPush: boolean;
+  autoPushDelaySecs: number;
+  autoFetch: boolean;
+  autoFetchIntervalMins: number;
+  fetchSnoozeMins: number;
+}): Promise<GitSyncStatus> {
+  if (isTauriRuntime()) {
+    return callTauri<GitSyncStatus>("update_git_sync_options", {
+      workspace_id: params.workspaceId,
+      auto_sync: params.autoSync,
+      auto_push: params.autoPush,
+      auto_push_delay_secs: params.autoPushDelaySecs,
+      auto_fetch: params.autoFetch,
+      auto_fetch_interval_mins: params.autoFetchIntervalMins,
+      fetch_snooze_mins: params.fetchSnoozeMins,
+    });
+  }
+  let binding = mockState.gitSyncBindings[params.workspaceId];
+  if (!binding) {
+    binding = {
+      sync_dir: "",
+      enabled: false,
+      remote_url: null,
+      branch: null,
+      auto_sync: params.autoSync,
+      auto_push: params.autoPush,
+      auto_push_delay_secs: params.autoPushDelaySecs,
+      auto_fetch: params.autoFetch,
+      auto_fetch_interval_mins: params.autoFetchIntervalMins,
+      fetch_snooze_mins: params.fetchSnoozeMins,
+      is_pushing: false,
+      auth_username: null,
+      auth_password: null,
+      last_synced_at: null,
+      last_fetched_at: null,
+      base: {
+        workspace_name: "",
+        folders: {},
+        connections: {},
+        saved_queries: {},
+      },
+      last_error: null,
+      last_fetch_error: null,
+      remote_update: null,
+    };
+    mockState.gitSyncBindings[params.workspaceId] = binding;
+  } else {
+    binding.auto_sync = params.autoSync;
+    binding.auto_push = params.autoPush;
+    binding.auto_push_delay_secs = Math.min(
+      300,
+      Math.max(5, Math.round(params.autoPushDelaySecs)),
+    );
+    binding.auto_fetch = params.autoFetch;
+    binding.auto_fetch_interval_mins = Math.min(
+      240,
+      Math.max(1, Math.round(params.autoFetchIntervalMins)),
+    );
+    binding.fetch_snooze_mins = Math.min(
+      240,
+      Math.max(5, Math.round(params.fetchSnoozeMins)),
+    );
+  }
+  return buildMockSyncStatus(params.workspaceId);
+}
+
+export async function syncGitWorkspaceDirection(
+  workspaceId: string,
+  direction: "to-disk" | "from-disk" | "merge",
+): Promise<GitSyncActionResult> {
+  if (isTauriRuntime()) {
+    return callTauri<GitSyncActionResult>("sync_git_workspace_direction", {
+      workspace_id: workspaceId,
+      direction,
+    });
+  }
+  const binding = mockState.gitSyncBindings[workspaceId];
+  if (!binding || !binding.sync_dir) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "No Git sync workspace folder configured.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  if (direction === "to-disk") {
+    const local = snapshotFromMockWorkspace(workspaceId);
+    mockState.gitSyncDiskSnapshots[binding.sync_dir] = structuredClone(local);
+    binding.base = structuredClone(local);
+    binding.last_synced_at = new Date().toISOString();
+    mockState.gitSyncConflicts[workspaceId] = [];
+    const pushedCount =
+      1 +
+      Object.keys(local.folders).length +
+      Object.keys(local.connections).length +
+      Object.keys(local.saved_queries).length;
+    return {
+      status: buildMockSyncStatus(workspaceId),
+      message: `Exported workspace files to '${binding.sync_dir}'.`,
+      workspace_reloaded: false,
+      report: {
+        workspace_id: workspaceId,
+        pulled_count: 0,
+        pushed_count: pushedCount,
+        conflicts: [],
+        synced_at: binding.last_synced_at,
+      },
+    };
+  }
+  if (direction === "from-disk") {
+    const disk = mockState.gitSyncDiskSnapshots[binding.sync_dir];
+    if (!disk) {
+      throw new RiftIpcError({
+        code: "VALIDATION_ERROR",
+        message: `No RiftDB workspace.json found in '${binding.sync_dir}'.`,
+        retryable: false,
+        statement_hash: null,
+      });
+    }
+    const local = snapshotFromMockWorkspace(workspaceId);
+    const reloaded = !stableEquals(disk, local);
+    if (reloaded) {
+      applyMockSyncSnapshotToWorkspace(workspaceId, disk);
+    }
+    binding.base = structuredClone(disk);
+    binding.last_synced_at = new Date().toISOString();
+    mockState.gitSyncConflicts[workspaceId] = [];
+    const pulledCount =
+      1 +
+      Object.keys(disk.folders).length +
+      Object.keys(disk.connections).length +
+      Object.keys(disk.saved_queries).length;
+    return {
+      status: buildMockSyncStatus(workspaceId),
+      message: `Reloaded workspace files from '${binding.sync_dir}'.`,
+      workspace_reloaded: reloaded,
+      report: {
+        workspace_id: workspaceId,
+        pulled_count: pulledCount,
+        pushed_count: 0,
+        conflicts: [],
+        synced_at: binding.last_synced_at,
+      },
+    };
+  }
+  const report = runMockSync(workspaceId);
+  return {
+    status: buildMockSyncStatus(workspaceId),
+    message:
+      report.conflicts.length === 0
+        ? `Merged workspace (pulled ${report.pulled_count}, pushed ${report.pushed_count}).`
+        : `${report.conflicts.length} conflict(s) require resolution.`,
+    workspace_reloaded: report.pulled_count > 0,
+    report,
+  };
+}
+
+export async function gitInitWorkspace(params: {
+  workspaceId: string;
+  folderPath: string | null;
+  remoteUrl: string | null;
+  branch: string | null;
+}): Promise<GitSyncActionResult> {
+  if (isTauriRuntime()) {
+    return callTauri<GitSyncActionResult>("git_init_workspace", {
+      workspace_id: params.workspaceId,
+      folder_path: params.folderPath,
+      remote_url: params.remoteUrl,
+      branch: params.branch,
+    });
+  }
+  const existing = mockState.gitSyncBindings[params.workspaceId];
+  const resolvedFolder =
+    params.folderPath?.trim() || existing?.sync_dir || "";
+  if (!resolvedFolder) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "Select a workspace folder before initializing Git.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  const branch = params.branch?.trim() || existing?.branch || "main";
+  const remoteUrl = params.remoteUrl?.trim() || existing?.remote_url || null;
+  if (existing) {
+    existing.sync_dir = resolvedFolder;
+    existing.branch = branch;
+    existing.remote_url = remoteUrl;
+  }
+  mockState.gitSyncRepos[params.workspaceId] = {
+    git_available: true,
+    git_version: "git version 2.43.0",
+    is_git_repo: true,
+    branch,
+    remote_url: remoteUrl,
+    ahead: 0,
+    behind: 0,
+    has_remote: Boolean(remoteUrl),
+    changed_files: 0,
+    dirty_files: [],
+  };
+  return {
+    status: buildMockSyncStatus(params.workspaceId),
+    message: `Initialized Git repository in '${resolvedFolder}'.`,
+    workspace_reloaded: false,
+    report: null,
+  };
+}
+
+export async function gitFetchWorkspace(
+  workspaceId: string,
+): Promise<GitSyncActionResult> {
+  if (isTauriRuntime()) {
+    return callTauri<GitSyncActionResult>("git_fetch_workspace", {
+      workspace_id: workspaceId,
+    });
+  }
+  const binding = mockState.gitSyncBindings[workspaceId];
+  if (!binding) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "No Git sync workspace folder configured.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  binding.last_fetched_at = new Date().toISOString();
+  binding.last_fetch_error = null;
+  const info = binding.remote_update;
+  return {
+    status: buildMockSyncStatus(workspaceId),
+    message: info
+      ? `Found ${info.behind} new commit${info.behind === 1 ? "" : "s"} on origin/${info.branch}.`
+      : "Up to date with origin.",
+    workspace_reloaded: false,
+    report: null,
+  };
+}
+
+export async function gitPullWorkspace(
+  workspaceId: string,
+  rebase = false,
+): Promise<GitSyncActionResult> {
+  if (isTauriRuntime()) {
+    return callTauri<GitSyncActionResult>("git_pull_workspace", {
+      workspace_id: workspaceId,
+      rebase,
+    });
+  }
+  const binding = mockState.gitSyncBindings[workspaceId];
+  if (!binding) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "No Git sync workspace folder configured.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  const report = runMockSync(workspaceId);
+  binding.remote_update = null;
+  binding.last_fetched_at = new Date().toISOString();
+  binding.last_fetch_error = null;
+  const repo = mockState.gitSyncRepos[workspaceId];
+  if (repo) {
+    repo.behind = 0;
+    if (rebase) {
+      repo.ahead = 0;
+      repo.changed_files = 0;
+      repo.dirty_files = [];
+    }
+  }
+  return {
+    status: buildMockSyncStatus(workspaceId),
+    message: rebase
+      ? "Pulled and rebased latest changes from origin."
+      : "Pulled latest changes from origin.",
+    workspace_reloaded: report.pulled_count > 0,
+    report,
+  };
+}
+
+export async function gitCommitPushWorkspace(
+  workspaceId: string,
+  message: string,
+  push: boolean,
+): Promise<GitSyncActionResult> {
+  if (isTauriRuntime()) {
+    return callTauri<GitSyncActionResult>("git_commit_push_workspace", {
+      workspace_id: workspaceId,
+      message,
+      push,
+    });
+  }
+  const binding = mockState.gitSyncBindings[workspaceId];
+  if (!binding) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "No Git sync workspace folder configured.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  if (binding.enabled) {
+    const local = snapshotFromMockWorkspace(workspaceId);
+    mockState.gitSyncDiskSnapshots[binding.sync_dir] = structuredClone(local);
+    binding.base = structuredClone(local);
+    binding.last_synced_at = new Date().toISOString();
+  }
+  const commitMsg = message.trim() || "chore(riftdb): sync workspace";
+  const repo = mockState.gitSyncRepos[workspaceId];
+  if (repo) {
+    repo.changed_files = 0;
+    repo.dirty_files = [];
+    repo.ahead = push ? 0 : repo.ahead + 1;
+    if (push) {
+      repo.behind = 0;
+    }
+  }
+  if (push) {
+    binding.remote_update = null;
+  }
+  return {
+    status: buildMockSyncStatus(workspaceId),
+    message: push
+      ? `Committed changes: "${commitMsg}". Pushed to origin.`
+      : `Committed changes: "${commitMsg}".`,
+    workspace_reloaded: false,
+    report: null,
+  };
+}
+
+export async function bindWorkspaceGitSync(
+  workspaceId: string,
+  syncDir: string,
+  autoSync: boolean,
+  strategy: GitSyncInitialStrategy,
+): Promise<GitSyncReport> {
+  if (isTauriRuntime()) {
+    return callTauri<GitSyncReport>("bind_workspace_git_sync", {
+      workspace_id: workspaceId,
+      sync_dir: syncDir,
+      auto_sync: autoSync,
+      strategy,
+    });
+  }
+  const mode: GitSyncMigrationMode =
+    strategy === "pull_disk"
+      ? "import-from-folder"
+      : strategy === "push_local"
+        ? "migrate-to-folder"
+        : "merge";
+  const res = await configureGitSync({
+    workspaceId,
+    folderPath: syncDir,
+    remoteUrl: null,
+    branch: null,
+    migrationMode: mode,
+    initGit: true,
+    autoSync,
+    username: null,
+    password: null,
+  });
+  return (
+    res.report ?? {
+      workspace_id: workspaceId,
+      pulled_count: 0,
+      pushed_count: 0,
+      conflicts: [],
+      synced_at: new Date().toISOString(),
+    }
+  );
 }
 
 export async function unbindWorkspaceGitSync(
@@ -4252,11 +4965,14 @@ export async function gitSyncRepoStatus(
   return structuredClone(
     mockState.gitSyncRepos[workspaceId] ?? {
       git_available: true,
+      git_version: "git version 2.43.0",
       is_git_repo: true,
       branch: "main",
+      remote_url: null,
       ahead: 0,
       behind: 0,
-      has_remote: true,
+      has_remote: false,
+      changed_files: 0,
       dirty_files: [],
     },
   );
@@ -4272,11 +4988,14 @@ export async function gitSyncInitRepo(
   }
   const status: GitRepoStatus = {
     git_available: true,
+    git_version: "git version 2.43.0",
     is_git_repo: true,
     branch: "main",
+    remote_url: null,
     ahead: 0,
     behind: 0,
     has_remote: false,
+    changed_files: 1,
     dirty_files: [{ status: "??", path: "workspace.json" }],
   };
   mockState.gitSyncRepos[workspaceId] = status;
@@ -4305,6 +5024,7 @@ export async function gitSyncCommit(
   mockState.gitSyncRepos[workspaceId] = {
     ...repo,
     ahead: repo.ahead + 1,
+    changed_files: 0,
     dirty_files: [],
   };
   return { ok: true, summary: `[main] ${message.trim()}` };
@@ -4352,5 +5072,32 @@ export async function onGitSyncChanged(
   mockGitSyncListeners.add(handler);
   return () => {
     mockGitSyncListeners.delete(handler);
+  };
+}
+
+export async function onGitSyncStatus(
+  handler: (status: GitSyncStatus) => void,
+): Promise<UnlistenFn> {
+  if (isTauriRuntime()) {
+    return listenToEvent<GitSyncStatus>("riftdb://git-sync-status", handler);
+  }
+  mockGitSyncStatusListeners.add(handler);
+  return () => {
+    mockGitSyncStatusListeners.delete(handler);
+  };
+}
+
+export async function onGitRemoteUpdates(
+  handler: (event: GitRemoteUpdateEvent) => void,
+): Promise<UnlistenFn> {
+  if (isTauriRuntime()) {
+    return listenToEvent<GitRemoteUpdateEvent>(
+      "riftdb://git-remote-updates",
+      handler,
+    );
+  }
+  mockGitRemoteUpdatesListeners.add(handler);
+  return () => {
+    mockGitRemoteUpdatesListeners.delete(handler);
   };
 }

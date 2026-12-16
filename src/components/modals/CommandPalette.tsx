@@ -18,6 +18,7 @@ export interface CommandPaletteProps {
   onOpenChange: (open: boolean) => void;
   onOpenSettings: () => void;
   onOpenWorkspacePortability?: () => void;
+  onOpenGitSync?: () => void;
   onNewConnection: () => void;
 }
 
@@ -26,6 +27,7 @@ export function CommandPalette({
   onOpenChange,
   onOpenSettings,
   onOpenWorkspacePortability,
+  onOpenGitSync,
   onNewConnection,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
@@ -82,11 +84,15 @@ export function CommandPalette({
               label: "Export / Import Workspace JSON",
               onSelect: () => onOpenWorkspacePortability(),
             },
+          ]
+        : []),
+      ...(onOpenGitSync
+        ? [
             {
               id: "action.workspace-git-sync",
               group: "Actions" as const,
               label: "Workspace Git Sync",
-              onSelect: () => onOpenWorkspacePortability(),
+              onSelect: () => onOpenGitSync(),
             },
           ]
         : []),
@@ -122,6 +128,7 @@ export function CommandPalette({
     toggleTheme,
     onOpenSettings,
     onOpenWorkspacePortability,
+    onOpenGitSync,
     onNewConnection,
   ]);
 
@@ -178,7 +185,7 @@ export function CommandPalette({
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/55 backdrop-blur-[1px] overscroll-contain" />
         <Dialog.Content
           aria-label="Command Palette"
-          className="fixed top-[16%] left-1/2 z-50 w-[560px] max-w-[calc(100vw-2rem)] -translate-x-1/2 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl overscroll-contain"
+          className="fixed inset-x-0 top-[16%] z-50 mx-auto w-[560px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl overscroll-contain"
         >
           <Dialog.Title className="sr-only">Command Palette</Dialog.Title>
           <Dialog.Description className="sr-only">

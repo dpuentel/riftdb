@@ -6,6 +6,7 @@ import {
   Download,
   ExternalLink,
   FileUp,
+  FolderGit2,
   FolderOpen,
   Gauge,
   Keyboard,
@@ -49,6 +50,7 @@ import {
   MAX_UI_FONT_SIZE,
   MIN_CODE_FONT_SIZE,
   MIN_UI_FONT_SIZE,
+  useGitSyncStore,
   useSettingsStore,
   useTabsStore,
   useToastStore,
@@ -56,13 +58,14 @@ import {
   useWorkspaceStore,
   type ThemePreference,
 } from "@/stores";
-import type { StorageInfo } from "@/types";
+import type { GitRemoteUpdateInfo, StorageInfo } from "@/types";
 
 export type SettingsTab =
   | "appearance"
   | "execution"
   | "shortcuts"
   | "data"
+  | "git-sync"
   | "workspaces"
   | "updates";
 
@@ -71,6 +74,7 @@ type NormalizedSettingsTab =
   | "execution"
   | "shortcuts"
   | "data"
+  | "git-sync"
   | "updates";
 
 function normalizeTab(tab: SettingsTab): NormalizedSettingsTab {
@@ -88,6 +92,10 @@ export interface SettingsModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initialTab?: SettingsTab;
+  onRemoteUpdateFound?: (
+    workspaceId: string,
+    info: GitRemoteUpdateInfo,
+  ) => void;
 }
 
 const UI_FONT_PRESETS = [
@@ -101,6 +109,7 @@ export function SettingsModal({
   open,
   onOpenChange,
   initialTab = "appearance",
+  onRemoteUpdateFound,
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<NormalizedSettingsTab>(() =>
     normalizeTab(initialTab),
@@ -148,6 +157,9 @@ export function SettingsModal({
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
   const hydrateWorkspace = useWorkspaceStore((s) => s.hydrateWorkspace);
   const importWorkspace = useWorkspaceStore((s) => s.importWorkspace);
+  const gitSyncStatus = useGitSyncStore((s) =>
+    activeWorkspaceId ? s.statusByWorkspace[activeWorkspaceId] : undefined,
+  );
 
   const [exportWorkspaceId, setExportWorkspaceId] = useState<string>("");
   const [importMode, setImportMode] = useState<"new" | "merge">("new");
@@ -524,6 +536,30 @@ export function SettingsModal({
           >
             <Database className="h-3.5 w-3.5" />
             <span>Data</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("git-sync")}
+            className={`relative inline-flex h-8 cursor-pointer items-center gap-1.5 px-2 text-xs font-medium transition-colors select-none after:absolute after:inset-x-1 after:bottom-0 after:h-[2px] after:rounded-full ${
+              activeTab === "git-sync"
+                ? "text-[var(--text-primary)] after:bg-[var(--accent)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] after:bg-transparent"
+            }`}
+          >
+            <FolderGit2 className="h-3.5 w-3.5" />
+            <span>Git Sync</span>
+            {(Boolean(gitSyncStatus?.remote_update) ||
+              (gitSyncStatus?.conflicts.length ?? 0) > 0) && (
+              <span
+                aria-hidden="true"
+                className={`h-1.5 w-1.5 rounded-full ${
+                  (gitSyncStatus?.conflicts.length ?? 0) > 0
+                    ? "bg-[var(--status-warning)]"
+                    : "bg-[var(--accent)]"
+                }`}
+              />
+            )}
           </button>
 
           <button
@@ -963,8 +999,6 @@ export function SettingsModal({
               </div>
             </div>
 
-            <GitSyncPanel />
-
             <div className="flex items-start gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2.5 text-[0.6875rem] text-[var(--text-secondary)]">
               <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />
               <span>
@@ -1104,6 +1138,10 @@ export function SettingsModal({
               </div>
             </div>
           </div>
+        )}
+
+        {activeTab === "git-sync" && (
+          <GitSyncPanel onRemoteUpdateFound={onRemoteUpdateFound} />
         )}
 
         {activeTab === "updates" && (
