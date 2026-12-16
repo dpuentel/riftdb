@@ -9,6 +9,7 @@ import {
   Key,
   Layers,
   Lock,
+  Network,
   Pencil,
   Plus,
   Search,
@@ -64,6 +65,11 @@ function SchemaTreeBranch({
   const toggleNodeExpanded = useWorkspaceStore((s) => s.toggleNodeExpanded);
   const defaultExplorerLimit = useSettingsStore((s) => s.defaultExplorerLimit);
   const openTableTab = useTabsStore((s) => s.openTableTab);
+  const openErDiagramTab = useTabsStore((s) => s.openErDiagramTab);
+  const isSqlConnection =
+    connection.engine === "postgres" ||
+    connection.engine === "mysql" ||
+    connection.engine === "mariadb";
 
   if (!nodes || nodes.length === 0) return null;
 
@@ -128,6 +134,23 @@ function SchemaTreeBranch({
                   </span>
                 )}
               </button>
+
+              {isSqlConnection &&
+                (node.kind === "schema" || node.kind === "database") && (
+                  <Tooltip content="Open ER Diagram">
+                    <button
+                      type="button"
+                      aria-label={`Open ER diagram for ${node.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openErDiagramTab(connection, node.name);
+                      }}
+                      className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--text-muted)] opacity-0 group-hover:opacity-100 hover:bg-[var(--bg-surface)] hover:text-[var(--accent)] focus:opacity-100 cursor-pointer"
+                    >
+                      <Network className="h-3 w-3" />
+                    </button>
+                  </Tooltip>
+                )}
 
               {isTableLike && (
                 <Tooltip content="Structure & DDL">

@@ -36,6 +36,7 @@ import {
   ResultsPane,
   StructureView,
 } from "@/components/results";
+import { ErDiagramView, SchemaDiffView } from "@/components/schema-tools";
 import { StagingDrawer } from "@/components/staging";
 import { EngineBadge, EnvBadge } from "@/components/ui/Badges";
 import { Button } from "@/components/ui/Button";
@@ -294,6 +295,32 @@ export function WorkspacePane() {
           <Plus className="h-3.5 w-3.5" />
           New Query Tab
         </Button>
+      </main>
+    );
+  }
+
+  if (activeTab.kind === "schema_diff") {
+    return (
+      <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)]">
+        <SchemaDiffView
+          tabId={activeTab.id}
+          initialSourceConnectionId={activeTab.connectionId}
+          initialSourceSchemaName={activeTab.schemaName}
+          initialTargetConnectionId={activeTab.diffTargetConnectionId}
+          initialTargetSchemaName={activeTab.diffTargetSchemaName}
+        />
+      </main>
+    );
+  }
+
+  if (activeTab.kind === "er_diagram") {
+    return (
+      <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)]">
+        <ErDiagramView
+          tabId={activeTab.id}
+          initialConnectionId={activeTab.connectionId}
+          initialSchemaName={activeTab.schemaName}
+        />
       </main>
     );
   }

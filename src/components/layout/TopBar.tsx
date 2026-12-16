@@ -3,7 +3,9 @@ import {
   ChevronDown,
   Command,
   Copy,
+  GitCompareArrows,
   Moon,
+  Network,
   PanelLeft,
   Plus,
   Settings,
@@ -46,6 +48,8 @@ export function TopBar({
   const closeOtherTabs = useTabsStore((s) => s.closeOtherTabs);
   const duplicateTab = useTabsStore((s) => s.duplicateTab);
   const openNewQueryTab = useTabsStore((s) => s.openNewQueryTab);
+  const openSchemaDiffTab = useTabsStore((s) => s.openSchemaDiffTab);
+  const openErDiagramTab = useTabsStore((s) => s.openErDiagramTab);
   const reorderTabs = useTabsStore((s) => s.reorderTabs);
 
   const resolvedTheme = useSettingsStore((s) => s.resolvedTheme);
@@ -184,8 +188,16 @@ export function TopBar({
         {tabs.map((tab, index) => {
           const isActive = tab.id === activeTabId;
           const engineMeta = tab.engine ? ENGINE_META[tab.engine] : null;
-          const engineColor = engineMeta?.colorVar ?? "var(--text-muted)";
-          const engineLabel = engineMeta?.code ?? "SQL";
+          const engineColor =
+            tab.kind === "schema_diff" || tab.kind === "er_diagram"
+              ? "var(--accent)"
+              : (engineMeta?.colorVar ?? "var(--text-muted)");
+          const engineLabel =
+            tab.kind === "schema_diff"
+              ? "DIFF"
+              : tab.kind === "er_diagram"
+                ? "ER"
+                : (engineMeta?.code ?? "SQL");
           const showEnvStripe =
             tab.environment === "prod" || tab.environment === "staging";
           const envColor = tab.environment
@@ -296,8 +308,69 @@ export function TopBar({
         </Tooltip>
       </nav>
 
-      {/* Right: Command Palette, Theme Toggle, Settings */}
+      {/* Right: Schema Tools, Command Palette, Theme Toggle, Settings */}
       <div className="flex shrink-0 items-center gap-1">
+        <Tooltip content="Compare SQL Schemas (Schema Diff)">
+          <Button
+            variant="ghost"
+            size="xs"
+            aria-label="Open Schema Diff"
+            onClick={() => {
+              const sqlConns = connections.filter(
+                (c) =>
+                  c.engine === "postgres" ||
+                  c.engine === "mysql" ||
+                  c.engine === "mariadb",
+              );
+              const activeTab = tabs.find((t) => t.id === activeTabId);
+              const src =
+                sqlConns.find((c) => c.id === activeTab?.connectionId) ??
+                sqlConns[0] ??
+                null;
+              const tgt =
+                sqlConns.find((c) => c.id !== src?.id) ?? src ?? null;
+              openSchemaDiffTab(src, tgt);
+            }}
+          >
+            <GitCompareArrows className="h-3.5 w-3.5 text-[var(--accent)]" />
+            <span className="hidden lg:inline">Diff</span>
+          </Button>
+        </Tooltip>
+
+        <Tooltip content="Generate ER Diagram for Active SQL Schema">
+          <Button
+            variant="ghost"
+            size="xs"
+            aria-label="Open ER Diagram"
+            onClick={() => {
+              const sqlConns = connections.filter(
+                (c) =>
+                  c.engine === "postgres" ||
+                  c.engine === "mysql" ||
+                  c.engine === "mariadb",
+              );
+              const activeTab = tabs.find((t) => t.id === activeTabId);
+              const conn =
+                sqlConns.find((c) => c.id === activeTab?.connectionId) ??
+                sqlConns[0] ??
+                null;
+              if (conn) {
+                openErDiagramTab(conn);
+              } else {
+                pushToast({
+                  variant: "info",
+                  title: "No SQL connection available",
+                  description:
+                    "Create a PostgreSQL, MySQL, or MariaDB connection first.",
+                });
+              }
+            }}
+          >
+            <Network className="h-3.5 w-3.5 text-[var(--accent)]" />
+            <span className="hidden lg:inline">ER</span>
+          </Button>
+        </Tooltip>
+
         <Tooltip content="Command Palette" shortcutAction="palette.open">
           <Button
             variant="default"

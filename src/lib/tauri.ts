@@ -7,15 +7,21 @@ import type {
   AppUpdateInfo,
   AppUpdateProgress,
   CellValue,
+  ColumnDiff,
+  ColumnMeta,
   ConnectionFolder,
   ConnectionProfile,
+  DiffStatus,
   EngineKind,
+  ErCardinality,
+  ErRelationship,
   ExplainPlanResponse,
   ExplainRequest,
   ExportProgressEvent,
   ExportRequest,
   ExportSummary,
   FolderInspection,
+  ForeignKeyDiff,
   GitRemoteUpdateEvent,
   GitRemoteUpdateInfo,
   GitRepoStatus,
@@ -38,6 +44,7 @@ import type {
   ImportRequest,
   ImportSourceColumn,
   ImportSummary,
+  IndexDiff,
   InferredColumnType,
   QueryExecutionRequest,
   SqlPreviewStatement,
@@ -51,11 +58,16 @@ import type {
   RiftErrorPayload,
   SaveConnectionPayload,
   SavedQuery,
+  SchemaDiffRequest,
+  SchemaDiffResult,
+  SchemaDiffSummary,
+  SchemaGraph,
   SchemaNode,
   SecretStoreStatus,
   ServerInfo,
   StagingOperation,
   StorageInfo,
+  TableDiff,
   TablePageRequest,
   TableStructure,
   Workspace,
@@ -196,6 +208,7 @@ interface MockState {
   cancelledExportIds: Set<string>;
   cancelledImportIds: Set<string>;
   importFiles: Record<string, string>;
+  schemaGraphs: Record<string, SchemaGraph>;
   redisKeysByDb: Record<number, Record<string, RedisKeyInspection>>;
   storage: StorageInfo;
   vault: {
@@ -610,6 +623,7 @@ function createInitialMockState(): MockState {
       "/tmp/sample-dump.sql":
         "INSERT INTO public.users (id, email) VALUES (1, 'alice@riftdb.dev');\nINSERT INTO public.users (id, email) VALUES (2, 'bob@riftdb.dev');\n",
     },
+    schemaGraphs: createInitialMockSchemaGraphs(),
     redisKeysByDb: createInitialRedisDb(),
     storage: {
       currentDataDir: "~/.local/share/com.riftdb.app",
@@ -649,6 +663,333 @@ export function __resetMockBackend(): void {
 
 export function __seedMockImportFile(filePath: string, content: string): void {
   mockState.importFiles[filePath] = content;
+}
+
+export function __seedMockSchemaGraph(
+  connectionId: string,
+  schemaName: string,
+  graph: SchemaGraph,
+): void {
+  mockState.schemaGraphs[`${connectionId}::${schemaName.toLowerCase()}`] =
+    structuredClone(graph);
+}
+
+function makeMockColumn(
+  name: string,
+  dataType: string,
+  opts?: {
+    nullable?: boolean;
+    pk?: boolean;
+    fk?: boolean;
+    defaultValue?: string | null;
+  },
+): ColumnMeta {
+  return {
+    name,
+    data_type: dataType,
+    nullable: opts?.nullable ?? false,
+    is_primary_key: opts?.pk ?? false,
+    is_foreign_key: opts?.fk ?? false,
+    default_value: opts?.defaultValue ?? null,
+  };
+}
+
+function buildMockErRelationships(
+  schemaName: string,
+  tables: TableStructure[],
+): ErRelationship[] {
+  const out: ErRelationship[] = [];
+  for (const tbl of tables) {
+    const pkCols = new Set(
+      tbl.columns
+        .filter((c) => c.is_primary_key)
+        .map((c) => c.name.toLowerCase()),
+    );
+    const uniqueSets = tbl.indexes
+      .filter((i) => i.unique)
+      .map((i) => new Set(i.columns.map((c) => c.toLowerCase())));
+
+    for (const fk of tbl.foreign_keys) {
+      const fkSet = new Set(fk.columns.map((c) => c.toLowerCase()));
+      const sameSet = (a: Set<string>, b: Set<string>) =>
+        a.size === b.size && a.size > 0 && [...a].every((v) => b.has(v));
+      const isOneToOne =
+        sameSet(fkSet, pkCols) || uniqueSets.some((u) => sameSet(fkSet, u));
+      const prefix = `${schemaName.toLowerCase()}.`;
+      const refLower = fk.referenced_table.toLowerCase();
+      const toTable = refLower.startsWith(prefix)
+        ? fk.referenced_table.slice(prefix.length)
+        : fk.referenced_table;
+      out.push({
+        id: `${tbl.name}::${fk.name}::${toTable}`,
+        constraint_name: fk.name,
+        from_table: tbl.name,
+        from_columns: fk.columns,
+        to_table: toTable,
+        to_columns: fk.referenced_columns,
+        cardinality: (isOneToOne ? "one_to_one" : "many_to_one") as ErCardinality,
+        on_delete: fk.on_delete,
+        on_update: fk.on_update,
+      });
+    }
+  }
+  return out;
+}
+
+function createInitialMockSchemaGraphs(): Record<string, SchemaGraph> {
+  const pgTables: TableStructure[] = [
+    {
+      object_id: "table:public.organizations",
+      name: "organizations",
+      schema: "public",
+      columns: [
+        makeMockColumn("id", "bigint", { pk: true }),
+        makeMockColumn("slug", "character varying(80)"),
+        makeMockColumn("plan", "text", { defaultValue: "'starter'::text" }),
+      ],
+      indexes: [
+        { name: "organizations_pkey", columns: ["id"], unique: true, is_primary: true, method: "btree" },
+        { name: "idx_orgs_slug", columns: ["slug"], unique: true, is_primary: false, method: "btree" },
+      ],
+      foreign_keys: [],
+      ddl: 'CREATE TABLE "public"."organizations" (\n  "id" bigint NOT NULL,\n  "slug" character varying(80) NOT NULL,\n  PRIMARY KEY ("id")\n);',
+      row_count_estimate: 120,
+    },
+    {
+      object_id: "table:public.users",
+      name: "users",
+      schema: "public",
+      columns: [
+        makeMockColumn("id", "bigint", { pk: true }),
+        makeMockColumn("org_id", "bigint", { fk: true }),
+        makeMockColumn("email", "character varying(320)"),
+        makeMockColumn("role", "text", { defaultValue: "'member'::text" }),
+        makeMockColumn("bio", "text", { nullable: true }),
+      ],
+      indexes: [
+        { name: "users_pkey", columns: ["id"], unique: true, is_primary: true, method: "btree" },
+        { name: "idx_users_email", columns: ["email"], unique: true, is_primary: false, method: "btree" },
+      ],
+      foreign_keys: [
+        {
+          name: "fk_users_org",
+          columns: ["org_id"],
+          referenced_table: "public.organizations",
+          referenced_columns: ["id"],
+          on_delete: "CASCADE",
+          on_update: null,
+        },
+      ],
+      ddl: 'CREATE TABLE "public"."users" (\n  "id" bigint NOT NULL,\n  "org_id" bigint NOT NULL,\n  "email" character varying(320) NOT NULL,\n  PRIMARY KEY ("id")\n);',
+      row_count_estimate: 1840,
+    },
+    {
+      object_id: "table:public.user_profiles",
+      name: "user_profiles",
+      schema: "public",
+      columns: [
+        makeMockColumn("user_id", "bigint", { pk: true, fk: true }),
+        makeMockColumn("avatar_url", "text", { nullable: true }),
+      ],
+      indexes: [
+        { name: "user_profiles_pkey", columns: ["user_id"], unique: true, is_primary: true, method: "btree" },
+      ],
+      foreign_keys: [
+        {
+          name: "fk_profile_user",
+          columns: ["user_id"],
+          referenced_table: "public.users",
+          referenced_columns: ["id"],
+          on_delete: "CASCADE",
+          on_update: null,
+        },
+      ],
+      ddl: null,
+      row_count_estimate: 1840,
+    },
+    {
+      object_id: "table:public.accounts",
+      name: "accounts",
+      schema: "public",
+      columns: [
+        makeMockColumn("id", "bigint", { pk: true }),
+        makeMockColumn("owner_user_id", "bigint", { fk: true }),
+        makeMockColumn("currency", "character(3)", { defaultValue: "'USD'::bpchar" }),
+        makeMockColumn("balance", "numeric(14,2)", { defaultValue: "0" }),
+      ],
+      indexes: [
+        { name: "accounts_pkey", columns: ["id"], unique: true, is_primary: true, method: "btree" },
+      ],
+      foreign_keys: [
+        {
+          name: "fk_accounts_owner",
+          columns: ["owner_user_id"],
+          referenced_table: "public.users",
+          referenced_columns: ["id"],
+          on_delete: "RESTRICT",
+          on_update: null,
+        },
+      ],
+      ddl: null,
+      row_count_estimate: 2150,
+    },
+    {
+      object_id: "table:public.ledger",
+      name: "ledger",
+      schema: "public",
+      columns: [
+        makeMockColumn("id", "bigint", { pk: true }),
+        makeMockColumn("account_id", "bigint", { fk: true }),
+        makeMockColumn("amount", "numeric(14,2)"),
+        makeMockColumn("status", "text", { defaultValue: "'posted'::text" }),
+        makeMockColumn("created_at", "timestamp with time zone"),
+      ],
+      indexes: [
+        { name: "ledger_pkey", columns: ["id"], unique: true, is_primary: true, method: "btree" },
+        { name: "idx_ledger_account_created", columns: ["account_id", "created_at"], unique: false, is_primary: false, method: "btree" },
+      ],
+      foreign_keys: [
+        {
+          name: "fk_ledger_account",
+          columns: ["account_id"],
+          referenced_table: "public.accounts",
+          referenced_columns: ["id"],
+          on_delete: "CASCADE",
+          on_update: null,
+        },
+      ],
+      ddl: null,
+      row_count_estimate: 42000,
+    },
+    {
+      object_id: "table:public.audit_events",
+      name: "audit_events",
+      schema: "public",
+      columns: [
+        makeMockColumn("id", "bigint", { pk: true }),
+        makeMockColumn("actor_id", "bigint", { fk: true, nullable: true }),
+        makeMockColumn("action", "text"),
+      ],
+      indexes: [
+        { name: "audit_events_pkey", columns: ["id"], unique: true, is_primary: true, method: "btree" },
+      ],
+      foreign_keys: [
+        {
+          name: "fk_audit_actor",
+          columns: ["actor_id"],
+          referenced_table: "public.users",
+          referenced_columns: ["id"],
+          on_delete: "SET NULL",
+          on_update: null,
+        },
+      ],
+      ddl: null,
+      row_count_estimate: 8100,
+    },
+  ];
+
+  const stagingTables: TableStructure[] = [
+    pgTables[0]!,
+    {
+      ...pgTables[1]!,
+      object_id: "table:analytics_stg.users",
+      schema: "analytics_stg",
+      columns: [
+        makeMockColumn("id", "bigint", { pk: true }),
+        makeMockColumn("org_id", "bigint", { fk: true }),
+        makeMockColumn("email", "character varying(255)", { nullable: true }),
+        makeMockColumn("role", "text", { defaultValue: "'viewer'::text" }),
+        makeMockColumn("legacy_code", "text", { nullable: true }),
+      ],
+      indexes: [
+        { name: "users_pkey", columns: ["id"], unique: true, is_primary: true, method: "btree" },
+        { name: "idx_users_email", columns: ["email"], unique: false, is_primary: false, method: "btree" },
+      ],
+      foreign_keys: [
+        {
+          name: "fk_users_org",
+          columns: ["org_id"],
+          referenced_table: "analytics_stg.organizations",
+          referenced_columns: ["id"],
+          on_delete: "RESTRICT",
+          on_update: null,
+        },
+      ],
+    },
+    {
+      ...pgTables[2]!,
+      schema: "analytics_stg",
+      foreign_keys: [
+        {
+          name: "fk_profile_user",
+          columns: ["user_id"],
+          referenced_table: "analytics_stg.users",
+          referenced_columns: ["id"],
+          on_delete: "CASCADE",
+          on_update: null,
+        },
+      ],
+    },
+    {
+      ...pgTables[3]!,
+      schema: "analytics_stg",
+      foreign_keys: [
+        {
+          name: "fk_accounts_owner",
+          columns: ["owner_user_id"],
+          referenced_table: "analytics_stg.users",
+          referenced_columns: ["id"],
+          on_delete: "RESTRICT",
+          on_update: null,
+        },
+      ],
+    },
+    {
+      ...pgTables[4]!,
+      schema: "analytics_stg",
+      foreign_keys: [
+        {
+          name: "fk_ledger_account",
+          columns: ["account_id"],
+          referenced_table: "analytics_stg.accounts",
+          referenced_columns: ["id"],
+          on_delete: "CASCADE",
+          on_update: null,
+        },
+      ],
+    },
+    {
+      object_id: "table:analytics_stg.legacy_exports",
+      name: "legacy_exports",
+      schema: "analytics_stg",
+      columns: [makeMockColumn("id", "bigint", { pk: true })],
+      indexes: [],
+      foreign_keys: [],
+      ddl: null,
+      row_count_estimate: 12,
+    },
+  ];
+
+  return {
+    "conn-pg-local::public": {
+      engine: "postgres",
+      schema_name: "public",
+      tables: pgTables,
+      relationships: buildMockErRelationships("public", pgTables),
+    },
+    "conn-my-dev::app_dev": {
+      engine: "mysql",
+      schema_name: "app_dev",
+      tables: pgTables.slice(0, 4),
+      relationships: buildMockErRelationships("app_dev", pgTables.slice(0, 4)),
+    },
+    "conn-ma-staging::analytics_stg": {
+      engine: "mariadb",
+      schema_name: "analytics_stg",
+      tables: stagingTables,
+      relationships: buildMockErRelationships("analytics_stg", stagingTables),
+    },
+  };
 }
 
 function mockEngineVersion(engine: EngineKind): string {
@@ -5607,4 +5948,391 @@ export async function onGitRemoteUpdates(
   return () => {
     mockGitRemoteUpdatesListeners.delete(handler);
   };
+}
+
+export async function introspectSchemaGraph(
+  connectionId: string,
+  schemaName?: string | null,
+): Promise<SchemaGraph> {
+  if (isTauriRuntime()) {
+    return callTauri<SchemaGraph>("introspect_schema_graph", {
+      connection_id: connectionId,
+      schema_name: schemaName ?? null,
+    });
+  }
+
+  const conn = mockState.connections.find((c) => c.id === connectionId);
+  if (!conn) {
+    throw new RiftIpcError({
+      code: "NOT_FOUND",
+      message: `Connection '${connectionId}' not found.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  if (conn.engine === "mongo" || conn.engine === "redis") {
+    throw new RiftIpcError({
+      code: "UNSUPPORTED",
+      message: `Schema Diff & ER diagrams are only supported for SQL connections (got ${conn.engine}).`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+
+  const resolvedSchema =
+    schemaName?.trim() ||
+    (conn.engine === "postgres" ? "public" : conn.database_name ?? "public");
+  const key = `${conn.id}::${resolvedSchema.toLowerCase()}`;
+  const seeded =
+    mockState.schemaGraphs[key] ??
+    Object.entries(mockState.schemaGraphs).find(([k]) =>
+      k.startsWith(`${conn.id}::`),
+    )?.[1];
+
+  if (seeded) {
+    return {
+      ...structuredClone(seeded),
+      schema_name: resolvedSchema,
+    };
+  }
+
+  const fallback = structuredClone(
+    Object.values(mockState.schemaGraphs)[0]!,
+  );
+  return {
+    ...fallback,
+    engine: conn.engine,
+    schema_name: resolvedSchema,
+  };
+}
+
+function mockTableRef(dialect: EngineKind, schema: string, table: string): string {
+  return schema.trim()
+    ? `${mockQuoteIdent(schema, dialect)}.${mockQuoteIdent(table, dialect)}`
+    : mockQuoteIdent(table, dialect);
+}
+
+function stripSchemaPrefix(tableRef: string, schema: string): string {
+  const dot = tableRef.indexOf(".");
+  if (dot > 0 && tableRef.slice(0, dot).toLowerCase() === schema.toLowerCase()) {
+    return tableRef.slice(dot + 1);
+  }
+  return tableRef;
+}
+
+export async function compareSchemas(
+  request: SchemaDiffRequest,
+): Promise<SchemaDiffResult> {
+  if (isTauriRuntime()) {
+    return callTauri<SchemaDiffResult>("compare_schemas", { request });
+  }
+
+  const [source, target] = await Promise.all([
+    introspectSchemaGraph(request.source.connection_id, request.source.schema_name),
+    introspectSchemaGraph(request.target.connection_id, request.target.schema_name),
+  ]);
+
+  const dialect: EngineKind =
+    request.dialect ??
+    (target.engine === "mysql" || target.engine === "mariadb"
+      ? target.engine
+      : "postgres");
+  const warnings: string[] = [];
+  if (source.engine !== target.engine) {
+    warnings.push(
+      `Cross-engine comparison (${source.engine} vs ${target.engine}): data type normalization may differ across dialects.`,
+    );
+  }
+
+  const srcMap = new Map(source.tables.map((t) => [t.name.toLowerCase(), t]));
+  const tgtMap = new Map(target.tables.map((t) => [t.name.toLowerCase(), t]));
+  const allKeys = Array.from(new Set([...srcMap.keys(), ...tgtMap.keys()])).sort();
+
+  const summary: SchemaDiffSummary = {
+    tables_added: 0,
+    tables_removed: 0,
+    tables_modified: 0,
+    tables_unchanged: 0,
+    columns_changed: 0,
+    indexes_changed: 0,
+    foreign_keys_changed: 0,
+  };
+  const tableDiffs: TableDiff[] = [];
+
+  for (const key of allKeys) {
+    const src = srcMap.get(key);
+    const tgt = tgtMap.get(key);
+
+    if (src && !tgt) {
+      summary.tables_added += 1;
+      summary.columns_changed += src.columns.length;
+      summary.indexes_changed += src.indexes.length;
+      summary.foreign_keys_changed += src.foreign_keys.length;
+      const fq = mockTableRef(dialect, target.schema_name, src.name);
+      const colLines = src.columns.map(
+        (c) =>
+          `  ${mockQuoteIdent(c.name, dialect)} ${c.data_type}${c.nullable ? "" : " NOT NULL"}${c.default_value ? ` DEFAULT ${c.default_value}` : ""}`,
+      );
+      const ddl = `CREATE TABLE ${fq} (\n${colLines.join(",\n")}\n);`;
+      tableDiffs.push({
+        table_name: src.name,
+        status: "added",
+        columns: src.columns.map((c) => ({
+          name: c.name,
+          status: "added",
+          source: c,
+          target: null,
+          changes: ["column added"],
+        })),
+        indexes: src.indexes.map((i) => ({
+          name: i.name,
+          status: "added",
+          source: i,
+          target: null,
+          changes: ["index added"],
+        })),
+        foreign_keys: src.foreign_keys.map((f) => ({
+          name: f.name,
+          status: "added",
+          source: f,
+          target: null,
+          changes: ["foreign key added"],
+        })),
+        preview_ddl: [ddl],
+        has_destructive_changes: false,
+      });
+      continue;
+    }
+
+    if (!src && tgt) {
+      summary.tables_removed += 1;
+      summary.columns_changed += tgt.columns.length;
+      summary.indexes_changed += tgt.indexes.length;
+      summary.foreign_keys_changed += tgt.foreign_keys.length;
+      const fq = mockTableRef(dialect, target.schema_name, tgt.name);
+      tableDiffs.push({
+        table_name: tgt.name,
+        status: "removed",
+        columns: tgt.columns.map((c) => ({
+          name: c.name,
+          status: "removed",
+          source: null,
+          target: c,
+          changes: ["missing from source schema"],
+        })),
+        indexes: tgt.indexes.map((i) => ({
+          name: i.name,
+          status: "removed",
+          source: null,
+          target: i,
+          changes: ["missing from source schema"],
+        })),
+        foreign_keys: tgt.foreign_keys.map((f) => ({
+          name: f.name,
+          status: "removed",
+          source: null,
+          target: f,
+          changes: ["missing from source schema"],
+        })),
+        preview_ddl: [`-- [DESTRUCTIVE - REVIEW REQUIRED] DROP TABLE ${fq};`],
+        has_destructive_changes: true,
+      });
+      continue;
+    }
+
+    if (!src || !tgt) continue;
+    const fq = mockTableRef(dialect, target.schema_name, src.name);
+    const previewDdl: string[] = [];
+    let hasDestructive = false;
+
+    const srcCols = new Map(src.columns.map((c) => [c.name.toLowerCase(), c]));
+    const tgtCols = new Map(tgt.columns.map((c) => [c.name.toLowerCase(), c]));
+    const colKeys = Array.from(new Set([...srcCols.keys(), ...tgtCols.keys()])).sort();
+    const colDiffs: ColumnDiff[] = [];
+
+    for (const ck of colKeys) {
+      const sc = srcCols.get(ck);
+      const tc = tgtCols.get(ck);
+      if (sc && !tc) {
+        summary.columns_changed += 1;
+        previewDdl.push(
+          `ALTER TABLE ${fq} ADD COLUMN ${mockQuoteIdent(sc.name, dialect)} ${sc.data_type}${sc.nullable ? "" : " NOT NULL"}${sc.default_value ? ` DEFAULT ${sc.default_value}` : ""};`,
+        );
+        colDiffs.push({ name: sc.name, status: "added", source: sc, target: null, changes: ["column added"] });
+      } else if (!sc && tc) {
+        summary.columns_changed += 1;
+        hasDestructive = true;
+        previewDdl.push(
+          `-- [DESTRUCTIVE - REVIEW REQUIRED] ALTER TABLE ${fq} DROP COLUMN ${mockQuoteIdent(tc.name, dialect)};`,
+        );
+        colDiffs.push({ name: tc.name, status: "removed", source: null, target: tc, changes: ["missing from source schema"] });
+      } else if (sc && tc) {
+        const changes: string[] = [];
+        if (sc.data_type.toLowerCase() !== tc.data_type.toLowerCase()) {
+          changes.push(`type: ${tc.data_type} -> ${sc.data_type}`);
+        }
+        if (sc.nullable !== tc.nullable) {
+          changes.push(`nullable: ${tc.nullable ? "NULL" : "NOT NULL"} -> ${sc.nullable ? "NULL" : "NOT NULL"}`);
+        }
+        if ((sc.default_value ?? "") !== (tc.default_value ?? "")) {
+          changes.push(`default: ${tc.default_value ?? "<none>"} -> ${sc.default_value ?? "<none>"}`);
+        }
+        if (sc.is_primary_key !== tc.is_primary_key) {
+          changes.push(`primary_key: ${tc.is_primary_key} -> ${sc.is_primary_key}`);
+        }
+        if (changes.length > 0) {
+          summary.columns_changed += 1;
+          previewDdl.push(
+            dialect === "postgres"
+              ? `ALTER TABLE ${fq} ALTER COLUMN ${mockQuoteIdent(sc.name, dialect)} TYPE ${sc.data_type};`
+              : `ALTER TABLE ${fq} MODIFY COLUMN ${mockQuoteIdent(sc.name, dialect)} ${sc.data_type}${sc.nullable ? "" : " NOT NULL"};`,
+          );
+          colDiffs.push({ name: sc.name, status: "modified", source: sc, target: tc, changes });
+        } else {
+          colDiffs.push({ name: sc.name, status: "unchanged", source: sc, target: tc, changes: [] });
+        }
+      }
+    }
+
+    const srcIdxs = new Map(src.indexes.map((i) => [i.name.toLowerCase(), i]));
+    const tgtIdxs = new Map(tgt.indexes.map((i) => [i.name.toLowerCase(), i]));
+    const idxKeys = Array.from(new Set([...srcIdxs.keys(), ...tgtIdxs.keys()])).sort();
+    const idxDiffs: IndexDiff[] = [];
+
+    for (const ik of idxKeys) {
+      const si = srcIdxs.get(ik);
+      const ti = tgtIdxs.get(ik);
+      if (si && !ti) {
+        summary.indexes_changed += 1;
+        previewDdl.push(`CREATE ${si.unique ? "UNIQUE " : ""}INDEX ${mockQuoteIdent(si.name, dialect)} ON ${fq} (${si.columns.map((c) => mockQuoteIdent(c, dialect)).join(", ")});`);
+        idxDiffs.push({ name: si.name, status: "added", source: si, target: null, changes: ["index added"] });
+      } else if (!si && ti) {
+        summary.indexes_changed += 1;
+        hasDestructive = true;
+        previewDdl.push(`-- [DESTRUCTIVE - REVIEW REQUIRED] DROP INDEX ${mockQuoteIdent(ti.name, dialect)};`);
+        idxDiffs.push({ name: ti.name, status: "removed", source: null, target: ti, changes: ["missing from source schema"] });
+      } else if (si && ti) {
+        const changes: string[] = [];
+        if (si.columns.join(",").toLowerCase() !== ti.columns.join(",").toLowerCase()) {
+          changes.push(`columns: (${ti.columns.join(", ")}) -> (${si.columns.join(", ")})`);
+        }
+        if (si.unique !== ti.unique) changes.push(`unique: ${ti.unique} -> ${si.unique}`);
+        if ((si.method ?? "") !== (ti.method ?? "")) changes.push(`method: ${ti.method ?? "default"} -> ${si.method ?? "default"}`);
+        if (changes.length > 0) {
+          summary.indexes_changed += 1;
+          hasDestructive = true;
+          previewDdl.push(`-- [DESTRUCTIVE - REVIEW REQUIRED] DROP INDEX ${mockQuoteIdent(ti.name, dialect)};`);
+          previewDdl.push(`CREATE ${si.unique ? "UNIQUE " : ""}INDEX ${mockQuoteIdent(si.name, dialect)} ON ${fq} (${si.columns.map((c) => mockQuoteIdent(c, dialect)).join(", ")});`);
+          idxDiffs.push({ name: si.name, status: "modified", source: si, target: ti, changes });
+        } else {
+          idxDiffs.push({ name: si.name, status: "unchanged", source: si, target: ti, changes: [] });
+        }
+      }
+    }
+
+    const srcFks = new Map(src.foreign_keys.map((f) => [f.name.toLowerCase(), f]));
+    const tgtFks = new Map(tgt.foreign_keys.map((f) => [f.name.toLowerCase(), f]));
+    const fkKeys = Array.from(new Set([...srcFks.keys(), ...tgtFks.keys()])).sort();
+    const fkDiffs: ForeignKeyDiff[] = [];
+
+    for (const fkKey of fkKeys) {
+      const sf = srcFks.get(fkKey);
+      const tf = tgtFks.get(fkKey);
+      if (sf && !tf) {
+        summary.foreign_keys_changed += 1;
+        fkDiffs.push({ name: sf.name, status: "added", source: sf, target: null, changes: ["foreign key added"] });
+      } else if (!sf && tf) {
+        summary.foreign_keys_changed += 1;
+        hasDestructive = true;
+        previewDdl.push(`-- [DESTRUCTIVE - REVIEW REQUIRED] ALTER TABLE ${fq} DROP CONSTRAINT ${mockQuoteIdent(tf.name, dialect)};`);
+        fkDiffs.push({ name: tf.name, status: "removed", source: null, target: tf, changes: ["missing from source schema"] });
+      } else if (sf && tf) {
+        const changes: string[] = [];
+        if (sf.columns.join(",").toLowerCase() !== tf.columns.join(",").toLowerCase()) {
+          changes.push(`columns: (${tf.columns.join(", ")}) -> (${sf.columns.join(", ")})`);
+        }
+        const sRef = stripSchemaPrefix(sf.referenced_table, source.schema_name);
+        const tRef = stripSchemaPrefix(tf.referenced_table, target.schema_name);
+        if (sRef.toLowerCase() !== tRef.toLowerCase()) {
+          changes.push(`references: ${tRef} -> ${sRef}`);
+        }
+        if ((sf.on_delete ?? "RESTRICT") !== (tf.on_delete ?? "RESTRICT")) {
+          changes.push(`on_delete: ${tf.on_delete ?? "RESTRICT"} -> ${sf.on_delete ?? "RESTRICT"}`);
+        }
+        if (changes.length > 0) {
+          summary.foreign_keys_changed += 1;
+          hasDestructive = true;
+          previewDdl.push(`-- [DESTRUCTIVE - REVIEW REQUIRED] ALTER TABLE ${fq} DROP CONSTRAINT ${mockQuoteIdent(tf.name, dialect)};`);
+          previewDdl.push(
+            `ALTER TABLE ${fq} ADD CONSTRAINT ${mockQuoteIdent(sf.name, dialect)} FOREIGN KEY (${sf.columns.map((c) => mockQuoteIdent(c, dialect)).join(", ")}) REFERENCES ${mockTableRef(dialect, target.schema_name, sRef)} (${sf.referenced_columns.map((c) => mockQuoteIdent(c, dialect)).join(", ")})${sf.on_delete ? ` ON DELETE ${sf.on_delete}` : ""};`,
+          );
+          fkDiffs.push({ name: sf.name, status: "modified", source: sf, target: tf, changes });
+        } else {
+          fkDiffs.push({ name: sf.name, status: "unchanged", source: sf, target: tf, changes: [] });
+        }
+      }
+    }
+
+    const anyDiff =
+      colDiffs.some((c) => c.status !== "unchanged") ||
+      idxDiffs.some((i) => i.status !== "unchanged") ||
+      fkDiffs.some((f) => f.status !== "unchanged");
+    const status: DiffStatus = anyDiff ? "modified" : "unchanged";
+    if (anyDiff) summary.tables_modified += 1;
+    else summary.tables_unchanged += 1;
+
+    tableDiffs.push({
+      table_name: src.name,
+      status,
+      columns: colDiffs,
+      indexes: idxDiffs,
+      foreign_keys: fkDiffs,
+      preview_ddl: previewDdl,
+      has_destructive_changes: hasDestructive,
+    });
+  }
+
+  if (tableDiffs.some((t) => t.has_destructive_changes)) {
+    warnings.push(
+      "Destructive DROP statements are commented out in the preview DDL and require explicit review before execution.",
+    );
+  }
+
+  const previewDdl = tableDiffs
+    .filter((t) => t.preview_ddl.length > 0)
+    .map((t) => `-- Table: ${t.table_name}\n${t.preview_ddl.join("\n")}`)
+    .join("\n\n");
+
+  return {
+    source_engine: source.engine,
+    target_engine: target.engine,
+    source_schema: source.schema_name,
+    target_schema: target.schema_name,
+    dialect,
+    summary,
+    tables: tableDiffs,
+    preview_ddl: previewDdl,
+    warnings,
+  };
+}
+
+export async function writeDiagramExport(
+  outputPath: string,
+  contentBase64: string,
+): Promise<number> {
+  if (isTauriRuntime()) {
+    return callTauri<number>("write_diagram_export", {
+      output_path: outputPath,
+      content_base64: contentBase64,
+    });
+  }
+  if (!outputPath.trim()) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "Diagram export output path cannot be empty.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  return Math.floor((contentBase64.length * 3) / 4);
 }

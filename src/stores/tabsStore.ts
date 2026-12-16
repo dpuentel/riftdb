@@ -13,7 +13,13 @@ import type {
   TableStructure,
 } from "@/types";
 
-export type TabKind = "query" | "table" | "structure" | "redis_key";
+export type TabKind =
+  | "query"
+  | "table"
+  | "structure"
+  | "redis_key"
+  | "schema_diff"
+  | "er_diagram";
 
 export interface WorkspaceTab {
   id: string;
@@ -47,6 +53,9 @@ export interface WorkspaceTab {
   redisDb: number;
   redisKey: string | null;
   redisInspection: RedisKeyInspection | null;
+  schemaName: string | null;
+  diffTargetConnectionId: string | null;
+  diffTargetSchemaName: string | null;
 }
 
 interface TabsState {
@@ -73,6 +82,14 @@ interface TabsState {
     connection: ConnectionProfile,
     db: number,
     key: string,
+  ) => WorkspaceTab;
+  openSchemaDiffTab: (
+    sourceConnection?: ConnectionProfile | null,
+    targetConnection?: ConnectionProfile | null,
+  ) => WorkspaceTab;
+  openErDiagramTab: (
+    connection: ConnectionProfile,
+    schemaName?: string | null,
   ) => WorkspaceTab;
   closeTab: (id: string) => void;
   closeOtherTabs: (keepId: string) => void;
@@ -159,6 +176,9 @@ interface PersistedSessionTab {
   tableViewMode: "data" | "structure";
   redisDb: number;
   redisKey: string | null;
+  schemaName?: string | null;
+  diffTargetConnectionId?: string | null;
+  diffTargetSchemaName?: string | null;
 }
 
 interface PersistedSessionState {
@@ -188,6 +208,9 @@ function serializeSessionTabs(
       tableViewMode: t.tableViewMode,
       redisDb: t.redisDb,
       redisKey: t.redisKey,
+      schemaName: t.schemaName,
+      diffTargetConnectionId: t.diffTargetConnectionId,
+      diffTargetSchemaName: t.diffTargetSchemaName,
     })),
   };
 }
@@ -272,6 +295,9 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       redisDb: 0,
       redisKey: null,
       redisInspection: null,
+      schemaName: null,
+      diffTargetConnectionId: null,
+      diffTargetSchemaName: null,
     };
     set((state) => ({
       tabs: [...state.tabs, tab],
@@ -315,6 +341,9 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       redisDb: 0,
       redisKey: null,
       redisInspection: null,
+      schemaName: null,
+      diffTargetConnectionId: null,
+      diffTargetSchemaName: null,
     };
     set((state) => ({
       tabs: [...state.tabs, tab],
@@ -358,6 +387,9 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       redisDb: 0,
       redisKey: null,
       redisInspection: null,
+      schemaName: null,
+      diffTargetConnectionId: null,
+      diffTargetSchemaName: null,
     };
     set((state) => ({
       tabs: [...state.tabs, tab],
@@ -423,6 +455,9 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       redisDb: 0,
       redisKey: null,
       redisInspection: null,
+      schemaName: null,
+      diffTargetConnectionId: null,
+      diffTargetSchemaName: null,
     };
     set((state) => ({
       tabs: [...state.tabs, tab],
@@ -478,6 +513,127 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       redisDb: db,
       redisKey: key,
       redisInspection: null,
+      schemaName: null,
+      diffTargetConnectionId: null,
+      diffTargetSchemaName: null,
+    };
+    set((state) => ({
+      tabs: [...state.tabs, tab],
+      activeTabId: tab.id,
+    }));
+    scheduleSessionPersist(get);
+    return tab;
+  },
+
+  openSchemaDiffTab: (sourceConnection = null, targetConnection = null) => {
+    const existing = get().tabs.find((t) => t.kind === "schema_diff");
+    if (existing) {
+      set({ activeTabId: existing.id });
+      return existing;
+    }
+
+    const id = `tab-${++tabSeq}`;
+    const defaultSchemaFor = (c: ConnectionProfile | null) =>
+      c ? (c.engine === "postgres" ? "public" : c.database_name ?? null) : null;
+    const tab: WorkspaceTab = {
+      id,
+      title: "Schema Diff",
+      kind: "schema_diff",
+      isConnectionEditor: false,
+      savedQueryId: null,
+      connectionId: sourceConnection?.id ?? null,
+      engine: sourceConnection?.engine ?? null,
+      environment: sourceConnection?.environment ?? null,
+      database: sourceConnection?.database_name ?? null,
+      query: "",
+      dirty: false,
+      stagedCount: 0,
+      running: false,
+      activeQueryId: null,
+      lastResponse: null,
+      lastError: null,
+      activeResultIndex: 0,
+      lastExplainPlan: null,
+      resultsViewMode: "results",
+      objectId: null,
+      tablePage: 0,
+      tablePageSize: 500,
+      tableSortColumn: null,
+      tableSortDirection: null,
+      tableFilter: null,
+      tableResult: null,
+      tableStructure: null,
+      tableViewMode: "data",
+      redisDb: 0,
+      redisKey: null,
+      redisInspection: null,
+      schemaName: defaultSchemaFor(sourceConnection),
+      diffTargetConnectionId: targetConnection?.id ?? null,
+      diffTargetSchemaName: defaultSchemaFor(targetConnection),
+    };
+    set((state) => ({
+      tabs: [...state.tabs, tab],
+      activeTabId: tab.id,
+    }));
+    scheduleSessionPersist(get);
+    return tab;
+  },
+
+  openErDiagramTab: (connection, schemaName = null) => {
+    const resolvedSchema =
+      schemaName ??
+      (connection.engine === "postgres"
+        ? "public"
+        : connection.database_name ?? null);
+    const existing = get().tabs.find(
+      (t) =>
+        t.kind === "er_diagram" &&
+        t.connectionId === connection.id &&
+        t.schemaName === resolvedSchema,
+    );
+    if (existing) {
+      set({ activeTabId: existing.id });
+      return existing;
+    }
+
+    const id = `tab-${++tabSeq}`;
+    const tab: WorkspaceTab = {
+      id,
+      title: resolvedSchema
+        ? `ER: ${connection.name}.${resolvedSchema}`
+        : `ER: ${connection.name}`,
+      kind: "er_diagram",
+      isConnectionEditor: false,
+      savedQueryId: null,
+      connectionId: connection.id,
+      engine: connection.engine,
+      environment: connection.environment,
+      database: connection.database_name ?? null,
+      query: "",
+      dirty: false,
+      stagedCount: 0,
+      running: false,
+      activeQueryId: null,
+      lastResponse: null,
+      lastError: null,
+      activeResultIndex: 0,
+      lastExplainPlan: null,
+      resultsViewMode: "results",
+      objectId: null,
+      tablePage: 0,
+      tablePageSize: 500,
+      tableSortColumn: null,
+      tableSortDirection: null,
+      tableFilter: null,
+      tableResult: null,
+      tableStructure: null,
+      tableViewMode: "data",
+      redisDb: 0,
+      redisKey: null,
+      redisInspection: null,
+      schemaName: resolvedSchema,
+      diffTargetConnectionId: null,
+      diffTargetSchemaName: null,
     };
     set((state) => ({
       tabs: [...state.tabs, tab],
@@ -645,6 +801,9 @@ export const useTabsStore = create<TabsState>((set, get) => ({
           redisDb: typeof item.redisDb === "number" ? item.redisDb : 0,
           redisKey: item.redisKey ?? null,
           redisInspection: null,
+          schemaName: item.schemaName ?? null,
+          diffTargetConnectionId: item.diffTargetConnectionId ?? null,
+          diffTargetSchemaName: item.diffTargetSchemaName ?? null,
         });
       }
 

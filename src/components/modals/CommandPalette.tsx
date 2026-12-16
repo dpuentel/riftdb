@@ -40,6 +40,8 @@ export function CommandPalette({
   const savedQueries = useWorkspaceStore((s) => s.savedQueries);
   const openNewQueryTab = useTabsStore((s) => s.openNewQueryTab);
   const openSavedQueryTab = useTabsStore((s) => s.openSavedQueryTab);
+  const openSchemaDiffTab = useTabsStore((s) => s.openSchemaDiffTab);
+  const openErDiagramTab = useTabsStore((s) => s.openErDiagramTab);
 
   const items = useMemo<CommandPaletteItem[]>(() => {
     const actionItems: CommandPaletteItem[] = [
@@ -68,6 +70,34 @@ export function CommandPalette({
         group: "Actions",
         label: "Toggle Dark / Light Theme",
         onSelect: () => toggleTheme(),
+      },
+      {
+        id: "action.schema-diff",
+        group: "Actions",
+        label: "Compare Schemas (Schema Diff)",
+        onSelect: () => {
+          const sqlConns = connections.filter(
+            (c) =>
+              c.engine === "postgres" ||
+              c.engine === "mysql" ||
+              c.engine === "mariadb",
+          );
+          openSchemaDiffTab(sqlConns[0] ?? null, sqlConns[1] ?? sqlConns[0] ?? null);
+        },
+      },
+      {
+        id: "action.er-diagram",
+        group: "Actions",
+        label: "Open ER Diagram",
+        onSelect: () => {
+          const sqlConn = connections.find(
+            (c) =>
+              c.engine === "postgres" ||
+              c.engine === "mysql" ||
+              c.engine === "mariadb",
+          );
+          if (sqlConn) openErDiagramTab(sqlConn);
+        },
       },
       {
         id: "action.settings",
@@ -124,6 +154,8 @@ export function CommandPalette({
     savedQueries,
     openNewQueryTab,
     openSavedQueryTab,
+    openSchemaDiffTab,
+    openErDiagramTab,
     toggleSidebar,
     toggleTheme,
     onOpenSettings,

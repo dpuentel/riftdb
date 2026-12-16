@@ -817,3 +817,93 @@ export interface ImportSummary {
   errors: ImportLineError[];
   truncated_errors: number;
 }
+
+export type ErCardinality = "one_to_one" | "one_to_many" | "many_to_one";
+
+export interface ErRelationship {
+  id: string;
+  constraint_name: string;
+  from_table: string;
+  from_columns: string[];
+  to_table: string;
+  to_columns: string[];
+  cardinality: ErCardinality;
+  on_delete: string | null;
+  on_update: string | null;
+}
+
+export interface SchemaGraph {
+  engine: EngineKind;
+  schema_name: string;
+  tables: TableStructure[];
+  relationships: ErRelationship[];
+}
+
+export interface SchemaDiffTarget {
+  connection_id: string;
+  schema_name: string | null;
+}
+
+export interface SchemaDiffRequest {
+  source: SchemaDiffTarget;
+  target: SchemaDiffTarget;
+  dialect: EngineKind | null;
+}
+
+export type DiffStatus = "added" | "removed" | "modified" | "unchanged";
+
+export interface ColumnDiff {
+  name: string;
+  status: DiffStatus;
+  source: ColumnMeta | null;
+  target: ColumnMeta | null;
+  changes: string[];
+}
+
+export interface IndexDiff {
+  name: string;
+  status: DiffStatus;
+  source: IndexMeta | null;
+  target: IndexMeta | null;
+  changes: string[];
+}
+
+export interface ForeignKeyDiff {
+  name: string;
+  status: DiffStatus;
+  source: ForeignKeyMeta | null;
+  target: ForeignKeyMeta | null;
+  changes: string[];
+}
+
+export interface TableDiff {
+  table_name: string;
+  status: DiffStatus;
+  columns: ColumnDiff[];
+  indexes: IndexDiff[];
+  foreign_keys: ForeignKeyDiff[];
+  preview_ddl: string[];
+  has_destructive_changes: boolean;
+}
+
+export interface SchemaDiffSummary {
+  tables_added: number;
+  tables_removed: number;
+  tables_modified: number;
+  tables_unchanged: number;
+  columns_changed: number;
+  indexes_changed: number;
+  foreign_keys_changed: number;
+}
+
+export interface SchemaDiffResult {
+  source_engine: EngineKind;
+  target_engine: EngineKind;
+  source_schema: string;
+  target_schema: string;
+  dialect: EngineKind;
+  summary: SchemaDiffSummary;
+  tables: TableDiff[];
+  preview_ddl: string;
+  warnings: string[];
+}
