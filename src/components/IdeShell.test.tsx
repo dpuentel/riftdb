@@ -85,6 +85,9 @@ describe("IDE Shell interactions", () => {
     expect(
       await screen.findByTestId("command-palette-input"),
     ).toBeInTheDocument();
+    expect(
+      screen.getByRole("dialog", { name: "Command Palette" }),
+    ).not.toHaveClass("-translate-x-1/2");
   });
 
   it("persists ResizableDialog dimensions across reopen cycles", async () => {
@@ -94,10 +97,14 @@ describe("IDE Shell interactions", () => {
     fireEvent.click(screen.getByLabelText("Open Settings"));
     const dialog = await screen.findByTestId("resizable-dialog-settings-modal");
     expect(dialog).toHaveStyle({ width: "640px", height: "480px" });
+    expect(dialog).toHaveClass("inset-0", "m-auto");
+    expect(dialog).not.toHaveClass("-translate-x-1/2", "-translate-y-1/2");
 
     const corner = screen.getByTestId("resize-corner-settings-modal");
     fireEvent.pointerDown(corner, { clientX: 600, clientY: 500 });
-    fireEvent.pointerMove(window, { clientX: 700, clientY: 580 });
+    fireEvent.pointerMove(window, { clientX: 650.4, clientY: 540.6 });
+    expect(dialog).toHaveStyle({ width: "690px", height: "521px" });
+    fireEvent.pointerMove(window, { clientX: 700.4, clientY: 579.6 });
     fireEvent.pointerUp(window);
 
     expect(useSettingsStore.getState().modalSizes["settings-modal"]).toEqual({

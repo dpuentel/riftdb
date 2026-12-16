@@ -34,16 +34,16 @@ export function ResizableDialog({
   const setModalSize = useSettingsStore((s) => s.setModalSize);
 
   const [size, setSize] = useState<{ width: number; height: number }>({
-    width: storedSize?.width ?? defaultWidth,
-    height: storedSize?.height ?? defaultHeight,
+    width: Math.round(storedSize?.width ?? defaultWidth),
+    height: Math.round(storedSize?.height ?? defaultHeight),
   });
 
   const latestSizeRef = useRef(size);
 
   useEffect(() => {
     const next = {
-      width: storedSize?.width ?? defaultWidth,
-      height: storedSize?.height ?? defaultHeight,
+      width: Math.round(storedSize?.width ?? defaultWidth),
+      height: Math.round(storedSize?.height ?? defaultHeight),
     };
     setSize(next);
     latestSizeRef.current = next;
@@ -75,11 +75,11 @@ export function ResizableDialog({
       const next = {
         width:
           axis === "x" || axis === "xy"
-            ? Math.min(maxW, Math.max(minWidth, startW + dx))
+            ? Math.round(Math.min(maxW, Math.max(minWidth, startW + dx)))
             : startW,
         height:
           axis === "y" || axis === "xy"
-            ? Math.min(maxH, Math.max(minHeight, startH + dy))
+            ? Math.round(Math.min(maxH, Math.max(minHeight, startH + dy)))
             : startH,
       };
       latestSizeRef.current = next;
@@ -102,8 +102,11 @@ export function ResizableDialog({
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/55 backdrop-blur-[1px] overscroll-contain" />
         <Dialog.Content
           data-testid={`resizable-dialog-${modalId}`}
-          style={{ width: `${size.width}px`, height: `${size.height}px` }}
-          className="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100vh-2rem)] max-w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl overscroll-contain focus:outline-none"
+          style={{
+            width: `${Math.round(size.width)}px`,
+            height: `${Math.round(size.height)}px`,
+          }}
+          className="fixed inset-0 z-50 m-auto flex max-h-[calc(100vh-2rem)] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl overscroll-contain focus:outline-none"
         >
           <div className="flex min-h-12 shrink-0 items-start justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
             <div className="min-w-0">
