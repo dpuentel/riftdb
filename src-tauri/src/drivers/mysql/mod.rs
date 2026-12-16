@@ -17,9 +17,10 @@ use sqlparser::parser::Parser;
 use crate::drivers::{DriverFactory, EngineDriver, ExecutionContext, QueryCancellationGuard};
 use crate::error::{sanitize_error_text, RiftError, RiftResult};
 use crate::models::{
-    ColumnMeta, ConnectionProfile, EngineKind, ForeignKeyMeta, IndexMeta,
-    QueryExecutionRequest, QueryExecutionResponse, QueryResult, SchemaNode, SchemaNodeKind,
-    ServerInfo, StagingOperation, TablePageRequest, TableStructure, TlsConfig, TlsMode,
+    ColumnMeta, ConnectionProfile, EngineKind, ExplainPlanResponse, ExplainRequest, ForeignKeyMeta,
+    IndexMeta, QueryExecutionRequest, QueryExecutionResponse, QueryResult, SchemaNode,
+    SchemaNodeKind, ServerInfo, StagingOperation, TablePageRequest, TableStructure, TlsConfig,
+    TlsMode,
 };
 use crate::net::ssh::{open_ssh_tunnel, SshTunnelGuard};
 use crate::net::tls::{parse_pem_certs_from_bytes, parse_private_key_from_bytes};
@@ -556,6 +557,68 @@ impl EngineDriver for MysqlDriver {
             results,
             safety: None,
         })
+    }
+
+    async fn explain_query(
+        &self,
+        ctx: ExecutionContext,
+        request: &ExplainRequest,
+    ) -> RiftResult<ExplainPlanResponse> {
+        let single_sql =
+            crate::explain::extract_single_explain_sql(self.dialect.engine(), &request.query)?;
+        let mut conn = self.get_conn().await?;
+        let conn_id = conn.id();
+        let _cancel_guard = self.register_cancel(&ctx, conn_id);
+
+        let mut warnings = Vec::new();
+        let (explain_sql, effective_analyzed) = match (self.dialect, request.analyze) {
+            (MysqlDialect::MariaDb, true) => (format!("ANALYZE FORMAT=JSON {single_sql}"), true),
+            (MysqlDialect::MySql8, true) => {
+                warnings.push(
+                    "MySQL 8 EXPLAIN ANALYZE outputs TREE text rather than JSON; showing planner cost plan (EXPLAIN FORMAT=JSON) instead.".to_string(),
+                );
+                (format!("EXPLAIN FORMAT=JSON {single_sql}"), false)
+            }
+            (_, false) => (format!("EXPLAIN FORMAT=JSON {single_sql}"), false),
+        };
+
+        let (raw_json_opt, rolled_back): (Option<String>, bool) =
+            if effective_analyzed && request.rollback_dry_run {
+                let mut tx = conn
+                    .start_transaction(mysql_async::TxOpts::default())
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                let row: Option<String> = tx
+                    .query_first(&explain_sql)
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                tx.rollback()
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                (row, true)
+            } else {
+                let row: Option<String> = conn
+                    .query_first(&explain_sql)
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                (row, false)
+            };
+
+        let raw_json = raw_json_opt.ok_or_else(|| {
+            RiftError::QueryExecution(format!(
+                "{} EXPLAIN returned an empty result.",
+                self.dialect.label()
+            ))
+        })?;
+
+        crate::explain::mysql::parse_mysql_explain(
+            self.dialect.engine(),
+            &raw_json,
+            effective_analyzed,
+            rolled_back,
+            ctx.query_id,
+            warnings,
+        )
     }
 
     async fn fetch_table_page(

@@ -70,6 +70,70 @@ pub fn enforce_safety(
     Ok(assessment)
 }
 
+pub fn enforce_explain_safety(
+    profile: &ConnectionProfile,
+    query: &str,
+    analyze: bool,
+    confirmed_destructive_hash: Option<&str>,
+) -> RiftResult<SafetyAssessment> {
+    if profile.engine == EngineKind::Redis {
+        return Err(RiftError::Unsupported(
+            "Visual EXPLAIN plans are supported for PostgreSQL, MySQL, MariaDB, and MongoDB."
+                .to_string(),
+        ));
+    }
+
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Err(RiftError::Validation(
+            "Enter a query before requesting an EXPLAIN plan.".to_string(),
+        ));
+    }
+
+    let effective_query = match profile.engine {
+        EngineKind::Postgres | EngineKind::Mysql | EngineKind::Mariadb => {
+            let (inner, _) = sql::strip_leading_explain(trimmed);
+            if inner.is_empty() {
+                trimmed
+            } else {
+                inner
+            }
+        }
+        EngineKind::Mongo | EngineKind::Redis => trimmed,
+    };
+
+    let assessment = assess_query(profile.engine, profile.environment, effective_query);
+
+    if !analyze {
+        return Ok(assessment);
+    }
+
+    if profile.read_only && assessment.classification != SafetyClassification::ReadOnly {
+        return Err(RiftError::ReadOnlyViolation(format!(
+            "Connection '{}' is configured as Read-Only; EXPLAIN ANALYZE on mutating statements is blocked.",
+            profile.name
+        )));
+    }
+
+    if assessment.requires_confirmation {
+        let expected_hash = assessment.statement_hash.clone().unwrap_or_default();
+        if confirmed_destructive_hash != Some(expected_hash.as_str()) {
+            return Err(RiftError::DestructiveConfirmationRequired {
+                statement_hash: expected_hash,
+                reason: assessment.reason.clone().unwrap_or_else(|| {
+                    format!(
+                        "EXPLAIN ANALYZE on a destructive operation requires confirmation on {} connection '{}'.",
+                        format!("{:?}", profile.environment).to_uppercase(),
+                        profile.name
+                    )
+                }),
+            });
+        }
+    }
+
+    Ok(assessment)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,5 +253,48 @@ mod tests {
         ));
         // Exact hash passes
         assert!(enforce_safety(&prod_pg, "DROP TABLE t;", Some(&hash)).is_ok());
+    }
+
+    #[test]
+    fn explain_safety_enforces_read_only_and_destructive_guards_on_analyze() {
+        let redis_conn = test_profile(EngineKind::Redis, EnvironmentTag::Local, false);
+        assert!(matches!(
+            enforce_explain_safety(&redis_conn, "GET foo", false, None),
+            Err(RiftError::Unsupported(_))
+        ));
+
+        let ro_pg = test_profile(EngineKind::Postgres, EnvironmentTag::Prod, true);
+        // Non-analyze EXPLAIN on write is allowed (planner only)
+        assert!(enforce_explain_safety(&ro_pg, "DELETE FROM users WHERE id = 1;", false, None).is_ok());
+        // EXPLAIN ANALYZE on read is allowed
+        assert!(enforce_explain_safety(&ro_pg, "SELECT * FROM users;", true, None).is_ok());
+        // EXPLAIN ANALYZE on write is blocked even if query already had EXPLAIN prefix
+        assert!(matches!(
+            enforce_explain_safety(&ro_pg, "DELETE FROM users WHERE id = 1;", true, None),
+            Err(RiftError::ReadOnlyViolation(_))
+        ));
+        assert!(matches!(
+            enforce_explain_safety(
+                &ro_pg,
+                "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) UPDATE users SET active = false;",
+                true,
+                None
+            ),
+            Err(RiftError::ReadOnlyViolation(_))
+        ));
+
+        // Direct sql classifier handles EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) fallback
+        let (cls, _, _) =
+            sql::classify_sql(EngineKind::Postgres, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) DELETE FROM users;");
+        assert_eq!(cls, SafetyClassification::Destructive);
+
+        let prod_pg = test_profile(EngineKind::Postgres, EnvironmentTag::Prod, false);
+        let challenge =
+            enforce_explain_safety(&prod_pg, "DELETE FROM users;", true, None).unwrap_err();
+        let hash = match challenge {
+            RiftError::DestructiveConfirmationRequired { statement_hash, .. } => statement_hash,
+            other => panic!("unexpected error: {other:?}"),
+        };
+        assert!(enforce_explain_safety(&prod_pg, "DELETE FROM users;", true, Some(&hash)).is_ok());
     }
 }

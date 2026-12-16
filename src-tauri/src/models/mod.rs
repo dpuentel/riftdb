@@ -1,5 +1,6 @@
 pub mod cell;
 pub mod connection;
+pub mod explain;
 pub mod query;
 pub mod redis;
 pub mod schema;
@@ -10,6 +11,9 @@ pub use cell::CellValue;
 pub use connection::{
     ConnectionProfile, EngineKind, EnvironmentTag, ServerInfo, SshAuthMethod, SshConfig, TlsConfig,
     TlsMode,
+};
+pub use explain::{
+    ExplainBuffers, ExplainHotspotKind, ExplainPlanNode, ExplainPlanResponse, ExplainRequest,
 };
 pub use query::{
     ColumnMeta, QueryExecutionRequest, QueryExecutionResponse, QueryResult, SafetyAssessment,

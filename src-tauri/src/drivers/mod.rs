@@ -14,9 +14,9 @@ use tokio::sync::RwLock;
 
 use crate::error::{RiftError, RiftResult};
 use crate::models::{
-    ConnectionProfile, EngineKind, QueryExecutionRequest, QueryExecutionResponse, QueryResult,
-    RedisKeyInspection, RedisScanRequest, RedisScanResponse, SchemaNode, ServerInfo,
-    StagingOperation, TablePageRequest, TableStructure,
+    ConnectionProfile, EngineKind, ExplainPlanResponse, ExplainRequest, QueryExecutionRequest,
+    QueryExecutionResponse, QueryResult, RedisKeyInspection, RedisScanRequest, RedisScanResponse,
+    SchemaNode, ServerInfo, StagingOperation, TablePageRequest, TableStructure,
 };
 use crate::safety;
 use crate::secrets::SecretBundle;
@@ -57,6 +57,16 @@ pub trait EngineDriver: Send + Sync {
         ctx: ExecutionContext,
         request: &QueryExecutionRequest,
     ) -> RiftResult<QueryExecutionResponse>;
+    async fn explain_query(
+        &self,
+        _ctx: ExecutionContext,
+        _request: &ExplainRequest,
+    ) -> RiftResult<ExplainPlanResponse> {
+        Err(RiftError::Unsupported(format!(
+            "Visual EXPLAIN is not supported on {:?}.",
+            self.engine()
+        )))
+    }
     async fn fetch_table_page(
         &self,
         ctx: ExecutionContext,
@@ -272,6 +282,38 @@ impl ConnectionManager {
         };
 
         let mut response = driver.execute_query(ctx, request).await?;
+        response.safety = Some(assessment);
+        Ok(response)
+    }
+
+    pub async fn explain_guarded_query(
+        &self,
+        profile: &ConnectionProfile,
+        secrets: Option<&SecretBundle>,
+        request: &ExplainRequest,
+        tab_id: Option<&str>,
+    ) -> RiftResult<ExplainPlanResponse> {
+        let assessment = safety::enforce_explain_safety(
+            profile,
+            &request.query,
+            request.analyze,
+            request.confirmed_destructive_hash.as_deref(),
+        )?;
+
+        let driver = self.get_or_connect(profile, secrets, tab_id).await?;
+        let query_id = request
+            .query_id
+            .clone()
+            .filter(|q| !q.trim().is_empty())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let ctx = ExecutionContext {
+            query_id,
+            max_rows: 1000,
+            tab_id: tab_id.map(ToString::to_string),
+            cancellation: Arc::clone(&self.cancellation),
+        };
+
+        let mut response = driver.explain_query(ctx, request).await?;
         response.safety = Some(assessment);
         Ok(response)
     }

@@ -3,9 +3,10 @@ use tauri::State;
 use crate::drivers::is_transport_closed_error;
 use crate::error::RiftResult;
 use crate::models::{
-    utc_now_rfc3339, QueryExecutionRequest, QueryExecutionResponse, QueryHistoryEntry,
-    QueryHistoryStatus, QueryResult, RedisKeyInspection, RedisScanRequest, RedisScanResponse,
-    SchemaNode, StagingOperation, TablePageRequest, TableStructure,
+    utc_now_rfc3339, ExplainPlanResponse, ExplainRequest, QueryExecutionRequest,
+    QueryExecutionResponse, QueryHistoryEntry, QueryHistoryStatus, QueryResult, RedisKeyInspection,
+    RedisScanRequest, RedisScanResponse, SchemaNode, StagingOperation, TablePageRequest,
+    TableStructure,
 };
 use crate::secrets::sanitize_with_bundle;
 use crate::state::AppState;
@@ -76,6 +77,35 @@ pub async fn execute_query(
             );
             Err(err)
         }
+    }
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn explain_query(
+    state: State<'_, AppState>,
+    request: ExplainRequest,
+    tab_id: Option<String>,
+) -> RiftResult<ExplainPlanResponse> {
+    let profile = state.store.get_connection(&request.connection_id)?;
+    let bundle = match profile.secret_ref.as_deref() {
+        Some(secret_ref) => state.secrets.get(secret_ref)?,
+        None => None,
+    };
+
+    match state
+        .connections
+        .explain_guarded_query(&profile, bundle.as_ref(), &request, tab_id.as_deref())
+        .await
+    {
+        Ok(resp) => Ok(resp),
+        Err(err) if !request.analyze && is_transport_closed_error(&err) => {
+            let _ = state.connections.disconnect(&request.connection_id).await;
+            state
+                .connections
+                .explain_guarded_query(&profile, bundle.as_ref(), &request, tab_id.as_deref())
+                .await
+        }
+        Err(err) => Err(err),
     }
 }
 

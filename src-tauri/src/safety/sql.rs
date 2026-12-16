@@ -112,7 +112,8 @@ fn classify_statement(stmt: &Statement) -> (SafetyClassification, Option<String>
         Statement::Explain {
             analyze, statement, ..
         } => {
-            if *analyze {
+            let has_analyze_opt = *analyze || strip_leading_explain(&stmt.to_string()).1;
+            if has_analyze_opt {
                 classify_statement(statement)
             } else {
                 (SafetyClassification::ReadOnly, None)
@@ -197,6 +198,101 @@ fn classify_set_expr(expr: &SetExpr) -> (SafetyClassification, Option<String>) {
     }
 }
 
+/// Strips leading `EXPLAIN (...)` / `EXPLAIN ANALYZE` / `ANALYZE FORMAT=JSON` prefixes
+/// and returns `(inner_statement, header_had_analyze)`.
+pub fn strip_leading_explain(query: &str) -> (&str, bool) {
+    let mut rest = strip_leading_sql_comments(query);
+    let first_word_end = rest
+        .find(|c: char| c.is_whitespace() || c == '(' || c == ';')
+        .unwrap_or(rest.len());
+    let first_word = rest[..first_word_end].to_ascii_uppercase();
+
+    let mut has_analyze = false;
+    if first_word == "EXPLAIN" {
+        rest = rest[first_word_end..].trim_start();
+    } else if first_word == "ANALYZE" {
+        let after = rest[first_word_end..].trim_start();
+        if after
+            .get(..6)
+            .is_some_and(|p| p.eq_ignore_ascii_case("FORMAT"))
+        {
+            has_analyze = true;
+            rest = after;
+        } else {
+            return (query.trim(), false);
+        }
+    } else {
+        return (query.trim(), false);
+    }
+
+    loop {
+        rest = strip_leading_sql_comments(rest);
+        if rest.starts_with('(') {
+            let mut depth = 0usize;
+            let mut close_idx = None;
+            for (idx, ch) in rest.char_indices() {
+                match ch {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            close_idx = Some(idx);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(end) = close_idx {
+                let inner_opts = &rest[1..end];
+                if inner_opts
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .any(|tok| tok.eq_ignore_ascii_case("ANALYZE"))
+                {
+                    has_analyze = true;
+                }
+                rest = &rest[end + 1..];
+                continue;
+            }
+            break;
+        }
+
+        let word_end = rest
+            .find(|c: char| c.is_whitespace() || c == '=' || c == ';')
+            .unwrap_or(rest.len());
+        if word_end == 0 {
+            break;
+        }
+        let word = &rest[..word_end];
+        if word.eq_ignore_ascii_case("ANALYZE") {
+            has_analyze = true;
+            rest = &rest[word_end..];
+            continue;
+        }
+        if word.eq_ignore_ascii_case("VERBOSE")
+            || word.eq_ignore_ascii_case("EXTENDED")
+            || word.eq_ignore_ascii_case("PARTITIONS")
+        {
+            rest = &rest[word_end..];
+            continue;
+        }
+        if word.eq_ignore_ascii_case("FORMAT") {
+            let after_fmt = rest[word_end..].trim_start();
+            let after_eq = after_fmt.strip_prefix('=').unwrap_or(after_fmt).trim_start();
+            let val_end = after_eq
+                .find(|c: char| c.is_whitespace() || c == ';')
+                .unwrap_or(after_eq.len());
+            if val_end > 0 {
+                rest = &after_eq[val_end..];
+                continue;
+            }
+        }
+        break;
+    }
+
+    (rest.trim(), has_analyze)
+}
+
 /// Fail-closed fallback when vendor-specific syntax cannot be parsed by sqlparser.
 fn classify_sql_fallback(query: &str) -> (SafetyClassification, Vec<String>, Option<String>) {
     let stripped = strip_leading_sql_comments(query);
@@ -207,7 +303,17 @@ fn classify_sql_fallback(query: &str) -> (SafetyClassification, Vec<String>, Opt
         .to_ascii_uppercase();
 
     match first_word.as_str() {
-        "SELECT" | "SHOW" | "DESCRIBE" | "DESC" | "EXPLAIN" | "VALUES" | "WITH" => {
+        "EXPLAIN" | "ANALYZE" => {
+            let (inner, had_analyze) = strip_leading_explain(stripped);
+            if first_word == "EXPLAIN" && !had_analyze {
+                return (SafetyClassification::ReadOnly, Vec::new(), None);
+            }
+            if had_analyze && !inner.is_empty() && inner != stripped {
+                return classify_sql(EngineKind::Postgres, inner);
+            }
+            (SafetyClassification::Write, vec![query.to_string()], None)
+        }
+        "SELECT" | "SHOW" | "DESCRIBE" | "DESC" | "VALUES" | "WITH" => {
             (SafetyClassification::ReadOnly, Vec::new(), None)
         }
         "DROP" | "TRUNCATE" | "ALTER" => (

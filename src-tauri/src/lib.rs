@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod drivers;
 pub mod error;
+pub mod explain;
 pub mod export;
 pub mod linux_desktop;
 pub mod models;
@@ -87,6 +88,7 @@ pub fn run() {
             commands::net::test_connection,
             commands::net::test_connection_draft,
             commands::query::execute_query,
+            commands::query::explain_query,
             commands::query::cancel_query,
             commands::query::list_schema_nodes,
             commands::query::describe_object,

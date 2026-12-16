@@ -16,9 +16,9 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 use crate::drivers::{DriverFactory, EngineDriver, ExecutionContext};
 use crate::error::{RiftError, RiftResult};
 use crate::models::{
-    ColumnMeta, ConnectionProfile, EngineKind, ForeignKeyMeta, IndexMeta, QueryExecutionRequest,
-    QueryExecutionResponse, QueryResult, SchemaNode, SchemaNodeKind, ServerInfo, StagingOperation,
-    TablePageRequest, TableStructure, TlsMode,
+    ColumnMeta, ConnectionProfile, EngineKind, ExplainPlanResponse, ExplainRequest, ForeignKeyMeta,
+    IndexMeta, QueryExecutionRequest, QueryExecutionResponse, QueryResult, SchemaNode,
+    SchemaNodeKind, ServerInfo, StagingOperation, TablePageRequest, TableStructure, TlsMode,
 };
 use crate::net::ssh::{open_ssh_tunnel, SshTunnelGuard};
 use crate::net::tls::build_tls_client_config;
@@ -385,6 +385,60 @@ impl EngineDriver for PostgresDriver {
             results,
             safety: None,
         })
+    }
+
+    async fn explain_query(
+        &self,
+        ctx: ExecutionContext,
+        request: &ExplainRequest,
+    ) -> RiftResult<ExplainPlanResponse> {
+        let single_sql =
+            crate::explain::extract_single_explain_sql(EngineKind::Postgres, &request.query)?;
+        let explain_sql = if request.analyze {
+            format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {single_sql}")
+        } else {
+            format!("EXPLAIN (FORMAT JSON) {single_sql}")
+        };
+
+        let mut client = self.get_client().await?;
+        let _cancel_guard = self.register_cancel(&ctx, client.cancel_token());
+
+        let (messages, rolled_back) = if request.analyze && request.rollback_dry_run {
+            let tx = client
+                .transaction()
+                .await
+                .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+            let msgs = tx
+                .simple_query(&explain_sql)
+                .await
+                .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+            tx.rollback()
+                .await
+                .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+            (msgs, true)
+        } else {
+            let msgs = client
+                .simple_query(&explain_sql)
+                .await
+                .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+            (msgs, false)
+        };
+
+        let mut json_chunks = Vec::new();
+        for msg in messages {
+            if let SimpleQueryMessage::Row(row) = msg {
+                if let Some(chunk) = row.get(0) {
+                    json_chunks.push(chunk.to_string());
+                }
+            }
+        }
+        let raw_json = json_chunks.join("\n");
+        crate::explain::postgres::parse_postgres_explain(
+            &raw_json,
+            request.analyze,
+            rolled_back,
+            ctx.query_id,
+        )
     }
 
     async fn fetch_table_page(

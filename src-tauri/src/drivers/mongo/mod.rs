@@ -18,9 +18,10 @@ use secrecy::ExposeSecret;
 use crate::drivers::{DriverFactory, EngineDriver, ExecutionContext};
 use crate::error::{sanitize_error_text, RiftError, RiftResult};
 use crate::models::{
-    CellValue, ColumnMeta, ConnectionProfile, EngineKind, IndexMeta, QueryExecutionRequest,
-    QueryExecutionResponse, QueryResult, SchemaNode, SchemaNodeKind, ServerInfo, SortDirection,
-    StagingOperation, TablePageRequest, TableStructure, TlsMode,
+    CellValue, ColumnMeta, ConnectionProfile, EngineKind, ExplainPlanResponse, ExplainRequest,
+    IndexMeta, QueryExecutionRequest, QueryExecutionResponse, QueryResult, SchemaNode,
+    SchemaNodeKind, ServerInfo, SortDirection, StagingOperation, TablePageRequest, TableStructure,
+    TlsMode,
 };
 use crate::net::ssh::{open_ssh_tunnel, SshTunnelGuard};
 use crate::secrets::{sanitize_with_bundle, SecretBundle};
@@ -854,6 +855,165 @@ impl EngineDriver for MongoDriver {
             results: vec![result],
             safety: None,
         })
+    }
+
+    async fn explain_query(
+        &self,
+        ctx: ExecutionContext,
+        request: &ExplainRequest,
+    ) -> RiftResult<ExplainPlanResponse> {
+        let parsed = parse_mql(&request.query)?;
+        let db_name = self.default_database_name(request.database.as_deref());
+        let db = self.client.database(db_name);
+        let comment = format!("riftdb-explain:{}", ctx.query_id);
+        let _cancel_guard = self.register_kill_op(&ctx, comment.clone());
+
+        let inner_cmd: Document = match parsed {
+            ParsedMqlCommand::Find {
+                collection,
+                filter,
+                projection,
+                sort,
+                limit,
+                skip,
+                count_only,
+            } => {
+                if count_only {
+                    doc! { "count": collection, "query": filter }
+                } else {
+                    let mut cmd = doc! { "find": collection, "filter": filter };
+                    if let Some(proj) = projection {
+                        cmd.insert("projection", proj);
+                    }
+                    if let Some(s) = sort {
+                        cmd.insert("sort", s);
+                    }
+                    if let Some(lim) = limit {
+                        cmd.insert("limit", lim);
+                    }
+                    if let Some(sk) = skip {
+                        cmd.insert("skip", sk as i64);
+                    }
+                    cmd
+                }
+            }
+            ParsedMqlCommand::FindOne {
+                collection,
+                filter,
+                projection,
+            } => {
+                let mut cmd = doc! { "find": collection, "filter": filter, "limit": 1_i64 };
+                if let Some(proj) = projection {
+                    cmd.insert("projection", proj);
+                }
+                cmd
+            }
+            ParsedMqlCommand::Aggregate {
+                collection,
+                pipeline,
+            } => {
+                doc! {
+                    "aggregate": collection,
+                    "pipeline": pipeline,
+                    "cursor": {}
+                }
+            }
+            ParsedMqlCommand::CountDocuments { collection, filter } => {
+                doc! { "count": collection, "query": filter }
+            }
+            ParsedMqlCommand::Distinct {
+                collection,
+                field,
+                filter,
+            } => {
+                doc! { "distinct": collection, "key": field, "query": filter }
+            }
+            ParsedMqlCommand::UpdateOne {
+                collection,
+                filter,
+                update,
+                upsert,
+            } => {
+                let u_bson = match update {
+                    UpdateSpec::Document(d) => Bson::Document(d),
+                    UpdateSpec::Pipeline(p) => {
+                        Bson::Array(p.into_iter().map(Bson::Document).collect())
+                    }
+                };
+                doc! {
+                    "update": collection,
+                    "updates": [{
+                        "q": filter,
+                        "u": u_bson,
+                        "multi": false,
+                        "upsert": upsert,
+                    }]
+                }
+            }
+            ParsedMqlCommand::UpdateMany {
+                collection,
+                filter,
+                update,
+                upsert,
+            } => {
+                let u_bson = match update {
+                    UpdateSpec::Document(d) => Bson::Document(d),
+                    UpdateSpec::Pipeline(p) => {
+                        Bson::Array(p.into_iter().map(Bson::Document).collect())
+                    }
+                };
+                doc! {
+                    "update": collection,
+                    "updates": [{
+                        "q": filter,
+                        "u": u_bson,
+                        "multi": true,
+                        "upsert": upsert,
+                    }]
+                }
+            }
+            ParsedMqlCommand::DeleteOne { collection, filter } => {
+                doc! {
+                    "delete": collection,
+                    "deletes": [{ "q": filter, "limit": 1_i32 }]
+                }
+            }
+            ParsedMqlCommand::DeleteMany { collection, filter } => {
+                doc! {
+                    "delete": collection,
+                    "deletes": [{ "q": filter, "limit": 0_i32 }]
+                }
+            }
+            ParsedMqlCommand::RunCommand { command, .. } => command,
+            _ => {
+                return Err(RiftError::Unsupported(
+                    "MongoDB EXPLAIN supports find, findOne, aggregate, count, distinct, update, and delete commands."
+                        .to_string(),
+                ));
+            }
+        };
+
+        let verbosity = if request.analyze {
+            "executionStats"
+        } else {
+            "queryPlanner"
+        };
+
+        let reply = db
+            .run_command(doc! {
+                "explain": inner_cmd,
+                "verbosity": verbosity,
+                "comment": comment,
+            })
+            .await
+            .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+        let raw_json_val = Bson::Document(reply).into_relaxed_extjson();
+        let raw_json = serde_json::to_string_pretty(&raw_json_val).map_err(|e| {
+            RiftError::QueryExecution(format!("Failed serializing MongoDB explain plan: {e}"))
+        })?;
+
+        crate::explain::mongo::parse_mongo_explain(&raw_json, request.analyze, ctx.query_id)
     }
 
     async fn fetch_table_page(
