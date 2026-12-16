@@ -30,7 +30,17 @@ import type {
   GitSyncPullResult,
   GitSyncReport,
   GitSyncStatus,
+  ImportFormat,
+  ImportLineError,
+  ImportPreviewRequest,
+  ImportPreviewResponse,
+  ImportProgressEvent,
+  ImportRequest,
+  ImportSourceColumn,
+  ImportSummary,
+  InferredColumnType,
   QueryExecutionRequest,
+  SqlPreviewStatement,
   QueryExecutionResponse,
   QueryHistoryEntry,
   QueryResult,
@@ -184,6 +194,8 @@ interface MockState {
   preferences: Record<string, unknown>;
   cancelledQueryIds: Set<string>;
   cancelledExportIds: Set<string>;
+  cancelledImportIds: Set<string>;
+  importFiles: Record<string, string>;
   redisKeysByDb: Record<number, Record<string, RedisKeyInspection>>;
   storage: StorageInfo;
   vault: {
@@ -589,6 +601,15 @@ function createInitialMockState(): MockState {
     preferences: {},
     cancelledQueryIds: new Set<string>(),
     cancelledExportIds: new Set<string>(),
+    cancelledImportIds: new Set<string>(),
+    importFiles: {
+      "/tmp/sample-users.csv":
+        "id,email,role,active\n1,alice@riftdb.dev,admin,true\n2,bob@riftdb.dev,editor,false\n",
+      "/tmp/sample-users.ndjson":
+        '{"id":1,"email":"alice@riftdb.dev","role":"admin"}\n{"id":2,"email":"bob@riftdb.dev","role":"viewer"}\n',
+      "/tmp/sample-dump.sql":
+        "INSERT INTO public.users (id, email) VALUES (1, 'alice@riftdb.dev');\nINSERT INTO public.users (id, email) VALUES (2, 'bob@riftdb.dev');\n",
+    },
     redisKeysByDb: createInitialRedisDb(),
     storage: {
       currentDataDir: "~/.local/share/com.riftdb.app",
@@ -612,6 +633,7 @@ function createInitialMockState(): MockState {
 
 let mockState: MockState = createInitialMockState();
 const mockExportProgressListeners = new Set<(ev: ExportProgressEvent) => void>();
+const mockImportProgressListeners = new Set<(ev: ImportProgressEvent) => void>();
 const mockGitSyncListeners = new Set<(ev: GitSyncEvent) => void>();
 const mockGitSyncStatusListeners = new Set<(ev: GitSyncStatus) => void>();
 const mockGitRemoteUpdatesListeners = new Set<(ev: GitRemoteUpdateEvent) => void>();
@@ -619,9 +641,14 @@ const mockGitRemoteUpdatesListeners = new Set<(ev: GitRemoteUpdateEvent) => void
 export function __resetMockBackend(): void {
   mockState = createInitialMockState();
   mockExportProgressListeners.clear();
+  mockImportProgressListeners.clear();
   mockGitSyncListeners.clear();
   mockGitSyncStatusListeners.clear();
   mockGitRemoteUpdatesListeners.clear();
+}
+
+export function __seedMockImportFile(filePath: string, content: string): void {
+  mockState.importFiles[filePath] = content;
 }
 
 function mockEngineVersion(engine: EngineKind): string {
@@ -2953,6 +2980,486 @@ export async function cancelExport(exportId: string): Promise<boolean> {
     return callTauri<boolean>("cancel_export", { export_id: exportId });
   }
   mockState.cancelledExportIds.add(exportId);
+  return true;
+}
+
+function mockDetectImportFormat(
+  filePath: string,
+  explicitFormat: ImportFormat | null,
+): ImportFormat {
+  if (explicitFormat) return explicitFormat;
+  const lower = filePath.trim().toLowerCase();
+  if (lower.endsWith(".ndjson") || lower.endsWith(".jsonl")) return "ndjson";
+  if (lower.endsWith(".json")) return "json";
+  if (lower.endsWith(".sql")) return "sql";
+  return "csv";
+}
+
+function mockParseCsvLines(content: string, delimiter: string): string[][] {
+  const sep =
+    delimiter === "\\t" || delimiter === "tab"
+      ? "\t"
+      : delimiter.length === 1
+        ? delimiter
+        : ",";
+  const rows: string[][] = [];
+  const rawLines = content
+    .replace(/^\uFEFF/, "")
+    .replace(/\r\n/g, "\n")
+    .split("\n");
+  for (const line of rawLines) {
+    if (!line.trim()) continue;
+    const fields: string[] = [];
+    let current = "";
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i += 1) {
+      const ch = line[i];
+      if (inQuotes) {
+        if (ch === '"' && line[i + 1] === '"') {
+          current += '"';
+          i += 1;
+        } else if (ch === '"') {
+          inQuotes = false;
+        } else {
+          current += ch;
+        }
+      } else if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === sep) {
+        fields.push(current);
+        current = "";
+      } else {
+        current += ch;
+      }
+    }
+    fields.push(current);
+    rows.push(fields);
+  }
+  return rows;
+}
+
+function mockInferType(samples: string[]): InferredColumnType {
+  const nonEmpty = samples.map((s) => s.trim()).filter((s) => s.length > 0);
+  if (nonEmpty.length === 0) return "text";
+  if (nonEmpty.every((s) => /^(true|false)$/i.test(s))) return "boolean";
+  if (nonEmpty.every((s) => /^-?\d+$/.test(s))) return "integer";
+  if (nonEmpty.every((s) => /^-?\d+(\.\d+)?$/.test(s))) return "float";
+  if (
+    nonEmpty.every(
+      (s) =>
+        (s.startsWith("{") && s.endsWith("}")) ||
+        (s.startsWith("[") && s.endsWith("]")),
+    )
+  ) {
+    return "json";
+  }
+  if (nonEmpty.every((s) => /^\d{4}-\d{2}-\d{2}/.test(s))) return "temporal";
+  return "text";
+}
+
+function mockValueToCell(val: unknown): CellValue {
+  if (val === null || val === undefined) return { kind: "null" };
+  if (typeof val === "boolean") return { kind: "bool", value: val };
+  if (typeof val === "number") {
+    return Number.isInteger(val)
+      ? { kind: "int64", value: String(val) }
+      : { kind: "float64", value: val };
+  }
+  if (typeof val === "object") {
+    return { kind: "json", value: JSON.stringify(val) };
+  }
+  return { kind: "string", value: String(val) };
+}
+
+function mockSplitSqlStatements(content: string): SqlPreviewStatement[] {
+  return content
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+    .map((sql, idx) => ({ line_number: idx + 1, sql }));
+}
+
+function mockParseImportContent(
+  filePath: string,
+  format: ImportFormat,
+  csvDelimiter: string | null,
+  csvHasHeader: boolean | null,
+): {
+  columns: ImportSourceColumn[];
+  rows: CellValue[][];
+  sqlStatements: SqlPreviewStatement[];
+  rawRows: string[][];
+} {
+  const content =
+    mockState.importFiles[filePath] ??
+    (format === "sql"
+      ? "INSERT INTO public.users (id, email) VALUES (1, 'alice@riftdb.dev');\n"
+      : format === "json"
+        ? '[{"id":1,"email":"alice@riftdb.dev"}]'
+        : format === "ndjson"
+          ? '{"id":1,"email":"alice@riftdb.dev"}\n'
+          : "id,email\n1,alice@riftdb.dev\n");
+
+  if (format === "sql") {
+    return {
+      columns: [],
+      rows: [],
+      sqlStatements: mockSplitSqlStatements(content),
+      rawRows: [],
+    };
+  }
+
+  if (format === "csv") {
+    const parsed = mockParseCsvLines(content, csvDelimiter ?? ",");
+    const hasHeader = csvHasHeader ?? true;
+    const headerRow = hasHeader
+      ? (parsed[0] ?? [])
+      : (parsed[0] ?? []).map((_, idx) => `column_${idx + 1}`);
+    const dataRows = hasHeader ? parsed.slice(1) : parsed;
+    const width = Math.max(
+      headerRow.length,
+      ...dataRows.map((r) => r.length),
+      0,
+    );
+    const columns: ImportSourceColumn[] = Array.from(
+      { length: width },
+      (_, idx) => {
+        const samples = dataRows
+          .slice(0, 10)
+          .map((r) => r[idx] ?? "")
+          .filter((v) => v.length > 0);
+        return {
+          index: idx,
+          name: headerRow[idx]?.trim() || `column_${idx + 1}`,
+          inferred_type: mockInferType(samples),
+          sample_values: samples.slice(0, 3),
+        };
+      },
+    );
+    const rows: CellValue[][] = dataRows.map((r) =>
+      Array.from({ length: width }, (_, idx): CellValue => {
+        const raw = r[idx] ?? "";
+        return raw === "" ? { kind: "null" } : { kind: "string", value: raw };
+      }),
+    );
+    return { columns, rows, sqlStatements: [], rawRows: dataRows };
+  }
+
+  let objects: Record<string, unknown>[] = [];
+  if (format === "json") {
+    const parsed = JSON.parse(content);
+    if (!Array.isArray(parsed)) {
+      throw new RiftIpcError({
+        code: "VALIDATION_ERROR",
+        message: "JSON import expects a top-level array of objects.",
+        retryable: false,
+        statement_hash: null,
+      });
+    }
+    objects = parsed.filter(
+      (item): item is Record<string, unknown> =>
+        Boolean(item) && typeof item === "object" && !Array.isArray(item),
+    );
+  } else {
+    objects = content
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0)
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+  }
+
+  const keyOrder: string[] = [];
+  for (const obj of objects) {
+    for (const k of Object.keys(obj)) {
+      if (!keyOrder.includes(k)) keyOrder.push(k);
+    }
+  }
+  const rows = objects.map((obj) => keyOrder.map((k) => mockValueToCell(obj[k])));
+  const rawRows = objects.map((obj) =>
+    keyOrder.map((k) => (obj[k] == null ? "" : String(obj[k]))),
+  );
+  const columns: ImportSourceColumn[] = keyOrder.map((name, idx) => {
+    const samples = rawRows
+      .slice(0, 10)
+      .map((r) => r[idx] ?? "")
+      .filter((v) => v.length > 0);
+    return {
+      index: idx,
+      name,
+      inferred_type: mockInferType(samples),
+      sample_values: samples.slice(0, 3),
+    };
+  });
+  return { columns, rows, sqlStatements: [], rawRows };
+}
+
+export async function onImportProgress(
+  handler: (event: ImportProgressEvent) => void,
+): Promise<() => void> {
+  if (isTauriRuntime()) {
+    return listenToEvent<ImportProgressEvent>("import:progress", handler);
+  }
+  mockImportProgressListeners.add(handler);
+  return () => {
+    mockImportProgressListeners.delete(handler);
+  };
+}
+
+function emitMockImportProgress(ev: ImportProgressEvent): void {
+  for (const listener of mockImportProgressListeners) {
+    listener(ev);
+  }
+}
+
+export async function previewImportFile(
+  request: ImportPreviewRequest,
+): Promise<ImportPreviewResponse> {
+  if (isTauriRuntime()) {
+    return callTauri<ImportPreviewResponse>("preview_import_file", { request });
+  }
+
+  const filePath = request.file_path.trim();
+  if (!filePath) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "Import file path cannot be empty.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+
+  const format = mockDetectImportFormat(filePath, request.format);
+  const parsed = mockParseImportContent(
+    filePath,
+    format,
+    request.csv_delimiter,
+    request.csv_has_header,
+  );
+  const maxRows = Math.max(1, request.max_preview_rows ?? 50);
+  const rawSize = (mockState.importFiles[filePath] ?? "").length;
+
+  return {
+    file_path: filePath,
+    file_size_bytes: Math.max(rawSize, 32),
+    detected_format: format,
+    columns: parsed.columns,
+    preview_rows: parsed.rows.slice(0, maxRows),
+    preview_sql_statements: parsed.sqlStatements.slice(0, maxRows),
+    warnings: [],
+  };
+}
+
+export async function importDataset(
+  request: ImportRequest,
+): Promise<ImportSummary> {
+  if (isTauriRuntime()) {
+    return callTauri<ImportSummary>("import_dataset", { request });
+  }
+
+  const conn = mockState.connections.find((c) => c.id === request.connection_id);
+  if (!conn) {
+    throw new RiftIpcError({
+      code: "NOT_FOUND",
+      message: `Connection '${request.connection_id}' not found.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  if (conn.engine === "redis") {
+    throw new RiftIpcError({
+      code: "UNSUPPORTED",
+      message:
+        "Bulk data import is supported for PostgreSQL, MySQL, MariaDB, and MongoDB.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  if (conn.engine === "mongo" && request.format === "sql") {
+    throw new RiftIpcError({
+      code: "UNSUPPORTED",
+      message: "SQL dump import is not supported for MongoDB connections.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  if (conn.read_only) {
+    throw new RiftIpcError({
+      code: "READ_ONLY_VIOLATION",
+      message: `Connection '${conn.name}' is configured as Read-Only; bulk import is blocked.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+
+  const target = request.target_object.trim();
+  if (request.format !== "sql" && !target) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "Target table or collection name cannot be empty.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+
+  const requiresProdGuard =
+    conn.environment === "prod" ||
+    (conn.environment === "staging" && request.format === "sql");
+  if (requiresProdGuard) {
+    const fingerprint = `bulk-import:${conn.id}:${request.format}:${target}`;
+    const hash = mockHash(fingerprint);
+    if (request.confirmed_destructive_hash !== hash) {
+      throw new RiftIpcError({
+        code: "DESTRUCTIVE_CONFIRMATION_REQUIRED",
+        message: `Bulk ${request.format.toUpperCase()} import into ${target || "database"} on ${conn.environment.toUpperCase()} connection '${conn.name}' requires explicit confirmation.`,
+        retryable: true,
+        statement_hash: hash,
+      });
+    }
+  }
+
+  const importId = request.import_id?.trim() || `imp-${Date.now()}`;
+  const parsed = mockParseImportContent(
+    request.file_path,
+    request.format,
+    request.csv_delimiter,
+    request.csv_has_header,
+  );
+  const totalBytes = Math.max(
+    (mockState.importFiles[request.file_path] ?? "").length,
+    32,
+  );
+
+  if (mockState.cancelledImportIds.has(importId)) {
+    mockState.cancelledImportIds.delete(importId);
+    emitMockImportProgress({
+      import_id: importId,
+      rows_processed: 0,
+      rows_inserted: 0,
+      rows_skipped: 0,
+      bytes_read: 0,
+      total_bytes: totalBytes,
+      done: true,
+      cancelled: true,
+    });
+    throw new RiftIpcError({
+      code: "QUERY_CANCELLED",
+      message: "Import cancelled by user.",
+      retryable: true,
+      statement_hash: null,
+    });
+  }
+
+  const errors: ImportLineError[] = [];
+  let rowsInserted = 0;
+  let rowsSkipped = 0;
+
+  if (request.format === "sql") {
+    for (const stmt of parsed.sqlStatements) {
+      if (stmt.sql.includes("__FAIL_IMPORT__")) {
+        const errMsg = "Mock SQL execution error";
+        if (request.error_policy === "stop_rollback") {
+          throw new RiftIpcError({
+            code: "QUERY_ERROR",
+            message: `Line ${stmt.line_number}: ${errMsg}`,
+            retryable: false,
+            statement_hash: null,
+          });
+        }
+        rowsSkipped += 1;
+        errors.push({ line_number: stmt.line_number, message: errMsg });
+      } else {
+        rowsInserted += 1;
+      }
+    }
+    const total = parsed.sqlStatements.length;
+    emitMockImportProgress({
+      import_id: importId,
+      rows_processed: total,
+      rows_inserted: rowsInserted,
+      rows_skipped: rowsSkipped,
+      bytes_read: totalBytes,
+      total_bytes: totalBytes,
+      done: true,
+      cancelled: false,
+    });
+    return {
+      import_id: importId,
+      rows_processed: total,
+      rows_inserted: rowsInserted,
+      rows_skipped: rowsSkipped,
+      duration_ms: 12,
+      rolled_back: false,
+      errors,
+      truncated_errors: 0,
+    };
+  }
+
+  const enabledMappings = request.mappings.filter(
+    (m) => m.enabled && m.target_column.trim().length > 0,
+  );
+  if (enabledMappings.length === 0) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "At least one mapped column must be enabled before importing.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+
+  const offset =
+    request.format === "csv" && (request.csv_has_header ?? true) ? 2 : 1;
+  for (let i = 0; i < parsed.rawRows.length; i += 1) {
+    const rawRow = parsed.rawRows[i] ?? [];
+    const lineNum = i + offset;
+    const hasError = enabledMappings.some((m) =>
+      (rawRow[m.source_index] ?? "").includes("__FAIL_IMPORT__"),
+    );
+    if (hasError) {
+      const msg = "constraint violation or invalid value";
+      if (request.error_policy === "stop_rollback") {
+        throw new RiftIpcError({
+          code: "QUERY_ERROR",
+          message: `Line ${lineNum}: ${msg}`,
+          retryable: false,
+          statement_hash: null,
+        });
+      }
+      rowsSkipped += 1;
+      errors.push({ line_number: lineNum, message: msg });
+    } else {
+      rowsInserted += 1;
+    }
+  }
+
+  const rowsProcessed = parsed.rawRows.length;
+  emitMockImportProgress({
+    import_id: importId,
+    rows_processed: rowsProcessed,
+    rows_inserted: rowsInserted,
+    rows_skipped: rowsSkipped,
+    bytes_read: totalBytes,
+    total_bytes: totalBytes,
+    done: true,
+    cancelled: false,
+  });
+
+  return {
+    import_id: importId,
+    rows_processed: rowsProcessed,
+    rows_inserted: rowsInserted,
+    rows_skipped: rowsSkipped,
+    duration_ms: 15,
+    rolled_back: false,
+    errors,
+    truncated_errors: 0,
+  };
+}
+
+export async function cancelImport(importId: string): Promise<boolean> {
+  if (isTauriRuntime()) {
+    return callTauri<boolean>("cancel_import", { import_id: importId });
+  }
+  mockState.cancelledImportIds.add(importId);
   return true;
 }
 

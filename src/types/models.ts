@@ -726,3 +726,94 @@ export interface ExplainPlanResponse {
   warnings: string[];
   safety: SafetyAssessment | null;
 }
+
+export type ImportFormat = "csv" | "json" | "ndjson" | "sql";
+
+export type ImportErrorPolicy = "stop_rollback" | "skip_failed";
+
+export type InferredColumnType =
+  | "integer"
+  | "float"
+  | "boolean"
+  | "temporal"
+  | "json"
+  | "text";
+
+export interface ImportSourceColumn {
+  index: number;
+  name: string;
+  inferred_type: InferredColumnType;
+  sample_values: string[];
+}
+
+export interface ImportColumnMapping {
+  source_index: number;
+  source_name: string;
+  target_column: string;
+  enabled: boolean;
+}
+
+export interface SqlPreviewStatement {
+  line_number: number;
+  sql: string;
+}
+
+export interface ImportPreviewRequest {
+  file_path: string;
+  format: ImportFormat | null;
+  csv_delimiter: string | null;
+  csv_has_header: boolean | null;
+  max_preview_rows: number | null;
+}
+
+export interface ImportPreviewResponse {
+  file_path: string;
+  file_size_bytes: number;
+  detected_format: ImportFormat;
+  columns: ImportSourceColumn[];
+  preview_rows: CellValue[][];
+  preview_sql_statements: SqlPreviewStatement[];
+  warnings: string[];
+}
+
+export interface ImportRequest {
+  import_id: string | null;
+  connection_id: string;
+  database: string | null;
+  target_object: string;
+  file_path: string;
+  format: ImportFormat;
+  csv_delimiter: string | null;
+  csv_has_header: boolean | null;
+  mappings: ImportColumnMapping[];
+  batch_size: number | null;
+  error_policy: ImportErrorPolicy;
+  confirmed_destructive_hash: string | null;
+}
+
+export interface ImportProgressEvent {
+  import_id: string;
+  rows_processed: number;
+  rows_inserted: number;
+  rows_skipped: number;
+  bytes_read: number;
+  total_bytes: number;
+  done: boolean;
+  cancelled: boolean;
+}
+
+export interface ImportLineError {
+  line_number: number;
+  message: string;
+}
+
+export interface ImportSummary {
+  import_id: string;
+  rows_processed: number;
+  rows_inserted: number;
+  rows_skipped: number;
+  duration_ms: number;
+  rolled_back: boolean;
+  errors: ImportLineError[];
+  truncated_errors: number;
+}

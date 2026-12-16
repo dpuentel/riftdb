@@ -13,6 +13,7 @@ import {
   Square,
   Table2,
   Terminal,
+  Upload,
   Wand2,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -26,6 +27,7 @@ import {
 import {
   DestructiveGuardModal,
   ExportModal,
+  ImportModal,
   SaveQueryModal,
 } from "@/components/modals";
 import {
@@ -105,6 +107,7 @@ export function WorkspacePane() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const [destructivePrompt, setDestructivePrompt] = useState<{
     kind: "query" | "explain";
     sqlText: string;
@@ -117,6 +120,8 @@ export function WorkspacePane() {
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
   const activeConnection =
     connections.find((c) => c.id === activeTab?.connectionId) ?? null;
+  const supportsBulkImport =
+    activeConnection != null && activeConnection.engine !== "redis";
 
   const isTableTab =
     activeTab?.kind === "table" || activeTab?.kind === "structure";
@@ -500,6 +505,28 @@ export function WorkspacePane() {
               Refresh
             </Button>
 
+            {supportsBulkImport && activeConnection && (
+              <Tooltip
+                content={
+                  activeConnection.read_only
+                    ? "Connection is Read-Only; bulk import is disabled"
+                    : "Import CSV, JSON, NDJSON, or SQL file"
+                }
+              >
+                <span className="inline-flex">
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    disabled={activeConnection.read_only}
+                    onClick={() => setImportModalOpen(true)}
+                  >
+                    <Upload className="h-3 w-3" />
+                    Import
+                  </Button>
+                </span>
+              </Tooltip>
+            )}
+
             {activeConnection && (
               <Button
                 variant="ghost"
@@ -696,6 +723,18 @@ export function WorkspacePane() {
                 }
               : null
           }
+        />
+
+        <ImportModal
+          open={importModalOpen}
+          onOpenChange={setImportModalOpen}
+          connection={activeConnection}
+          database={activeTab.database}
+          defaultTargetObject={qualifiedTable}
+          targetColumns={(activeTab.tableResult?.columns ?? []).map(
+            (col) => col.name,
+          )}
+          onImported={() => void loadTableTabContent()}
         />
       </main>
     );
@@ -1028,6 +1067,28 @@ export function WorkspacePane() {
                 History
               </Button>
 
+              {supportsBulkImport && activeConnection && (
+                <Tooltip
+                  content={
+                    activeConnection.read_only
+                      ? "Connection is Read-Only; bulk import is disabled"
+                      : "Import CSV, JSON, NDJSON, or SQL file"
+                  }
+                >
+                  <span className="inline-flex">
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      disabled={activeConnection.read_only}
+                      onClick={() => setImportModalOpen(true)}
+                    >
+                      <Upload className="h-3 w-3" />
+                      Import
+                    </Button>
+                  </span>
+                </Tooltip>
+              )}
+
               {activeConnection?.engine === "mongo" &&
                 (entriesByTab[activeTab.id]?.length ?? 0) > 0 && (
                   <Tooltip
@@ -1312,6 +1373,15 @@ export function WorkspacePane() {
               }
             : null
         }
+      />
+
+      <ImportModal
+        open={importModalOpen}
+        onOpenChange={setImportModalOpen}
+        connection={activeConnection}
+        database={activeTab.database}
+        defaultTargetObject=""
+        targetColumns={[]}
       />
     </main>
   );
