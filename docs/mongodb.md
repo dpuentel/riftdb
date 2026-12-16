@@ -28,3 +28,10 @@ Switch instantaneously between three result presentations for any MongoDB respon
 - **Raw EJSON:** Formatted Extended JSON ready for clipboard copy or export.
 
 When editing documents inline, changes are anchored strictly by `_id` and queued in the **Staging Drawer**, previewed as structured `$set` / `insertOne` / `deleteOne` operations before committing.
+
+## Visual Explain (`queryPlanner` & `executionStats`)
+
+Click **Explain** in the MongoDB query toolbar to inspect `explain` output as a visual stage tree:
+
+- Supports `find`, `findOne`, `aggregate`, `countDocuments`, `distinct`, `updateOne`/`updateMany`, and `deleteOne`/`deleteMany`.
+- Choose **Explain (Plan Only)** (`queryPlanner`) or **Explain Analyze (Execute)** (`executionStats` with `keysExamined`, `docsExamined`, `nReturned`, and `executionTimeMillisEstimate`), highlighting `COLLSCAN` and slow stages while enforcing `Read-Only` and `Staging`/`Prod` guardrails.

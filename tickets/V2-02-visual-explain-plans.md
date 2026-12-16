@@ -2,7 +2,7 @@
 | :--- | :--- |
 | **ID** | V2-02 |
 | **Phase** | Backlog v2 (Post-MVP) |
-| **Status** | `backlog-v2` |
+| **Status** | `done` |
 | **Priority** | P2 |
 | **Dependencies** | T009, T010, T015 |
 | **Area** | Both |
@@ -21,8 +21,8 @@ Provide an interactive execution-plan tree/flame view for PostgreSQL (`EXPLAIN (
 - Automated index recommendation AI/heuristics beyond highlighting sequential scans and cost hotspots.
 
 ## Acceptance Criteria
-- [ ] One-click `Explain` action renders visual node metrics (`tabular-nums`) for PG, MySQL/MariaDB, and MongoDB.
-- [ ] `Read-Only` connections block `EXPLAIN ANALYZE` on write statements.
+- [x] One-click `Explain` action renders visual node metrics (`tabular-nums`) for PG, MySQL/MariaDB, and MongoDB.
+- [x] `Read-Only` connections block `EXPLAIN ANALYZE` on write statements.
 
 ## Verification & Tests
 - Offline Rust parser tests with captured `EXPLAIN FORMAT=JSON` fixtures from PG, MySQL, MariaDB, and MongoDB, plus Vitest tree rendering tests.

@@ -24,3 +24,11 @@ Instead of firing immediate `UPDATE` queries on every keystroke:
 2. Edits enter the workspace **Staging Store** without mutating the database yet.
 3. Open the **Staging Drawer** (`Cmd/Ctrl+Shift+S` by default) to inspect the generated dialect SQL preview (`BEGIN` / parameterized statements / `COMMIT` or Mongo/Redis equivalents).
 4. **Commit** executes the batch atomically inside a database transaction (rolling back cleanly on any failure), while **Discard** reverts all local un-committed changes.
+
+## Visual `EXPLAIN` & `EXPLAIN ANALYZE`
+
+Click **Explain** in the SQL editor toolbar to inspect the execution plan tree in the **Explain Plan** tab:
+
+- **Planner-Only (`EXPLAIN`):** Uses `EXPLAIN (FORMAT JSON)` on PostgreSQL and `EXPLAIN FORMAT=JSON` on MySQL/MariaDB without executing mutations — safe on `Read-Only` and `Prod` connections.
+- **Execution Stats (`EXPLAIN ANALYZE`):** Runs `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` on PostgreSQL and `ANALYZE FORMAT=JSON` on MariaDB (or rolls back inside a transaction when **Rollback Dry Run** is chosen). Mutating statements remain blocked on `Read-Only` connections and require destructive confirmation on `Staging`/`Prod`.
+- **Hotspot Highlights:** Automatically flags sequential/table scans (`Seq Scan`), large row-estimate skew (`Row Skew`), slow stages (`Slow Stage`), and dominant cost nodes (`High Cost`), with collapsible nodes, buffer metrics, and raw JSON export.
