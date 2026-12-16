@@ -24,13 +24,22 @@ Share connection topologies, folders, and saved queries across machines or teamm
 
 ## Folder-Based Git Sync (`riftdb.gitsync.v1`)
 
-Bind any workspace to a local Git-tracked folder under `Settings -> Data -> Workspace Git Sync` for continuous bidirectional sync across teammates or machines:
+Configure folder-based Git synchronization in **Settings -> Git Sync** (your data always stays safe in local SQLite if you toggle back to **SQLite Only**):
 
+- **Activation & Migration Modes:**
+  - **Migrate SQLite → Folder:** Exports the active workspace into the selected folder (optionally running `git init` and configuring `origin`).
+  - **Import Folder → SQLite:** Loads existing `riftdb.gitsync.v1` files from a folder/repo into SQLite.
+  - **Clone Git Repo:** Clones a remote repository URL into an empty folder, sets up `.gitignore`, and imports existing workspace files (or exports the local workspace if empty).
 - **Deterministic Disk Layout:**
+  - `.gitignore` (automatically protects `*.sqlite*`, `*.db*`, `vault.enc`, `.riftdb-sync-probe`, `.DS_Store`, `Thumbs.db`)
   - `workspace.json` (`schema_version`, `workspace_id`, `name`)
   - `folders.json` (sorted connection folder hierarchy)
   - `connections/<slug>__<id>.json` (canonical sorted JSON with zero secrets)
   - `queries/<slug>__<id>.sql` / `.mql` / `.redis` alongside `<slug>__<id>.meta.json`
-- **Zero Secrets & Local Isolation:** Passwords, SSH private keys, passphrases, TLS client keys, `secret_ref` UUIDs, and query execution history are never written to disk. Local credentials remain intact when synced connections update from disk.
-- **3-Way Merge & Watcher:** A background watcher detects external updates (such as `git pull`) every 2 seconds, updates clean connections/saved queries without interrupting open tabs, and surfaces any 3-way conflicts (`Keep Local` / `Take Disk`) in `Settings -> Data`.
-- **Optional Git CLI Helper:** Inspect branch/ahead/behind/dirty state, initialize a repository, commit changes, pull (`--ff-only`), and push directly from the sync panel (or use your preferred external Git client).
+- **Zero Secrets & Keychain/Vault Git Auth:**
+  - Passwords, SSH private keys, passphrases, TLS client keys, `secret_ref` UUIDs, and query execution history are never written to disk exports.
+  - **SSH (`git@host:org/repo.git`)** works via system SSH keys/agent; **HTTPS (`https://...`)** credentials (username + PAT/password) are stored inside RiftDB's OS Keychain or Encrypted Vault (never inside `.git/config` or workspace JSON) and passed ephemerally to `git` per operation.
+- **Auto-Sync, Auto-Commit & Push, and Auto-Fetch:**
+  - **2s Disk Watcher & 3-Way Merge:** Detects external edits (`git pull`, `git checkout`), updates clean connections/saved queries without interrupting open tabs, and lets you resolve conflicts (`Keep Local` / `Take Disk`).
+  - **Auto-Commit & Push:** Optionally auto-commits and pushes local edits to `origin` after a configurable quiet delay (`10s`, `15s` default, `30s`, `60s`) with a pulsing `Pushing…` status indicator in the status bar and safe non-fast-forward handling (never force-pushes).
+  - **Periodic Auto-Fetch & Remote Updates Modal:** Silently runs `git fetch origin --prune` every `1–60 min`, surfaces a persistent notification (`View & Pull…`, `Later (Xm)`, `Mute`) plus a clickable **`↓N`** badge in the status bar, and offers **Pull Now** (`--ff-only`) or **Pull (Rebase & Autostash)** when local changes or unpushed commits exist.
