@@ -3,11 +3,13 @@ use crate::error::RiftResult;
 use crate::models::ConnectionProfile;
 use crate::secrets::{SecretBundle, SecretManager};
 use crate::storage::SqliteStore;
+use crate::sync::GitSyncManager;
 
 pub struct AppState {
     pub store: SqliteStore,
     pub secrets: SecretManager,
     pub connections: ConnectionManager,
+    pub git_sync: GitSyncManager,
 }
 
 impl AppState {
@@ -16,6 +18,7 @@ impl AppState {
             store,
             secrets,
             connections: ConnectionManager::with_default_drivers(),
+            git_sync: GitSyncManager::new(),
         }
     }
 

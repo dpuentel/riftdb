@@ -10,6 +10,7 @@ pub mod secrets;
 pub mod staging;
 pub mod state;
 pub mod storage;
+pub mod sync;
 
 use tauri::Manager;
 
@@ -35,6 +36,7 @@ pub fn run() {
                 .join(storage::storage_config::VAULT_FILE_NAME);
             let secret_manager = secrets::SecretManager::new(vault_path);
             app.manage(state::AppState::new(store, secret_manager));
+            sync::watcher::spawn_git_sync_watcher(app.handle().clone());
             if commands::updater::has_configured_updater_pubkey(app.handle()) {
                 app.handle()
                     .plugin(tauri_plugin_updater::Builder::new().build())?;
@@ -67,6 +69,17 @@ pub fn run() {
             commands::storage::import_workspace_bundle,
             commands::storage::get_storage_info_cmd,
             commands::storage::set_data_directory_cmd,
+            commands::sync::get_git_sync_status,
+            commands::sync::bind_workspace_git_sync,
+            commands::sync::unbind_workspace_git_sync,
+            commands::sync::set_git_sync_auto,
+            commands::sync::sync_workspace_now,
+            commands::sync::resolve_git_sync_conflict,
+            commands::sync::git_sync_repo_status,
+            commands::sync::git_sync_init_repo,
+            commands::sync::git_sync_commit,
+            commands::sync::git_sync_pull,
+            commands::sync::git_sync_push,
             commands::secrets::get_secret_store_status,
             commands::secrets::enable_encrypted_vault,
             commands::secrets::unlock_encrypted_vault,

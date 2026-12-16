@@ -20,6 +20,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "002_saved_queries_sort_order",
         sql: include_str!("migrations/002_saved_queries_sort_order.sql"),
     },
+    Migration {
+        version: 3,
+        name: "003_git_sync",
+        sql: include_str!("migrations/003_git_sync.sql"),
+    },
 ];
 
 pub fn run_migrations(conn: &mut Connection) -> RiftResult<()> {

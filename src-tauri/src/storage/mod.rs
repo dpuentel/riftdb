@@ -2,7 +2,7 @@ pub mod migrations;
 pub mod portability;
 pub mod storage_config;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -13,7 +13,19 @@ use crate::models::{
     utc_now_rfc3339, ConnectionFolder, ConnectionProfile, EngineKind, EnvironmentTag,
     QueryHistoryEntry, SavedQuery, SshConfig, StorageInfo, TlsConfig, Workspace,
 };
+use portability::{order_folders_topologically, sanitize_options_value, ExportedFolder};
 use storage_config::{resolve_active_data_dir, save_storage_config, DB_FILE_NAME};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitSyncBindingRow {
+    pub workspace_id: String,
+    pub sync_dir: String,
+    pub auto_sync: bool,
+    pub last_synced_at: Option<String>,
+    pub last_disk_fingerprint: Option<String>,
+    pub base_snapshot_json: String,
+    pub updated_at: String,
+}
 
 pub struct SqliteStore {
     conn: Mutex<Connection>,
@@ -881,6 +893,439 @@ impl SqliteStore {
         .map_err(map_db_err)?;
         Ok(())
     }
+
+    // -----------------------------------------------------------------------
+    // Git Sync Metadata & Snapshot Application
+    // -----------------------------------------------------------------------
+
+    pub fn get_workspace(&self, workspace_id: &str) -> RiftResult<Workspace> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT id, name, created_at, updated_at FROM workspaces WHERE id = ?1",
+            [workspace_id],
+            |row| {
+                Ok(Workspace {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    created_at: row.get(2)?,
+                    updated_at: row.get(3)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(map_db_err)?
+        .ok_or_else(|| RiftError::NotFound(format!("Workspace '{workspace_id}' not found.")))
+    }
+
+    pub fn get_workspace_id_for_folder(&self, folder_id: &str) -> RiftResult<Option<String>> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT workspace_id FROM connection_folders WHERE id = ?1",
+            [folder_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_db_err)
+    }
+
+    pub fn get_workspace_id_for_connection(&self, connection_id: &str) -> RiftResult<Option<String>> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT workspace_id FROM connections WHERE id = ?1",
+            [connection_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_db_err)
+    }
+
+    pub fn get_workspace_id_for_saved_query(&self, query_id: &str) -> RiftResult<Option<String>> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT workspace_id FROM saved_queries WHERE id = ?1",
+            [query_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_db_err)
+    }
+
+    pub fn get_git_sync_binding(&self, workspace_id: &str) -> RiftResult<Option<GitSyncBindingRow>> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT workspace_id, sync_dir, auto_sync, last_synced_at, last_disk_fingerprint,
+                    base_snapshot_json, updated_at
+             FROM workspace_git_sync
+             WHERE workspace_id = ?1",
+            [workspace_id],
+            map_git_sync_row,
+        )
+        .optional()
+        .map_err(map_db_err)
+    }
+
+    pub fn list_git_sync_bindings(&self) -> RiftResult<Vec<GitSyncBindingRow>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT workspace_id, sync_dir, auto_sync, last_synced_at, last_disk_fingerprint,
+                        base_snapshot_json, updated_at
+                 FROM workspace_git_sync
+                 ORDER BY workspace_id ASC",
+            )
+            .map_err(map_db_err)?;
+        let rows = stmt
+            .query_map([], map_git_sync_row)
+            .map_err(map_db_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(map_db_err)
+    }
+
+    pub fn upsert_git_sync_binding(&self, row: &GitSyncBindingRow) -> RiftResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO workspace_git_sync (
+                workspace_id, sync_dir, auto_sync, last_synced_at, last_disk_fingerprint,
+                base_snapshot_json, updated_at
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(workspace_id) DO UPDATE SET
+                sync_dir = excluded.sync_dir,
+                auto_sync = excluded.auto_sync,
+                last_synced_at = excluded.last_synced_at,
+                last_disk_fingerprint = excluded.last_disk_fingerprint,
+                base_snapshot_json = excluded.base_snapshot_json,
+                updated_at = excluded.updated_at",
+            params![
+                row.workspace_id,
+                row.sync_dir,
+                i64::from(row.auto_sync),
+                row.last_synced_at,
+                row.last_disk_fingerprint,
+                row.base_snapshot_json,
+                row.updated_at,
+            ],
+        )
+        .map_err(map_db_err)?;
+        Ok(())
+    }
+
+    pub fn delete_git_sync_binding(&self, workspace_id: &str) -> RiftResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "DELETE FROM workspace_git_sync WHERE workspace_id = ?1",
+            [workspace_id],
+        )
+        .map_err(map_db_err)?;
+        Ok(())
+    }
+
+    pub fn apply_sync_snapshot_to_workspace(
+        &self,
+        workspace_id: &str,
+        snapshot: &crate::sync::format::WorkspaceSyncSnapshot,
+    ) -> RiftResult<()> {
+        let now = utc_now_rfc3339();
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction().map_err(map_db_err)?;
+
+        let ws_name = snapshot.workspace_name.trim();
+        if ws_name.is_empty() {
+            return Err(RiftError::Validation(
+                "Synced workspace name cannot be empty.".to_string(),
+            ));
+        }
+
+        let updated_ws = tx
+            .execute(
+                "UPDATE workspaces SET name = ?1, updated_at = ?2 WHERE id = ?3",
+                params![ws_name, now, workspace_id],
+            )
+            .map_err(map_db_err)?;
+        if updated_ws == 0 {
+            return Err(RiftError::NotFound(format!(
+                "Workspace '{workspace_id}' not found."
+            )));
+        }
+
+        struct PreservedConnectionMeta {
+            secret_ref: Option<String>,
+            has_client_key: bool,
+            created_at: String,
+        }
+
+        let existing_conns: HashMap<String, PreservedConnectionMeta> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id, secret_ref, tls_config_json, created_at
+                     FROM connections WHERE workspace_id = ?1",
+                )
+                .map_err(map_db_err)?;
+            let rows = stmt
+                .query_map([workspace_id], |row| {
+                    let id: String = row.get(0)?;
+                    let secret_ref: Option<String> = row.get(1)?;
+                    let tls_json: String = row.get(2)?;
+                    let created_at: String = row.get(3)?;
+                    let tls: TlsConfig = decode_col_json(2, &tls_json)?;
+                    Ok((
+                        id,
+                        PreservedConnectionMeta {
+                            secret_ref,
+                            has_client_key: tls.has_client_key,
+                            created_at,
+                        },
+                    ))
+                })
+                .map_err(map_db_err)?;
+            rows.collect::<Result<HashMap<_, _>, _>>().map_err(map_db_err)?
+        };
+
+        let existing_queries: HashMap<String, String> = {
+            let mut stmt = tx
+                .prepare("SELECT id, created_at FROM saved_queries WHERE workspace_id = ?1")
+                .map_err(map_db_err)?;
+            let rows = stmt
+                .query_map([workspace_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(map_db_err)?;
+            rows.collect::<Result<HashMap<_, _>, _>>().map_err(map_db_err)?
+        };
+
+        let existing_folder_ids: Vec<String> = {
+            let mut stmt = tx
+                .prepare("SELECT id FROM connection_folders WHERE workspace_id = ?1")
+                .map_err(map_db_err)?;
+            let rows = stmt
+                .query_map([workspace_id], |row| row.get(0))
+                .map_err(map_db_err)?;
+            rows.collect::<Result<Vec<String>, _>>().map_err(map_db_err)?
+        };
+
+        // 1. Delete removed saved queries and connections first (never touch SecretStore).
+        for sq_id in existing_queries.keys() {
+            if !snapshot.saved_queries.contains_key(sq_id) {
+                tx.execute(
+                    "DELETE FROM saved_queries WHERE id = ?1 AND workspace_id = ?2",
+                    params![sq_id, workspace_id],
+                )
+                .map_err(map_db_err)?;
+            }
+        }
+        for conn_id in existing_conns.keys() {
+            if !snapshot.connections.contains_key(conn_id) {
+                tx.execute(
+                    "DELETE FROM connections WHERE id = ?1 AND workspace_id = ?2",
+                    params![conn_id, workspace_id],
+                )
+                .map_err(map_db_err)?;
+            }
+        }
+
+        // 2. Upsert folders topologically so parent_id FKs always resolve cleanly.
+        let exported_folders: Vec<ExportedFolder> = snapshot
+            .folders
+            .values()
+            .map(|f| ExportedFolder {
+                id: f.id.clone(),
+                parent_id: f.parent_id.clone(),
+                name: f.name.clone(),
+                sort_order: f.sort_order,
+            })
+            .collect();
+        let ordered_folders = order_folders_topologically(&exported_folders);
+        let valid_folder_ids: HashSet<String> =
+            ordered_folders.iter().map(|f| f.id.clone()).collect();
+
+        for folder in &ordered_folders {
+            let trimmed = folder.name.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let parent_id = folder
+                .parent_id
+                .as_ref()
+                .filter(|pid| valid_folder_ids.contains(*pid) && *pid != &folder.id)
+                .cloned();
+            tx.execute(
+                "INSERT INTO connection_folders (id, workspace_id, parent_id, name, sort_order)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET
+                    workspace_id = excluded.workspace_id,
+                    parent_id = excluded.parent_id,
+                    name = excluded.name,
+                    sort_order = excluded.sort_order",
+                params![folder.id, workspace_id, parent_id, trimmed, folder.sort_order],
+            )
+            .map_err(map_db_err)?;
+        }
+
+        // 3. Upsert connections, preserving local secret_ref, tls.has_client_key, and created_at.
+        let mut valid_conn_ids: HashSet<String> = HashSet::new();
+        for c in snapshot.connections.values() {
+            let trimmed_name = c.name.trim();
+            if trimmed_name.is_empty() {
+                continue;
+            }
+            let preserved = existing_conns.get(&c.id);
+            let folder_id = c
+                .folder_id
+                .as_ref()
+                .filter(|fid| valid_folder_ids.contains(*fid))
+                .cloned();
+            let tls = TlsConfig {
+                mode: c.tls.mode,
+                ca_cert_path: c.tls.ca_cert_path.clone(),
+                client_cert_path: c.tls.client_cert_path.clone(),
+                has_client_key: preserved.map(|p| p.has_client_key).unwrap_or(false),
+            };
+            let ssh = SshConfig {
+                enabled: c.ssh.enabled,
+                host: c.ssh.host.clone(),
+                port: c.ssh.port,
+                username: c.ssh.username.clone(),
+                auth_method: c.ssh.auth_method,
+                private_key_path: c.ssh.private_key_path.clone(),
+                known_host_fingerprint: c.ssh.known_host_fingerprint.clone(),
+            };
+            let secret_ref = preserved.and_then(|p| p.secret_ref.clone());
+            let created_at = preserved
+                .map(|p| p.created_at.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| now.clone());
+
+            let engine_str = serialize_enum(&c.engine)?;
+            let env_str = serialize_enum(&c.environment)?;
+            let tls_json = serde_json::to_string(&tls).map_err(map_json_err)?;
+            let ssh_json = serde_json::to_string(&ssh).map_err(map_json_err)?;
+            let options_json =
+                serde_json::to_string(&sanitize_options_value(&c.options)).map_err(map_json_err)?;
+
+            tx.execute(
+                "INSERT INTO connections (
+                    id, workspace_id, folder_id, name, engine, environment, host, port,
+                    database_name, username, tls_config_json, ssh_config_json, read_only,
+                    secret_ref, options_json, sort_order, created_at, updated_at
+                 )
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                 ON CONFLICT(id) DO UPDATE SET
+                    workspace_id = excluded.workspace_id,
+                    folder_id = excluded.folder_id,
+                    name = excluded.name,
+                    engine = excluded.engine,
+                    environment = excluded.environment,
+                    host = excluded.host,
+                    port = excluded.port,
+                    database_name = excluded.database_name,
+                    username = excluded.username,
+                    tls_config_json = excluded.tls_config_json,
+                    ssh_config_json = excluded.ssh_config_json,
+                    read_only = excluded.read_only,
+                    secret_ref = excluded.secret_ref,
+                    options_json = excluded.options_json,
+                    sort_order = excluded.sort_order,
+                    updated_at = excluded.updated_at",
+                params![
+                    c.id,
+                    workspace_id,
+                    folder_id,
+                    trimmed_name,
+                    engine_str,
+                    env_str,
+                    c.host,
+                    i64::from(c.port),
+                    c.database_name,
+                    c.username,
+                    tls_json,
+                    ssh_json,
+                    i64::from(c.read_only),
+                    secret_ref,
+                    options_json,
+                    c.sort_order,
+                    created_at,
+                    now,
+                ],
+            )
+            .map_err(map_db_err)?;
+            valid_conn_ids.insert(c.id.clone());
+        }
+
+        // 4. Delete removed folders now that kept connections/folders no longer reference them.
+        for folder_id in &existing_folder_ids {
+            if !valid_folder_ids.contains(folder_id) {
+                tx.execute(
+                    "DELETE FROM connection_folders WHERE id = ?1 AND workspace_id = ?2",
+                    params![folder_id, workspace_id],
+                )
+                .map_err(map_db_err)?;
+            }
+        }
+
+        // 5. Upsert saved queries, preserving created_at and clearing dangling connection_id.
+        for sq in snapshot.saved_queries.values() {
+            let trimmed_title = sq.title.trim();
+            if trimmed_title.is_empty() {
+                continue;
+            }
+            let conn_id = sq
+                .connection_id
+                .as_ref()
+                .filter(|cid| valid_conn_ids.contains(*cid))
+                .cloned();
+            let created_at = existing_queries
+                .get(&sq.id)
+                .cloned()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| now.clone());
+            let engine_str = serialize_enum(&sq.engine)?;
+
+            tx.execute(
+                "INSERT INTO saved_queries (
+                    id, workspace_id, connection_id, folder_name, title, engine, body,
+                    sort_order, created_at, updated_at
+                 )
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT(id) DO UPDATE SET
+                    workspace_id = excluded.workspace_id,
+                    connection_id = excluded.connection_id,
+                    folder_name = excluded.folder_name,
+                    title = excluded.title,
+                    engine = excluded.engine,
+                    body = excluded.body,
+                    sort_order = excluded.sort_order,
+                    updated_at = excluded.updated_at",
+                params![
+                    sq.id,
+                    workspace_id,
+                    conn_id,
+                    sq.folder_name,
+                    trimmed_title,
+                    engine_str,
+                    sq.body,
+                    sq.sort_order,
+                    created_at,
+                    now,
+                ],
+            )
+            .map_err(map_db_err)?;
+        }
+
+        tx.commit().map_err(map_db_err)?;
+        Ok(())
+    }
+}
+
+fn map_git_sync_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GitSyncBindingRow> {
+    let auto_sync_i64: i64 = row.get(2)?;
+    Ok(GitSyncBindingRow {
+        workspace_id: row.get(0)?,
+        sync_dir: row.get(1)?,
+        auto_sync: auto_sync_i64 != 0,
+        last_synced_at: row.get(3)?,
+        last_disk_fingerprint: row.get(4)?,
+        base_snapshot_json: row.get(5)?,
+        updated_at: row.get(6)?,
+    })
 }
 
 fn map_db_err(err: rusqlite::Error) -> RiftError {

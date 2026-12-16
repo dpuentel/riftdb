@@ -58,12 +58,16 @@ pub fn rename_workspace(
     workspace_id: String,
     name: String,
 ) -> RiftResult<Workspace> {
-    state.store.rename_workspace(&workspace_id, &name)
+    let ws = state.store.rename_workspace(&workspace_id, &name)?;
+    state.git_sync.notify_local_change(&state.store, &ws.id);
+    Ok(ws)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn delete_workspace(state: State<'_, AppState>, workspace_id: String) -> RiftResult<()> {
-    state.store.delete_workspace(&workspace_id)
+    state.store.delete_workspace(&workspace_id)?;
+    state.git_sync.clear_workspace_cache(&workspace_id);
+    Ok(())
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -79,12 +83,23 @@ pub fn save_folder(
     state: State<'_, AppState>,
     folder: ConnectionFolder,
 ) -> RiftResult<ConnectionFolder> {
-    state.store.save_folder(&folder)
+    let saved = state.store.save_folder(&folder)?;
+    state
+        .git_sync
+        .notify_local_change(&state.store, &saved.workspace_id);
+    Ok(saved)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn delete_folder(state: State<'_, AppState>, folder_id: String) -> RiftResult<()> {
-    state.store.delete_folder(&folder_id)
+    let ws_id = state.store.get_workspace_id_for_folder(&folder_id)?;
+    state.store.delete_folder(&folder_id)?;
+    if let Some(workspace_id) = ws_id {
+        state
+            .git_sync
+            .notify_local_change(&state.store, &workspace_id);
+    }
+    Ok(())
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -103,6 +118,9 @@ pub async fn save_connection(
     let (profile, incoming) = payload.into_bundle_and_profile();
     let saved = state.save_connection_with_secrets(profile, incoming)?;
     let _ = state.connections.disconnect(&saved.id).await;
+    state
+        .git_sync
+        .notify_local_change(&state.store, &saved.workspace_id);
     Ok(saved)
 }
 
@@ -111,8 +129,17 @@ pub async fn delete_connection(
     state: State<'_, AppState>,
     connection_id: String,
 ) -> RiftResult<()> {
+    let ws_id = state
+        .store
+        .get_workspace_id_for_connection(&connection_id)?;
     let _ = state.connections.disconnect(&connection_id).await;
-    state.delete_connection_with_secrets(&connection_id)
+    state.delete_connection_with_secrets(&connection_id)?;
+    if let Some(workspace_id) = ws_id {
+        state
+            .git_sync
+            .notify_local_change(&state.store, &workspace_id);
+    }
+    Ok(())
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -121,7 +148,11 @@ pub fn reorder_connections(
     workspace_id: String,
     ordered_ids: Vec<String>,
 ) -> RiftResult<()> {
-    state.store.reorder_connections(&workspace_id, &ordered_ids)
+    state.store.reorder_connections(&workspace_id, &ordered_ids)?;
+    state
+        .git_sync
+        .notify_local_change(&state.store, &workspace_id);
+    Ok(())
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -134,12 +165,23 @@ pub fn list_saved_queries(
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn save_query(state: State<'_, AppState>, query: SavedQuery) -> RiftResult<SavedQuery> {
-    state.store.save_query(&query)
+    let saved = state.store.save_query(&query)?;
+    state
+        .git_sync
+        .notify_local_change(&state.store, &saved.workspace_id);
+    Ok(saved)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn delete_saved_query(state: State<'_, AppState>, query_id: String) -> RiftResult<()> {
-    state.store.delete_saved_query(&query_id)
+    let ws_id = state.store.get_workspace_id_for_saved_query(&query_id)?;
+    state.store.delete_saved_query(&query_id)?;
+    if let Some(workspace_id) = ws_id {
+        state
+            .git_sync
+            .notify_local_change(&state.store, &workspace_id);
+    }
+    Ok(())
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -150,7 +192,11 @@ pub fn reorder_saved_queries(
 ) -> RiftResult<()> {
     state
         .store
-        .reorder_saved_queries(&workspace_id, &ordered_ids)
+        .reorder_saved_queries(&workspace_id, &ordered_ids)?;
+    state
+        .git_sync
+        .notify_local_change(&state.store, &workspace_id);
+    Ok(())
 }
 
 #[tauri::command(rename_all = "snake_case")]

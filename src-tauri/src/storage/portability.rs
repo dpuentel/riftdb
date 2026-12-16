@@ -113,7 +113,7 @@ const SENSITIVE_OPTION_KEYS: &[&str] = &[
     "tls_client_key",
 ];
 
-fn sanitize_options_value(value: &serde_json::Value) -> serde_json::Value {
+pub(crate) fn sanitize_options_value(value: &serde_json::Value) -> serde_json::Value {
     match value {
         serde_json::Value::Object(map) => {
             let mut clean = serde_json::Map::new();
@@ -167,7 +167,7 @@ fn to_exported_connection(profile: &ConnectionProfile) -> ExportedConnection {
     }
 }
 
-fn order_folders_topologically(folders: &[ExportedFolder]) -> Vec<ExportedFolder> {
+pub(crate) fn order_folders_topologically(folders: &[ExportedFolder]) -> Vec<ExportedFolder> {
     let mut remaining: Vec<ExportedFolder> = folders.to_vec();
     let known_ids: HashSet<String> = remaining.iter().map(|f| f.id.clone()).collect();
     for folder in &mut remaining {
