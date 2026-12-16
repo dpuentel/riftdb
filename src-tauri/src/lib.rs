@@ -1,5 +1,6 @@
 pub mod commands;
 pub mod drivers;
+pub mod dump;
 pub mod error;
 pub mod explain;
 pub mod export;
@@ -115,6 +116,11 @@ pub fn run() {
             commands::import::preview_import_file,
             commands::import::import_dataset,
             commands::import::cancel_import,
+            commands::dump::dump_database,
+            commands::dump::cancel_dump,
+            commands::dump::inspect_dump_file,
+            commands::dump::restore_dump,
+            commands::dump::cancel_restore,
             commands::schema_tools::introspect_schema_graph,
             commands::schema_tools::compare_schemas,
             commands::schema_tools::write_diagram_export,

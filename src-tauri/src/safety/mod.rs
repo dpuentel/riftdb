@@ -193,6 +193,63 @@ pub fn enforce_import_safety(
     Ok(())
 }
 
+/// Validates engine compatibility, Read-Only locks, and Staging/Prod confirmation hashes before dump restore.
+pub fn enforce_restore_safety(
+    profile: &ConnectionProfile,
+    file_label: &str,
+    has_destructive_statements: bool,
+    confirmed_destructive_hash: Option<&str>,
+) -> RiftResult<()> {
+    if !matches!(
+        profile.engine,
+        EngineKind::Postgres | EngineKind::Mysql | EngineKind::Mariadb | EngineKind::Mongo
+    ) {
+        return Err(RiftError::Unsupported(format!(
+            "Dump restore is supported for PostgreSQL, MySQL, MariaDB, and MongoDB (got {:?}).",
+            profile.engine
+        )));
+    }
+
+    if profile.read_only {
+        return Err(RiftError::ReadOnlyViolation(format!(
+            "Connection '{}' is configured as Read-Only; dump restore is blocked.",
+            profile.name
+        )));
+    }
+
+    let requires_confirmation = matches!(
+        profile.environment,
+        EnvironmentTag::Prod | EnvironmentTag::Staging
+    );
+    if requires_confirmation {
+        let fingerprint = format!(
+            "restore-dump:{}:{}:{}",
+            profile.id,
+            file_label.trim(),
+            has_destructive_statements
+        );
+        let expected_hash = sql::compute_statement_hash(&fingerprint);
+        if confirmed_destructive_hash != Some(expected_hash.as_str()) {
+            return Err(RiftError::DestructiveConfirmationRequired {
+                statement_hash: expected_hash,
+                reason: format!(
+                    "Restoring dump '{}' onto {} connection '{}'{} requires explicit confirmation.",
+                    file_label.trim(),
+                    format!("{:?}", profile.environment).to_uppercase(),
+                    profile.name,
+                    if has_destructive_statements {
+                        " (contains DROP/TRUNCATE/DELETE statements)"
+                    } else {
+                        ""
+                    }
+                ),
+            });
+        }
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,5 +442,28 @@ mod tests {
             other => panic!("unexpected error: {other:?}"),
         };
         assert!(enforce_import_safety(&prod_pg, "public.users", "csv", Some(&hash)).is_ok());
+    }
+
+    #[test]
+    fn restore_safety_blocks_readonly_and_guards_staging_and_prod() {
+        let redis = test_profile(EngineKind::Redis, EnvironmentTag::Dev, false);
+        assert!(matches!(
+            enforce_restore_safety(&redis, "backup.sql", true, None),
+            Err(RiftError::Unsupported(_))
+        ));
+
+        let ro = test_profile(EngineKind::Postgres, EnvironmentTag::Prod, true);
+        assert!(matches!(
+            enforce_restore_safety(&ro, "backup.sql", true, None),
+            Err(RiftError::ReadOnlyViolation(_))
+        ));
+
+        let staging = test_profile(EngineKind::Mysql, EnvironmentTag::Staging, false);
+        let err = enforce_restore_safety(&staging, "backup.sql", true, None).unwrap_err();
+        let hash = match err {
+            RiftError::DestructiveConfirmationRequired { statement_hash, .. } => statement_hash,
+            other => panic!("Expected confirmation challenge, got {other:?}"),
+        };
+        assert!(enforce_restore_safety(&staging, "backup.sql", true, Some(&hash)).is_ok());
     }
 }

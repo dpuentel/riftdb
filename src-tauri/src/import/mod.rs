@@ -4,8 +4,10 @@ pub mod sql;
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::io::BufReader;
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
+
+use flate2::read::GzDecoder;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
@@ -620,27 +622,50 @@ impl ImportRecordStream {
     }
 }
 
-pub fn open_sql_stream(file_path: &str) -> RiftResult<(u64, SqlStatementStreamReader<BufReader<File>>)> {
+/// Returns `(file_size_bytes, is_gzip, buffered_reader)` transparently decompressing gzip inputs.
+pub fn open_buffered_maybe_gzip(file_path: &str) -> RiftResult<(u64, bool, Box<dyn BufRead + Send>)> {
     let trimmed = file_path.trim();
     if trimmed.is_empty() {
         return Err(RiftError::Validation(
-            "Import file path cannot be empty.".to_string(),
+            "File path cannot be empty.".to_string(),
         ));
     }
     let path = Path::new(trimmed);
     let meta = fs::metadata(path).map_err(|e| {
         RiftError::Storage(format!(
-            "Failed accessing SQL file '{}': {e}",
+            "Failed accessing file '{}': {e}",
             path.display()
         ))
     })?;
+    let mut probe = File::open(path).map_err(|e| {
+        RiftError::Storage(format!(
+            "Failed opening file '{}': {e}",
+            path.display()
+        ))
+    })?;
+    let mut magic = [0u8; 2];
+    let n = probe.read(&mut magic).unwrap_or(0);
+    drop(probe);
+
     let file = File::open(path).map_err(|e| {
         RiftError::Storage(format!(
-            "Failed opening SQL file '{}': {e}",
+            "Failed opening file '{}': {e}",
             path.display()
         ))
     })?;
-    Ok((meta.len(), SqlStatementStreamReader::new(BufReader::new(file))))
+
+    if n == 2 && magic == [0x1f, 0x8b] {
+        Ok((meta.len(), true, Box::new(BufReader::new(GzDecoder::new(file)))))
+    } else {
+        Ok((meta.len(), false, Box::new(BufReader::new(file))))
+    }
+}
+
+pub fn open_sql_stream(
+    file_path: &str,
+) -> RiftResult<(u64, SqlStatementStreamReader<Box<dyn BufRead + Send>>)> {
+    let (size, _is_gzip, reader) = open_buffered_maybe_gzip(file_path)?;
+    Ok((size, SqlStatementStreamReader::new(reader)))
 }
 
 pub fn preview_file(req: &ImportPreviewRequest) -> RiftResult<ImportPreviewResponse> {
