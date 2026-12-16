@@ -20,6 +20,7 @@ export interface CommandPaletteProps {
   onOpenWorkspacePortability?: () => void;
   onOpenCreateWorkspace?: () => void;
   onOpenManageWorkspaces?: () => void;
+  onOpenDecoderScripts?: () => void;
   onOpenGitSync?: () => void;
   onNewConnection: () => void;
 }
@@ -31,6 +32,7 @@ export function CommandPalette({
   onOpenWorkspacePortability,
   onOpenCreateWorkspace,
   onOpenManageWorkspaces,
+  onOpenDecoderScripts,
   onOpenGitSync,
   onNewConnection,
 }: CommandPaletteProps) {
@@ -130,6 +132,16 @@ export function CommandPalette({
             },
           ]
         : []),
+      ...(onOpenDecoderScripts
+        ? [
+            {
+              id: "action.decoder-scripts",
+              group: "Actions" as const,
+              label: "Manage Column Decoders (Base64 / JS / TS)",
+              onSelect: () => onOpenDecoderScripts(),
+            },
+          ]
+        : []),
       ...(onOpenWorkspacePortability
         ? [
             {
@@ -186,6 +198,7 @@ export function CommandPalette({
     onOpenWorkspacePortability,
     onOpenCreateWorkspace,
     onOpenManageWorkspaces,
+    onOpenDecoderScripts,
     onOpenGitSync,
     onNewConnection,
   ]);

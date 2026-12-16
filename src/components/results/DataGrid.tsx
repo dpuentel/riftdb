@@ -1,3 +1,4 @@
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   columnResizingFeature,
   columnSizingFeature,
@@ -15,6 +16,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  Code2,
   Copy,
   Eye,
   Pencil,
@@ -32,6 +34,11 @@ import {
   type MouseEvent,
 } from "react";
 import {
+  cellToPlainJsValue,
+  decodeCellValue,
+  getDecoderLabel,
+} from "@/lib/cellDecoders";
+import {
   formatCellValue,
   isNumericCell,
   parseEditedCellInput,
@@ -47,7 +54,9 @@ import {
 import { buildRowKey, type StagedEntry, useToastStore } from "@/stores";
 import type {
   CellValue,
+  ColumnDecoderAssignment,
   ColumnMeta,
+  CustomDecoderScript,
   EngineKind,
   KeyValuePair,
   QueryResult,
@@ -152,6 +161,13 @@ export interface DataGridProps {
   onSelectCell?: (target: SelectedCellTarget) => void;
   onInspectCell?: (target: SelectedCellTarget) => void;
   staging?: DataGridStagingProps;
+  columnDecoders?: Record<string, ColumnDecoderAssignment>;
+  decoderScripts?: CustomDecoderScript[];
+  onSetColumnDecoder?: (
+    columnName: string,
+    assignment: ColumnDecoderAssignment | null,
+  ) => void;
+  onManageDecoders?: () => void;
 }
 
 function estimateColumnWidth(col: ColumnMeta): number {
@@ -270,6 +286,10 @@ export function DataGrid({
   onSelectCell,
   onInspectCell,
   staging,
+  columnDecoders,
+  decoderScripts = [],
+  onSetColumnDecoder,
+  onManageDecoders,
 }: DataGridProps) {
   const pushToast = useToastStore((s) => s.pushToast);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -840,6 +860,111 @@ export function DataGrid({
                       </div>
                     )}
 
+                    {onSetColumnDecoder && (() => {
+                      const activeAssignment = columnDecoders?.[colMeta.name];
+                      const hasDecoder =
+                        activeAssignment != null &&
+                        activeAssignment.kind !== "none";
+                      return (
+                        <DropdownMenu.Root>
+                          <DropdownMenu.Trigger asChild>
+                            <button
+                              type="button"
+                              aria-label={`Column decoder for ${colMeta.name}`}
+                              onClick={(e) => e.stopPropagation()}
+                              className={`mr-1 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded transition-colors cursor-pointer ${
+                                hasDecoder
+                                  ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                  : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                              }`}
+                            >
+                              <Code2 className="h-3 w-3" />
+                            </button>
+                          </DropdownMenu.Trigger>
+                          <DropdownMenu.Portal>
+                            <DropdownMenu.Content
+                              align="end"
+                              sideOffset={4}
+                              className="z-50 min-w-44 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 text-xs text-[var(--text-primary)] shadow-lg"
+                            >
+                              <div className="px-2 py-1 text-[0.625rem] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                Value Decoder ({getDecoderLabel(activeAssignment, decoderScripts)})
+                              </div>
+                              {(
+                                [
+                                  { kind: "none", label: "Raw (Default)" },
+                                  { kind: "base64_utf8", label: "Base64 → UTF-8" },
+                                  { kind: "base64_json", label: "Base64 → JSON" },
+                                  { kind: "base64_hex", label: "Base64 → Hex" },
+                                ] as const
+                              ).map((opt) => (
+                                <DropdownMenu.Item
+                                  key={opt.kind}
+                                  onSelect={() =>
+                                    onSetColumnDecoder(
+                                      colMeta.name,
+                                      opt.kind === "none"
+                                        ? null
+                                        : { kind: opt.kind },
+                                    )
+                                  }
+                                  className={`flex h-6 cursor-pointer items-center rounded-[var(--radius-sm)] px-2 outline-none data-[highlighted]:bg-[var(--accent-soft)] ${
+                                    (activeAssignment?.kind ?? "none") === opt.kind
+                                      ? "font-semibold text-[var(--accent)]"
+                                      : ""
+                                  }`}
+                                >
+                                  {opt.label}
+                                </DropdownMenu.Item>
+                              ))}
+
+                              {decoderScripts.length > 0 && (
+                                <>
+                                  <DropdownMenu.Separator className="my-1 h-px bg-[var(--border-subtle)]" />
+                                  {decoderScripts.map((script) => (
+                                    <DropdownMenu.Item
+                                      key={script.id}
+                                      onSelect={() =>
+                                        onSetColumnDecoder(colMeta.name, {
+                                          kind: "script",
+                                          scriptId: script.id,
+                                        })
+                                      }
+                                      className={`flex h-6 cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-sm)] px-2 outline-none data-[highlighted]:bg-[var(--accent-soft)] ${
+                                        activeAssignment?.kind === "script" &&
+                                        activeAssignment.scriptId === script.id
+                                          ? "font-semibold text-[var(--accent)]"
+                                          : ""
+                                      }`}
+                                    >
+                                      <span className="truncate">
+                                        {script.name}
+                                      </span>
+                                      <span className="font-mono text-[0.625rem] uppercase text-[var(--text-muted)]">
+                                        {script.language}
+                                      </span>
+                                    </DropdownMenu.Item>
+                                  ))}
+                                </>
+                              )}
+
+                              {onManageDecoders && (
+                                <>
+                                  <DropdownMenu.Separator className="my-1 h-px bg-[var(--border-subtle)]" />
+                                  <DropdownMenu.Item
+                                    onSelect={() => onManageDecoders()}
+                                    className="flex h-6 cursor-pointer items-center rounded-[var(--radius-sm)] px-2 text-[var(--accent)] outline-none data-[highlighted]:bg-[var(--accent-soft)]"
+                                  >
+                                    Manage JS/TS Scripts…
+                                  </DropdownMenu.Item>
+                                </>
+                              )}
+                            </DropdownMenu.Content>
+                          </DropdownMenu.Portal>
+                        </DropdownMenu.Root>
+                      );
+                    })()}
+
                     <div
                       role="separator"
                       aria-orientation="vertical"
@@ -1050,8 +1175,30 @@ export function DataGrid({
                         : originalCell;
 
                     const isModified = Boolean(stagedUpdate);
-                    const numeric = isNumericCell(cell);
-                    const truncatable = isTruncatableCell(cell);
+                    const activeDecoder = columnDecoders?.[colMeta.name];
+                    const decodedResult =
+                      activeDecoder && activeDecoder.kind !== "none"
+                        ? decodeCellValue(
+                            cell,
+                            activeDecoder,
+                            decoderScripts,
+                            colMeta.name,
+                            activeDecoder.kind === "script"
+                              ? Object.fromEntries(
+                                  result.columns.map((c, idx) => [
+                                    c.name,
+                                    cellToPlainJsValue(
+                                      row.original[idx] ?? { kind: "null" },
+                                    ),
+                                  ]),
+                                )
+                              : {},
+                          )
+                        : null;
+                    const numeric = !decodedResult && isNumericCell(cell);
+                    const truncatable = decodedResult
+                      ? decodedResult.decoded.length > LONG_TEXT_THRESHOLD
+                      : isTruncatableCell(cell);
                     const isActive =
                       activeCell?.row === vRow.index &&
                       activeCell?.col === vCol.index;
@@ -1234,7 +1381,22 @@ export function DataGrid({
                         ) : (
                           <>
                             <div className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">
-                              <CellDisplay cell={cell} />
+                              {decodedResult ? (
+                                decodedResult.ok ? (
+                                  <span
+                                    data-decoded-cell={colMeta.name}
+                                    className="font-mono-code text-[0.75rem] text-[var(--accent)]"
+                                  >
+                                    {decodedResult.decoded}
+                                  </span>
+                                ) : (
+                                  <span className="font-mono-code text-[0.6875rem] text-[var(--status-danger)]">
+                                    [decode error: {decodedResult.error}]
+                                  </span>
+                                )
+                              ) : (
+                                <CellDisplay cell={cell} />
+                              )}
                             </div>
                             {truncatable && (
                               <span

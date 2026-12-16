@@ -12,6 +12,12 @@ import type {
   ConnectionFolder,
   ConnectionProfile,
   DiffStatus,
+  DumpInspectRequest,
+  DumpInspectResponse,
+  DumpKind,
+  DumpProgressEvent,
+  DumpRequest,
+  DumpSummary,
   EngineKind,
   ErCardinality,
   ErRelationship,
@@ -55,6 +61,9 @@ import type {
   RedisScanRequest,
   RedisScanResponse,
   RedisScannedKey,
+  RestoreDumpRequest,
+  RestoreProgressEvent,
+  RestoreSummary,
   RiftErrorPayload,
   SaveConnectionPayload,
   SavedQuery,
@@ -207,7 +216,10 @@ interface MockState {
   cancelledQueryIds: Set<string>;
   cancelledExportIds: Set<string>;
   cancelledImportIds: Set<string>;
+  cancelledDumpIds: Set<string>;
+  cancelledRestoreIds: Set<string>;
   importFiles: Record<string, string>;
+  dumpFiles: Record<string, string>;
   schemaGraphs: Record<string, SchemaGraph>;
   redisKeysByDb: Record<number, Record<string, RedisKeyInspection>>;
   storage: StorageInfo;
@@ -615,6 +627,8 @@ function createInitialMockState(): MockState {
     cancelledQueryIds: new Set<string>(),
     cancelledExportIds: new Set<string>(),
     cancelledImportIds: new Set<string>(),
+    cancelledDumpIds: new Set<string>(),
+    cancelledRestoreIds: new Set<string>(),
     importFiles: {
       "/tmp/sample-users.csv":
         "id,email,role,active\n1,alice@riftdb.dev,admin,true\n2,bob@riftdb.dev,editor,false\n",
@@ -622,6 +636,12 @@ function createInitialMockState(): MockState {
         '{"id":1,"email":"alice@riftdb.dev","role":"admin"}\n{"id":2,"email":"bob@riftdb.dev","role":"viewer"}\n',
       "/tmp/sample-dump.sql":
         "INSERT INTO public.users (id, email) VALUES (1, 'alice@riftdb.dev');\nINSERT INTO public.users (id, email) VALUES (2, 'bob@riftdb.dev');\n",
+    },
+    dumpFiles: {
+      "/tmp/riftdb-backup.sql":
+        "BEGIN;\nDROP TABLE IF EXISTS public.users CASCADE;\nCREATE TABLE public.users (id bigint PRIMARY KEY, email text NOT NULL);\nINSERT INTO public.users (id, email) VALUES (1, 'alice@riftdb.dev');\nCOMMIT;\n",
+      "/tmp/riftdb-clean.sql":
+        "BEGIN;\nCREATE TABLE IF NOT EXISTS public.items (id bigint PRIMARY KEY);\nINSERT INTO public.items (id) VALUES (1);\nCOMMIT;\n",
     },
     schemaGraphs: createInitialMockSchemaGraphs(),
     redisKeysByDb: createInitialRedisDb(),
@@ -648,6 +668,8 @@ function createInitialMockState(): MockState {
 let mockState: MockState = createInitialMockState();
 const mockExportProgressListeners = new Set<(ev: ExportProgressEvent) => void>();
 const mockImportProgressListeners = new Set<(ev: ImportProgressEvent) => void>();
+const mockDumpProgressListeners = new Set<(ev: DumpProgressEvent) => void>();
+const mockRestoreProgressListeners = new Set<(ev: RestoreProgressEvent) => void>();
 const mockGitSyncListeners = new Set<(ev: GitSyncEvent) => void>();
 const mockGitSyncStatusListeners = new Set<(ev: GitSyncStatus) => void>();
 const mockGitRemoteUpdatesListeners = new Set<(ev: GitRemoteUpdateEvent) => void>();
@@ -656,6 +678,8 @@ export function __resetMockBackend(): void {
   mockState = createInitialMockState();
   mockExportProgressListeners.clear();
   mockImportProgressListeners.clear();
+  mockDumpProgressListeners.clear();
+  mockRestoreProgressListeners.clear();
   mockGitSyncListeners.clear();
   mockGitSyncStatusListeners.clear();
   mockGitRemoteUpdatesListeners.clear();
@@ -663,6 +687,10 @@ export function __resetMockBackend(): void {
 
 export function __seedMockImportFile(filePath: string, content: string): void {
   mockState.importFiles[filePath] = content;
+}
+
+export function __seedMockDumpFile(filePath: string, content: string): void {
+  mockState.dumpFiles[filePath] = content;
 }
 
 export function __seedMockSchemaGraph(
@@ -6335,4 +6363,377 @@ export async function writeDiagramExport(
     });
   }
   return Math.floor((contentBase64.length * 3) / 4);
+}
+
+export async function onDumpProgress(
+  handler: (event: DumpProgressEvent) => void,
+): Promise<() => void> {
+  if (isTauriRuntime()) {
+    return listenToEvent<DumpProgressEvent>("dump:progress", handler);
+  }
+  mockDumpProgressListeners.add(handler);
+  return () => {
+    mockDumpProgressListeners.delete(handler);
+  };
+}
+
+export async function onRestoreProgress(
+  handler: (event: RestoreProgressEvent) => void,
+): Promise<() => void> {
+  if (isTauriRuntime()) {
+    return listenToEvent<RestoreProgressEvent>("restore:progress", handler);
+  }
+  mockRestoreProgressListeners.add(handler);
+  return () => {
+    mockRestoreProgressListeners.delete(handler);
+  };
+}
+
+export async function dumpDatabase(request: DumpRequest): Promise<DumpSummary> {
+  if (isTauriRuntime()) {
+    return callTauri<DumpSummary>("dump_database", { request });
+  }
+
+  const conn = mockState.connections.find((c) => c.id === request.connection_id);
+  if (!conn) {
+    throw new RiftIpcError({
+      code: "NOT_FOUND",
+      message: `Connection '${request.connection_id}' not found.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  if (conn.engine === "redis") {
+    throw new RiftIpcError({
+      code: "UNSUPPORTED",
+      message:
+        "Database/table dump is supported for PostgreSQL, MySQL, MariaDB, and MongoDB.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  const outputPath = request.output_path.trim();
+  if (!outputPath) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "Dump output path cannot be empty.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+
+  const dumpId = request.dump_id?.trim() || `dump-${Date.now()}`;
+  const schema =
+    request.schema_name?.trim() ||
+    (conn.engine === "postgres" ? "public" : conn.database_name ?? "app");
+
+  const tableNames =
+    request.tables.length > 0
+      ? request.tables
+      : conn.engine === "mongo"
+        ? ["events", "sessions"]
+        : ["organizations", "users", "accounts", "ledger"];
+
+  const emit = (ev: DumpProgressEvent) => {
+    for (const listener of mockDumpProgressListeners) listener(ev);
+  };
+
+  if (mockState.cancelledDumpIds.has(dumpId)) {
+    mockState.cancelledDumpIds.delete(dumpId);
+    emit({
+      dump_id: dumpId,
+      tables_done: 0,
+      total_tables: tableNames.length,
+      current_table: null,
+      rows_written: 0,
+      bytes_written: 0,
+      done: true,
+      cancelled: true,
+    });
+    throw new RiftIpcError({
+      code: "QUERY_CANCELLED",
+      message: "Database dump cancelled by user.",
+      retryable: true,
+      statement_hash: null,
+    });
+  }
+
+  const lines: string[] = [];
+  if (conn.engine === "mongo") {
+    for (const col of tableNames) {
+      lines.push(JSON.stringify({ collection: col, document: { _id: "65f1a9b2c3d4e5f6a7b8c9d0", sample: true } }));
+    }
+  } else {
+    lines.push(`-- RiftDB SQL Dump (${conn.engine} · ${schema})`);
+    if (request.wrap_transaction) lines.push("BEGIN;");
+    for (const tbl of tableNames) {
+      if (request.content_mode !== "data_only") {
+        if (request.include_drop) {
+          lines.push(`DROP TABLE IF EXISTS ${mockQuoteIdent(schema, conn.engine)}.${mockQuoteIdent(tbl, conn.engine)};`);
+        }
+        lines.push(`CREATE TABLE ${mockQuoteIdent(schema, conn.engine)}.${mockQuoteIdent(tbl, conn.engine)} (id bigint PRIMARY KEY);`);
+      }
+      if (request.content_mode !== "schema_only") {
+        lines.push(`INSERT INTO ${mockQuoteIdent(schema, conn.engine)}.${mockQuoteIdent(tbl, conn.engine)} (id) VALUES (1);`);
+      }
+    }
+    if (request.wrap_transaction) lines.push("COMMIT;");
+  }
+
+  const dumpContent = `${lines.join("\n")}\n`;
+  mockState.dumpFiles[outputPath] = dumpContent;
+  const rowsWritten =
+    request.content_mode === "schema_only" ? 0 : tableNames.length * 10;
+  const bytesWritten = dumpContent.length;
+
+  emit({
+    dump_id: dumpId,
+    tables_done: tableNames.length,
+    total_tables: tableNames.length,
+    current_table: null,
+    rows_written: rowsWritten,
+    bytes_written: bytesWritten,
+    done: true,
+    cancelled: false,
+  });
+
+  return {
+    dump_id: dumpId,
+    output_path: outputPath,
+    tables_dumped: tableNames.length,
+    rows_written: rowsWritten,
+    bytes_written: bytesWritten,
+    compressed: request.compress_gzip,
+    duration_ms: 14,
+  };
+}
+
+export async function cancelDump(dumpId: string): Promise<boolean> {
+  if (isTauriRuntime()) {
+    return callTauri<boolean>("cancel_dump", { dump_id: dumpId });
+  }
+  mockState.cancelledDumpIds.add(dumpId);
+  return true;
+}
+
+export async function inspectDumpFile(
+  request: DumpInspectRequest,
+): Promise<DumpInspectResponse> {
+  if (isTauriRuntime()) {
+    return callTauri<DumpInspectResponse>("inspect_dump_file", { request });
+  }
+
+  const trimmed = request.file_path.trim();
+  if (!trimmed) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "Select a dump file first.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+
+  const content =
+    mockState.dumpFiles[trimmed] ??
+    "BEGIN;\nCREATE TABLE public.users (id bigint PRIMARY KEY);\nINSERT INTO public.users (id) VALUES (1);\nCOMMIT;\n";
+
+  const lower = trimmed.toLowerCase();
+  const isGzip = lower.endsWith(".gz");
+  const stripped = lower.replace(/\.gz$/, "");
+  const detectedKind: DumpKind =
+    stripped.endsWith(".ndjson") ||
+    stripped.endsWith(".jsonl") ||
+    stripped.endsWith(".json")
+      ? "mongo_archive"
+      : "sql";
+
+  const rawItems =
+    detectedKind === "mongo_archive"
+      ? content
+          .split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean)
+      : content
+          .split(";")
+          .map((s) => s.trim())
+          .filter(Boolean);
+
+  const keywords: string[] = [];
+  for (const stmt of rawItems) {
+    const upper = stmt.toUpperCase();
+    for (const kw of [
+      "DROP TABLE",
+      "DROP DATABASE",
+      "DROP SCHEMA",
+      "TRUNCATE",
+      "DELETE FROM",
+    ]) {
+      if (upper.includes(kw) && !keywords.includes(kw)) keywords.push(kw);
+    }
+  }
+
+  const maxPreview = Math.max(1, request.max_preview_statements ?? 30);
+  const previewStatements: SqlPreviewStatement[] = rawItems
+    .slice(0, maxPreview)
+    .map((sql, idx) => ({ line_number: idx + 1, sql }));
+
+  return {
+    file_path: trimmed,
+    file_size_bytes: Math.max(content.length, 32),
+    is_gzip: isGzip,
+    detected_kind: detectedKind,
+    statement_count_estimate: rawItems.length,
+    has_destructive_statements: keywords.length > 0,
+    destructive_keywords: keywords,
+    preview_statements: previewStatements,
+    warnings:
+      rawItems.length === 0
+        ? ["No executable statements or archive records were detected."]
+        : [],
+  };
+}
+
+export async function restoreDump(
+  request: RestoreDumpRequest,
+): Promise<RestoreSummary> {
+  if (isTauriRuntime()) {
+    return callTauri<RestoreSummary>("restore_dump", { request });
+  }
+
+  const conn = mockState.connections.find((c) => c.id === request.connection_id);
+  if (!conn) {
+    throw new RiftIpcError({
+      code: "NOT_FOUND",
+      message: `Connection '${request.connection_id}' not found.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  if (conn.engine === "redis") {
+    throw new RiftIpcError({
+      code: "UNSUPPORTED",
+      message:
+        "Dump restore is supported for PostgreSQL, MySQL, MariaDB, and MongoDB.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  if (conn.read_only) {
+    throw new RiftIpcError({
+      code: "READ_ONLY_VIOLATION",
+      message: `Connection '${conn.name}' is configured as Read-Only; dump restore is blocked.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+
+  const inspected = await inspectDumpFile({
+    file_path: request.file_path,
+    max_preview_statements: 200,
+  });
+
+  if (conn.engine !== "mongo" && inspected.detected_kind === "mongo_archive") {
+    throw new RiftIpcError({
+      code: "UNSUPPORTED",
+      message:
+        "NDJSON/JSON MongoDB archives can only be restored into MongoDB connections.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  if (conn.engine === "mongo" && inspected.detected_kind === "sql") {
+    throw new RiftIpcError({
+      code: "UNSUPPORTED",
+      message: "SQL dump files cannot be restored into MongoDB connections.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+
+  if (conn.environment === "prod" || conn.environment === "staging") {
+    const fingerprint = `restore-dump:${conn.id}:${request.file_path.trim()}:${inspected.has_destructive_statements}`;
+    const hash = mockHash(fingerprint);
+    if (request.confirmed_destructive_hash !== hash) {
+      throw new RiftIpcError({
+        code: "DESTRUCTIVE_CONFIRMATION_REQUIRED",
+        message: `Restoring dump '${request.file_path.trim()}' onto ${conn.environment.toUpperCase()} connection '${conn.name}' requires explicit confirmation.`,
+        retryable: true,
+        statement_hash: hash,
+      });
+    }
+  }
+
+  const restoreId = request.restore_id?.trim() || `res-${Date.now()}`;
+  const emit = (ev: RestoreProgressEvent) => {
+    for (const listener of mockRestoreProgressListeners) listener(ev);
+  };
+
+  if (mockState.cancelledRestoreIds.has(restoreId)) {
+    mockState.cancelledRestoreIds.delete(restoreId);
+    emit({
+      restore_id: restoreId,
+      statements_executed: 0,
+      statements_failed: 0,
+      bytes_read: 0,
+      total_bytes: inspected.file_size_bytes,
+      done: true,
+      cancelled: true,
+    });
+    throw new RiftIpcError({
+      code: "QUERY_CANCELLED",
+      message: "Dump restore cancelled by user.",
+      retryable: true,
+      statement_hash: null,
+    });
+  }
+
+  const errors: ImportLineError[] = [];
+  let executed = 0;
+  let failed = 0;
+
+  for (const stmt of inspected.preview_statements) {
+    if (stmt.sql.includes("__FAIL_RESTORE__")) {
+      const msg = "Mock restore statement execution failure";
+      if (request.error_policy === "stop_rollback") {
+        throw new RiftIpcError({
+          code: "QUERY_ERROR",
+          message: `Line ${stmt.line_number}: ${msg}`,
+          retryable: false,
+          statement_hash: null,
+        });
+      }
+      failed += 1;
+      errors.push({ line_number: stmt.line_number, message: msg });
+    } else {
+      executed += 1;
+    }
+  }
+
+  emit({
+    restore_id: restoreId,
+    statements_executed: executed,
+    statements_failed: failed,
+    bytes_read: inspected.file_size_bytes,
+    total_bytes: inspected.file_size_bytes,
+    done: true,
+    cancelled: false,
+  });
+
+  return {
+    restore_id: restoreId,
+    statements_executed: executed,
+    statements_failed: failed,
+    duration_ms: 18,
+    rolled_back: false,
+    errors,
+    truncated_errors: 0,
+  };
+}
+
+export async function cancelRestore(restoreId: string): Promise<boolean> {
+  if (isTauriRuntime()) {
+    return callTauri<boolean>("cancel_restore", { restore_id: restoreId });
+  }
+  mockState.cancelledRestoreIds.add(restoreId);
+  return true;
 }

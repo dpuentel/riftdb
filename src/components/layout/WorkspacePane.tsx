@@ -2,6 +2,7 @@ import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   ChevronDown,
   Clock,
+  DatabaseBackup,
   FileCode2,
   GitBranch,
   GitCommitHorizontal,
@@ -9,6 +10,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Save,
   Square,
   Table2,
@@ -26,8 +28,10 @@ import {
 } from "@/components/editor";
 import {
   DestructiveGuardModal,
+  DumpModal,
   ExportModal,
   ImportModal,
+  RestoreDumpModal,
   SaveQueryModal,
 } from "@/components/modals";
 import {
@@ -109,6 +113,8 @@ export function WorkspacePane() {
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [dumpModalOpen, setDumpModalOpen] = useState(false);
+  const [restoreModalOpen, setRestoreModalOpen] = useState(false);
   const [destructivePrompt, setDestructivePrompt] = useState<{
     kind: "query" | "explain";
     sqlText: string;
@@ -533,25 +539,60 @@ export function WorkspacePane() {
             </Button>
 
             {supportsBulkImport && activeConnection && (
-              <Tooltip
-                content={
-                  activeConnection.read_only
-                    ? "Connection is Read-Only; bulk import is disabled"
-                    : "Import CSV, JSON, NDJSON, or SQL file"
-                }
-              >
-                <span className="inline-flex">
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    disabled={activeConnection.read_only}
-                    onClick={() => setImportModalOpen(true)}
-                  >
-                    <Upload className="h-3 w-3" />
-                    Import
-                  </Button>
-                </span>
-              </Tooltip>
+              <>
+                <Tooltip
+                  content={
+                    activeConnection.read_only
+                      ? "Connection is Read-Only; bulk import is disabled"
+                      : "Import CSV, JSON, NDJSON, or SQL file"
+                  }
+                >
+                  <span className="inline-flex">
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      disabled={activeConnection.read_only}
+                      onClick={() => setImportModalOpen(true)}
+                    >
+                      <Upload className="h-3 w-3" />
+                      Import
+                    </Button>
+                  </span>
+                </Tooltip>
+
+                <DropdownMenu.Root>
+                  <DropdownMenu.Trigger asChild>
+                    <Button variant="ghost" size="xs">
+                      <DatabaseBackup className="h-3 w-3" />
+                      Dump
+                      <ChevronDown className="h-2.5 w-2.5" />
+                    </Button>
+                  </DropdownMenu.Trigger>
+                  <DropdownMenu.Portal>
+                    <DropdownMenu.Content
+                      align="end"
+                      sideOffset={4}
+                      className="z-50 w-48 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 text-xs shadow-xl"
+                    >
+                      <DropdownMenu.Item
+                        onSelect={() => setDumpModalOpen(true)}
+                        className="flex h-7 cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 text-[var(--text-primary)] outline-none hover:bg-[var(--accent-soft)]"
+                      >
+                        <DatabaseBackup className="h-3 w-3" />
+                        Dump Table / Schema…
+                      </DropdownMenu.Item>
+                      <DropdownMenu.Item
+                        disabled={activeConnection.read_only}
+                        onSelect={() => setRestoreModalOpen(true)}
+                        className="flex h-7 cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 text-[var(--text-primary)] outline-none hover:bg-[var(--accent-soft)] data-[disabled]:cursor-not-allowed data-[disabled]:opacity-45"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        Restore Dump…
+                      </DropdownMenu.Item>
+                    </DropdownMenu.Content>
+                  </DropdownMenu.Portal>
+                </DropdownMenu.Root>
+              </>
             )}
 
             {activeConnection && (
@@ -762,6 +803,22 @@ export function WorkspacePane() {
             (col) => col.name,
           )}
           onImported={() => void loadTableTabContent()}
+        />
+
+        <DumpModal
+          open={dumpModalOpen}
+          onOpenChange={setDumpModalOpen}
+          connection={activeConnection}
+          schemaName={activeTab.tableStructure?.schema ?? activeTab.database}
+          defaultTableName={activeTab.objectId ?? qualifiedTable}
+        />
+
+        <RestoreDumpModal
+          open={restoreModalOpen}
+          onOpenChange={setRestoreModalOpen}
+          connection={activeConnection}
+          database={activeTab.database}
+          onRestored={() => void loadTableTabContent()}
         />
       </main>
     );
@@ -1095,25 +1152,60 @@ export function WorkspacePane() {
               </Button>
 
               {supportsBulkImport && activeConnection && (
-                <Tooltip
-                  content={
-                    activeConnection.read_only
-                      ? "Connection is Read-Only; bulk import is disabled"
-                      : "Import CSV, JSON, NDJSON, or SQL file"
-                  }
-                >
-                  <span className="inline-flex">
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      disabled={activeConnection.read_only}
-                      onClick={() => setImportModalOpen(true)}
-                    >
-                      <Upload className="h-3 w-3" />
-                      Import
-                    </Button>
-                  </span>
-                </Tooltip>
+                <>
+                  <Tooltip
+                    content={
+                      activeConnection.read_only
+                        ? "Connection is Read-Only; bulk import is disabled"
+                        : "Import CSV, JSON, NDJSON, or SQL file"
+                    }
+                  >
+                    <span className="inline-flex">
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        disabled={activeConnection.read_only}
+                        onClick={() => setImportModalOpen(true)}
+                      >
+                        <Upload className="h-3 w-3" />
+                        Import
+                      </Button>
+                    </span>
+                  </Tooltip>
+
+                  <DropdownMenu.Root>
+                    <DropdownMenu.Trigger asChild>
+                      <Button variant="ghost" size="xs">
+                        <DatabaseBackup className="h-3 w-3" />
+                        Dump
+                        <ChevronDown className="h-2.5 w-2.5" />
+                      </Button>
+                    </DropdownMenu.Trigger>
+                    <DropdownMenu.Portal>
+                      <DropdownMenu.Content
+                        align="end"
+                        sideOffset={4}
+                        className="z-50 w-48 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 text-xs shadow-xl"
+                      >
+                        <DropdownMenu.Item
+                          onSelect={() => setDumpModalOpen(true)}
+                          className="flex h-7 cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 text-[var(--text-primary)] outline-none hover:bg-[var(--accent-soft)]"
+                        >
+                          <DatabaseBackup className="h-3 w-3" />
+                          Dump Database / Schema…
+                        </DropdownMenu.Item>
+                        <DropdownMenu.Item
+                          disabled={activeConnection.read_only}
+                          onSelect={() => setRestoreModalOpen(true)}
+                          className="flex h-7 cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 text-[var(--text-primary)] outline-none hover:bg-[var(--accent-soft)] data-[disabled]:cursor-not-allowed data-[disabled]:opacity-45"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          Restore Dump…
+                        </DropdownMenu.Item>
+                      </DropdownMenu.Content>
+                    </DropdownMenu.Portal>
+                  </DropdownMenu.Root>
+                </>
               )}
 
               {activeConnection?.engine === "mongo" &&
@@ -1409,6 +1501,20 @@ export function WorkspacePane() {
         database={activeTab.database}
         defaultTargetObject=""
         targetColumns={[]}
+      />
+
+      <DumpModal
+        open={dumpModalOpen}
+        onOpenChange={setDumpModalOpen}
+        connection={activeConnection}
+        schemaName={activeTab.database}
+      />
+
+      <RestoreDumpModal
+        open={restoreModalOpen}
+        onOpenChange={setRestoreModalOpen}
+        connection={activeConnection}
+        database={activeTab.database}
       />
     </main>
   );

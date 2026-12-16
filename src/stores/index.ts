@@ -1,3 +1,4 @@
+export * from "./decoderStore";
 export * from "./gitSyncStore";
 export * from "./settingsStore";
 export * from "./stagingStore";

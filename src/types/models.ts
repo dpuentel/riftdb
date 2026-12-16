@@ -907,3 +907,106 @@ export interface SchemaDiffResult {
   preview_ddl: string;
   warnings: string[];
 }
+
+export type DumpContentMode = "schema_and_data" | "schema_only" | "data_only";
+
+export interface DumpRequest {
+  dump_id: string | null;
+  connection_id: string;
+  schema_name: string | null;
+  tables: string[];
+  content_mode: DumpContentMode;
+  include_drop: boolean;
+  wrap_transaction: boolean;
+  compress_gzip: boolean;
+  batch_size: number | null;
+  output_path: string;
+}
+
+export interface DumpProgressEvent {
+  dump_id: string;
+  tables_done: number;
+  total_tables: number;
+  current_table: string | null;
+  rows_written: number;
+  bytes_written: number;
+  done: boolean;
+  cancelled: boolean;
+}
+
+export interface DumpSummary {
+  dump_id: string;
+  output_path: string;
+  tables_dumped: number;
+  rows_written: number;
+  bytes_written: number;
+  compressed: boolean;
+  duration_ms: number;
+}
+
+export type DumpKind = "sql" | "mongo_archive";
+
+export interface DumpInspectRequest {
+  file_path: string;
+  max_preview_statements: number | null;
+}
+
+export interface DumpInspectResponse {
+  file_path: string;
+  file_size_bytes: number;
+  is_gzip: boolean;
+  detected_kind: DumpKind;
+  statement_count_estimate: number;
+  has_destructive_statements: boolean;
+  destructive_keywords: string[];
+  preview_statements: SqlPreviewStatement[];
+  warnings: string[];
+}
+
+export interface RestoreDumpRequest {
+  restore_id: string | null;
+  connection_id: string;
+  database: string | null;
+  file_path: string;
+  error_policy: ImportErrorPolicy;
+  confirmed_destructive_hash: string | null;
+}
+
+export interface RestoreProgressEvent {
+  restore_id: string;
+  statements_executed: number;
+  statements_failed: number;
+  bytes_read: number;
+  total_bytes: number;
+  done: boolean;
+  cancelled: boolean;
+}
+
+export interface RestoreSummary {
+  restore_id: string;
+  statements_executed: number;
+  statements_failed: number;
+  duration_ms: number;
+  rolled_back: boolean;
+  errors: ImportLineError[];
+  truncated_errors: number;
+}
+
+export type BuiltInDecoderKind =
+  | "none"
+  | "base64_utf8"
+  | "base64_json"
+  | "base64_hex";
+
+export interface CustomDecoderScript {
+  id: string;
+  name: string;
+  language: "ts" | "js";
+  code: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type ColumnDecoderAssignment =
+  | { kind: BuiltInDecoderKind }
+  | { kind: "script"; scriptId: string };

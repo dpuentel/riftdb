@@ -1,6 +1,12 @@
-import { Copy, KeyRound, Link2, X } from "lucide-react";
-import { useState } from "react";
+import { Code2, Copy, KeyRound, Link2, X } from "lucide-react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
+import {
+  assignmentKey,
+  decodeCellValue,
+  evaluateCustomDecoderIsolated,
+  type DecoderExecutionResult,
+} from "@/lib/cellDecoders";
 import { formatCellValue, getCellTypeBadge } from "@/lib/cellFormat";
 import {
   copyTextToClipboard,
@@ -8,29 +14,93 @@ import {
   formatJsonPretty,
 } from "@/lib/formatters";
 import { useToastStore } from "@/stores";
+import type {
+  BuiltInDecoderKind,
+  ColumnDecoderAssignment,
+  CustomDecoderScript,
+} from "@/types";
 import type { SelectedCellTarget } from "./DataGrid";
 
 export interface CellInspectorProps {
   target: SelectedCellTarget;
+  rowValues?: Record<string, unknown>;
+  decoderAssignment?: ColumnDecoderAssignment | null;
+  decoderScripts?: CustomDecoderScript[];
+  onChangeDecoder?: (assignment: ColumnDecoderAssignment | null) => void;
+  onOpenDecoderManager?: () => void;
   onClose: () => void;
 }
 
-export function CellInspector({ target, onClose }: CellInspectorProps) {
+export function CellInspector({
+  target,
+  rowValues = {},
+  decoderAssignment = null,
+  decoderScripts = [],
+  onChangeDecoder,
+  onOpenDecoderManager,
+  onClose,
+}: CellInspectorProps) {
   const pushToast = useToastStore((s) => s.pushToast);
   const [rawMode, setRawMode] = useState(false);
+  const [isolatedDecode, setIsolatedDecode] =
+    useState<DecoderExecutionResult | null>(null);
 
   const { column, value, rowIndex } = target;
   const badge = getCellTypeBadge(value);
 
+  useEffect(() => {
+    if (!decoderAssignment || decoderAssignment.kind !== "script") {
+      setIsolatedDecode(null);
+      return;
+    }
+    const script = decoderScripts.find(
+      (s) => s.id === decoderAssignment.scriptId,
+    );
+    if (!script) {
+      setIsolatedDecode(null);
+      return;
+    }
+    let cancelled = false;
+    void evaluateCustomDecoderIsolated(
+      script,
+      value,
+      rowValues,
+      column.name,
+    ).then((res) => {
+      if (!cancelled) setIsolatedDecode(res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [column.name, decoderAssignment, decoderScripts, rowValues, value]);
+
   const rawText = formatCellForClipboard(value);
+  const activeDecoderResult =
+    !rawMode && decoderAssignment && decoderAssignment.kind !== "none"
+      ? (isolatedDecode ??
+        decodeCellValue(
+          value,
+          decoderAssignment,
+          decoderScripts,
+          column.name,
+          rowValues,
+        ))
+      : null;
+
   const prettyCandidate =
     value.kind === "json" || value.kind === "string"
       ? formatJsonPretty(value.value)
       : { formatted: rawText, valid: false };
-  const isJsonLike = value.kind === "json" || prettyCandidate.valid;
+  const isJsonLike =
+    activeDecoderResult?.ok
+      ? activeDecoderResult.isJson
+      : value.kind === "json" || prettyCandidate.valid;
 
-  const displayBody =
-    value.kind === "null"
+  const displayBody = activeDecoderResult
+    ? activeDecoderResult.ok
+      ? activeDecoderResult.decoded
+      : `Decode Error: ${activeDecoderResult.error}\n\nRaw:\n${rawText}`
+    : value.kind === "null"
       ? "NULL"
       : value.kind === "bytes"
         ? `${value.value.preview}\n\nLength: ${value.value.byte_len.toLocaleString()} bytes`
@@ -52,15 +122,22 @@ export function CellInspector({ target, onClose }: CellInspectorProps) {
   })();
 
   const handleCopy = async () => {
-    const ok = await copyTextToClipboard(
-      isJsonLike && !rawMode ? prettyCandidate.formatted : rawText,
-    );
+    const textToCopy = activeDecoderResult?.ok
+      ? activeDecoderResult.decoded
+      : isJsonLike && !rawMode
+        ? prettyCandidate.formatted
+        : rawText;
+    const ok = await copyTextToClipboard(textToCopy);
     pushToast({
       variant: ok ? "success" : "info",
       title: ok ? "Cell copied" : "Copy prepared",
       description: `${column.name} (row ${rowIndex + 1})`,
     });
   };
+
+  const selectValue = decoderAssignment
+    ? assignmentKey(decoderAssignment)
+    : "none";
 
   return (
     <aside
@@ -107,15 +184,60 @@ export function CellInspector({ target, onClose }: CellInspectorProps) {
         )}
       </div>
 
+      {onChangeDecoder && (
+        <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] px-3 py-1.5">
+          <Code2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+          <select
+            aria-label="Cell value decoder"
+            value={selectValue}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === "none") {
+                onChangeDecoder(null);
+              } else if (v.startsWith("script:")) {
+                onChangeDecoder({
+                  kind: "script",
+                  scriptId: v.slice("script:".length),
+                });
+              } else {
+                onChangeDecoder({ kind: v as BuiltInDecoderKind });
+              }
+            }}
+            className="h-6 min-w-0 flex-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[0.6875rem] text-[var(--text-primary)]"
+          >
+            <option value="none">Raw (No Decoder)</option>
+            <option value="base64_utf8">Base64 → UTF-8</option>
+            <option value="base64_json">Base64 → JSON</option>
+            <option value="base64_hex">Base64 → Hex</option>
+            {decoderScripts.map((s) => (
+              <option key={s.id} value={`script:${s.id}`}>
+                Script: {s.name} ({s.language.toUpperCase()})
+              </option>
+            ))}
+          </select>
+          {onOpenDecoderManager && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={onOpenDecoderManager}
+            >
+              Scripts
+            </Button>
+          )}
+        </div>
+      )}
+
       <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3 py-1.5">
         <div className="flex items-center gap-1">
-          {isJsonLike && (
+          {(isJsonLike ||
+            (decoderAssignment && decoderAssignment.kind !== "none")) && (
             <Button
               variant="ghost"
               size="xs"
               onClick={() => setRawMode((v) => !v)}
             >
-              {rawMode ? "Pretty JSON" : "Raw"}
+              {rawMode ? "Decoded" : "Raw"}
             </Button>
           )}
         </div>
@@ -133,7 +255,7 @@ export function CellInspector({ target, onClose }: CellInspectorProps) {
           </div>
         )}
 
-        {value.kind === "bytes" ? (
+        {value.kind === "bytes" && !activeDecoderResult ? (
           <div
             data-testid="cell-inspector-bytes"
             className="space-y-2 font-mono text-xs"
@@ -156,9 +278,11 @@ export function CellInspector({ target, onClose }: CellInspectorProps) {
           <pre
             data-testid="cell-inspector-value"
             className={`rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 font-mono text-xs whitespace-pre-wrap break-all ${
-              value.kind === "null"
-                ? "italic text-[var(--text-muted)]"
-                : "text-[var(--text-primary)]"
+              activeDecoderResult && !activeDecoderResult.ok
+                ? "text-[var(--status-danger)]"
+                : value.kind === "null"
+                  ? "italic text-[var(--text-muted)]"
+                  : "text-[var(--text-primary)]"
             }`}
           >
             {displayBody}

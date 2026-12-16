@@ -11,17 +11,21 @@ import {
   PanelRight,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { DecoderScriptModal } from "@/components/modals/DecoderScriptModal";
 import { Button } from "@/components/ui/Button";
+import { cellToPlainJsValue } from "@/lib/cellDecoders";
 import {
   copyTextToClipboard,
+  formatCellForClipboard,
   serializeRowsAsCsv,
   serializeRowsAsJson,
   serializeRowsAsMarkdown,
   serializeRowsAsSqlInsert,
 } from "@/lib/formatters";
-import { useToastStore } from "@/stores";
+import { decoderColumnKey, useDecoderStore, useToastStore } from "@/stores";
 import type {
+  ColumnDecoderAssignment,
   EngineKind,
   ExplainPlanResponse,
   QueryResult,
@@ -94,10 +98,14 @@ export function ResultsPane({
   mongoStaging,
 }: ResultsPaneProps) {
   const pushToast = useToastStore((s) => s.pushToast);
+  const decoderScripts = useDecoderStore((s) => s.scripts);
+  const allColumnDecoders = useDecoderStore((s) => s.columnDecoders);
+  const setColumnDecoder = useDecoderStore((s) => s.setColumnDecoder);
   const [selectedCell, setSelectedCell] = useState<SelectedCellTarget | null>(
     null,
   );
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [decoderModalOpen, setDecoderModalOpen] = useState(false);
 
   const safeIndex = Math.min(
     Math.max(0, activeResultIndex),
@@ -105,6 +113,29 @@ export function ResultsPane({
   );
   const activeResult = results[safeIndex] ?? null;
   const showingExplain = viewMode === "explain" && explainPlan !== null;
+  const decoderScopeKey = `${engine ?? "sql"}:${tableName || "results"}`;
+
+  const colDecodersForResult = useMemo(() => {
+    const out: Record<string, ColumnDecoderAssignment> = {};
+    if (!activeResult) return out;
+    for (const col of activeResult.columns) {
+      const a = allColumnDecoders[decoderColumnKey(decoderScopeKey, col.name)];
+      if (a) out[col.name] = a;
+    }
+    return out;
+  }, [activeResult, allColumnDecoders, decoderScopeKey]);
+
+  const selectedRowValues = useMemo(() => {
+    if (!activeResult || !selectedCell) return {};
+    const row = activeResult.rows[selectedCell.rowIndex];
+    if (!row) return {};
+    return Object.fromEntries(
+      activeResult.columns.map((c, idx) => [
+        c.name,
+        cellToPlainJsValue(row[idx] ?? { kind: "null" }),
+      ]),
+    );
+  }, [activeResult, selectedCell]);
 
   useEffect(() => {
     setSelectedCell(null);
@@ -369,11 +400,30 @@ export function ResultsPane({
                   setInspectorOpen(true);
                 }}
                 staging={staging}
+                columnDecoders={colDecodersForResult}
+                decoderScripts={decoderScripts}
+                onSetColumnDecoder={(colName, assignment) => {
+                  void setColumnDecoder(decoderScopeKey, colName, assignment);
+                }}
+                onManageDecoders={() => setDecoderModalOpen(true)}
               />
             )}
             {inspectorOpen && selectedCell && (
               <CellInspector
                 target={selectedCell}
+                rowValues={selectedRowValues}
+                decoderAssignment={
+                  colDecodersForResult[selectedCell.column.name] ?? null
+                }
+                decoderScripts={decoderScripts}
+                onChangeDecoder={(assignment) => {
+                  void setColumnDecoder(
+                    decoderScopeKey,
+                    selectedCell.column.name,
+                    assignment,
+                  );
+                }}
+                onOpenDecoderManager={() => setDecoderModalOpen(true)}
                 onClose={() => setInspectorOpen(false)}
               />
             )}
@@ -457,6 +507,14 @@ export function ResultsPane({
           </div>
         </div>
       )}
+
+      <DecoderScriptModal
+        open={decoderModalOpen}
+        onOpenChange={setDecoderModalOpen}
+        initialSampleValue={
+          selectedCell ? formatCellForClipboard(selectedCell.value) : undefined
+        }
+      />
     </section>
   );
 }

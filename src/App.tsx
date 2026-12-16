@@ -8,6 +8,7 @@ import {
 import {
   CommandPalette,
   ConnectionModal,
+  DecoderScriptModal,
   GitRemoteUpdateModal,
   SettingsModal,
   type SettingsTab,
@@ -22,6 +23,7 @@ import {
   onGitSyncStatus,
 } from "@/lib/tauri";
 import {
+  useDecoderStore,
   useGitSyncStore,
   useSettingsStore,
   useStagingStore,
@@ -45,6 +47,7 @@ export function App() {
   const [workspaceModalMode, setWorkspaceModalMode] = useState<
     "create" | "manage"
   >("manage");
+  const [decoderModalOpen, setDecoderModalOpen] = useState(false);
   const [remoteUpdateState, setRemoteUpdateState] = useState<{
     workspaceId: string;
     info: GitRemoteUpdateInfo;
@@ -203,7 +206,11 @@ export function App() {
     applyDomTokens();
     void (async () => {
       try {
-        await Promise.all([hydrateSettings(), hydrateWorkspace()]);
+        await Promise.all([
+          hydrateSettings(),
+          hydrateWorkspace(),
+          useDecoderStore.getState().hydrateDecoders(),
+        ]);
         const wsState = useWorkspaceStore.getState();
         const restored = await hydrateSessionTabs(
           wsState.connections,
@@ -499,6 +506,7 @@ export function App() {
             setWorkspaceModalMode("manage");
             setWorkspaceModalOpen(true);
           }}
+          onOpenDecoderScripts={() => setDecoderModalOpen(true)}
           onOpenGitSync={() => {
             setSettingsTab("git-sync");
             setSettingsOpen(true);
@@ -530,6 +538,10 @@ export function App() {
           open={workspaceModalOpen}
           onOpenChange={setWorkspaceModalOpen}
           initialMode={workspaceModalMode}
+        />
+        <DecoderScriptModal
+          open={decoderModalOpen}
+          onOpenChange={setDecoderModalOpen}
         />
         <GitRemoteUpdateModal
           open={remoteUpdateModalOpen}
