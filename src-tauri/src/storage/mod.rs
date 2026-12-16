@@ -20,7 +20,17 @@ use storage_config::{resolve_active_data_dir, save_storage_config, DB_FILE_NAME}
 pub struct GitSyncBindingRow {
     pub workspace_id: String,
     pub sync_dir: String,
+    pub enabled: bool,
+    pub remote_url: Option<String>,
+    pub branch: Option<String>,
     pub auto_sync: bool,
+    pub auto_push: bool,
+    pub auto_push_delay_secs: u64,
+    pub auto_fetch: bool,
+    pub auto_fetch_interval_mins: u64,
+    pub fetch_snooze_mins: u64,
+    pub git_auth_username: Option<String>,
+    pub git_secret_ref: Option<String>,
     pub last_synced_at: Option<String>,
     pub last_disk_fingerprint: Option<String>,
     pub base_snapshot_json: String,
@@ -954,7 +964,9 @@ impl SqliteStore {
         let conn = self.lock_conn()?;
         conn.query_row(
             "SELECT workspace_id, sync_dir, auto_sync, last_synced_at, last_disk_fingerprint,
-                    base_snapshot_json, updated_at
+                    base_snapshot_json, updated_at, enabled, remote_url, branch, auto_push,
+                    auto_push_delay_secs, auto_fetch, auto_fetch_interval_mins,
+                    fetch_snooze_mins, git_auth_username, git_secret_ref
              FROM workspace_git_sync
              WHERE workspace_id = ?1",
             [workspace_id],
@@ -969,7 +981,9 @@ impl SqliteStore {
         let mut stmt = conn
             .prepare(
                 "SELECT workspace_id, sync_dir, auto_sync, last_synced_at, last_disk_fingerprint,
-                        base_snapshot_json, updated_at
+                        base_snapshot_json, updated_at, enabled, remote_url, branch, auto_push,
+                        auto_push_delay_secs, auto_fetch, auto_fetch_interval_mins,
+                        fetch_snooze_mins, git_auth_username, git_secret_ref
                  FROM workspace_git_sync
                  ORDER BY workspace_id ASC",
             )
@@ -985,16 +999,28 @@ impl SqliteStore {
         conn.execute(
             "INSERT INTO workspace_git_sync (
                 workspace_id, sync_dir, auto_sync, last_synced_at, last_disk_fingerprint,
-                base_snapshot_json, updated_at
+                base_snapshot_json, updated_at, enabled, remote_url, branch, auto_push,
+                auto_push_delay_secs, auto_fetch, auto_fetch_interval_mins,
+                fetch_snooze_mins, git_auth_username, git_secret_ref
              )
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
              ON CONFLICT(workspace_id) DO UPDATE SET
                 sync_dir = excluded.sync_dir,
                 auto_sync = excluded.auto_sync,
                 last_synced_at = excluded.last_synced_at,
                 last_disk_fingerprint = excluded.last_disk_fingerprint,
                 base_snapshot_json = excluded.base_snapshot_json,
-                updated_at = excluded.updated_at",
+                updated_at = excluded.updated_at,
+                enabled = excluded.enabled,
+                remote_url = excluded.remote_url,
+                branch = excluded.branch,
+                auto_push = excluded.auto_push,
+                auto_push_delay_secs = excluded.auto_push_delay_secs,
+                auto_fetch = excluded.auto_fetch,
+                auto_fetch_interval_mins = excluded.auto_fetch_interval_mins,
+                fetch_snooze_mins = excluded.fetch_snooze_mins,
+                git_auth_username = excluded.git_auth_username,
+                git_secret_ref = excluded.git_secret_ref",
             params![
                 row.workspace_id,
                 row.sync_dir,
@@ -1003,6 +1029,16 @@ impl SqliteStore {
                 row.last_disk_fingerprint,
                 row.base_snapshot_json,
                 row.updated_at,
+                i64::from(row.enabled),
+                row.remote_url,
+                row.branch,
+                i64::from(row.auto_push),
+                i64::try_from(row.auto_push_delay_secs).unwrap_or(15),
+                i64::from(row.auto_fetch),
+                i64::try_from(row.auto_fetch_interval_mins).unwrap_or(5),
+                i64::try_from(row.fetch_snooze_mins).unwrap_or(30),
+                row.git_auth_username,
+                row.git_secret_ref,
             ],
         )
         .map_err(map_db_err)?;
@@ -1317,6 +1353,12 @@ impl SqliteStore {
 
 fn map_git_sync_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GitSyncBindingRow> {
     let auto_sync_i64: i64 = row.get(2)?;
+    let enabled_i64: i64 = row.get(7)?;
+    let auto_push_i64: i64 = row.get(10)?;
+    let delay_secs_i64: i64 = row.get(11)?;
+    let auto_fetch_i64: i64 = row.get(12)?;
+    let fetch_interval_i64: i64 = row.get(13)?;
+    let fetch_snooze_i64: i64 = row.get(14)?;
     Ok(GitSyncBindingRow {
         workspace_id: row.get(0)?,
         sync_dir: row.get(1)?,
@@ -1325,6 +1367,16 @@ fn map_git_sync_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GitSyncBindingR
         last_disk_fingerprint: row.get(4)?,
         base_snapshot_json: row.get(5)?,
         updated_at: row.get(6)?,
+        enabled: enabled_i64 != 0,
+        remote_url: row.get(8)?,
+        branch: row.get(9)?,
+        auto_push: auto_push_i64 != 0,
+        auto_push_delay_secs: delay_secs_i64.clamp(5, 300) as u64,
+        auto_fetch: auto_fetch_i64 != 0,
+        auto_fetch_interval_mins: fetch_interval_i64.clamp(1, 240) as u64,
+        fetch_snooze_mins: fetch_snooze_i64.clamp(5, 240) as u64,
+        git_auth_username: row.get(15)?,
+        git_secret_ref: row.get(16)?,
     })
 }
 

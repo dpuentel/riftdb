@@ -16,6 +16,7 @@ pub struct SecretBundle {
     pub ssh_passphrase: Option<SecretString>,
     pub ssh_private_key: Option<SecretString>,
     pub tls_client_key: Option<SecretString>,
+    pub git_https_token: Option<SecretString>,
 }
 
 impl fmt::Debug for SecretBundle {
@@ -41,6 +42,10 @@ impl fmt::Debug for SecretBundle {
                 "tls_client_key",
                 &self.tls_client_key.as_ref().map(|_| "[REDACTED]"),
             )
+            .field(
+                "git_https_token",
+                &self.git_https_token.as_ref().map(|_| "[REDACTED]"),
+            )
             .finish()
     }
 }
@@ -57,6 +62,8 @@ struct RawSecretBundleDto {
     ssh_private_key: Option<String>,
     #[serde(default)]
     tls_client_key: Option<String>,
+    #[serde(default)]
+    git_https_token: Option<String>,
 }
 
 impl Drop for RawSecretBundleDto {
@@ -76,6 +83,9 @@ impl Drop for RawSecretBundleDto {
         if let Some(ref mut s) = self.tls_client_key {
             s.zeroize();
         }
+        if let Some(ref mut s) = self.git_https_token {
+            s.zeroize();
+        }
     }
 }
 
@@ -86,6 +96,7 @@ impl SecretBundle {
             && self.ssh_passphrase.is_none()
             && self.ssh_private_key.is_none()
             && self.tls_client_key.is_none()
+            && self.git_https_token.is_none()
     }
 
     pub fn has_tls_client_key(&self) -> bool {
@@ -122,6 +133,11 @@ impl SecretBundle {
                 self.tls_client_key = Some(v);
             }
         }
+        if let Some(v) = incoming.git_https_token {
+            if !v.expose_secret().is_empty() {
+                self.git_https_token = Some(v);
+            }
+        }
     }
 
     pub fn exposed_secrets(&self) -> Vec<&str> {
@@ -132,6 +148,7 @@ impl SecretBundle {
             &self.ssh_passphrase,
             &self.ssh_private_key,
             &self.tls_client_key,
+            &self.git_https_token,
         ]
         .into_iter()
         .flatten()
@@ -166,6 +183,10 @@ impl SecretBundle {
                 .tls_client_key
                 .as_ref()
                 .map(|s| s.expose_secret().to_string()),
+            git_https_token: self
+                .git_https_token
+                .as_ref()
+                .map(|s| s.expose_secret().to_string()),
         };
         let mut serialized = serde_json::to_string(&dto)
             .map_err(|e| RiftError::Secrets(format!("Failed serializing secret bundle: {e}")))?;
@@ -183,6 +204,7 @@ impl SecretBundle {
             ssh_passphrase: dto.ssh_passphrase.clone().map(SecretString::from),
             ssh_private_key: dto.ssh_private_key.clone().map(SecretString::from),
             tls_client_key: dto.tls_client_key.clone().map(SecretString::from),
+            git_https_token: dto.git_https_token.clone().map(SecretString::from),
         })
     }
 }

@@ -5,6 +5,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::git_cli::{inspect_repo, GitRepoStatus};
 use crate::error::{RiftError, RiftResult};
 use crate::models::{ConnectionProfile, EngineKind, EnvironmentTag};
 use crate::storage::portability::{sanitize_options_value, ExportedSshConfig, ExportedTlsConfig};
@@ -266,6 +267,112 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> RiftResult<()> {
     })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FolderInspection {
+    pub exists: bool,
+    pub is_empty: bool,
+    pub has_riftdb_workspace: bool,
+    pub folder_count: usize,
+    pub connection_count: usize,
+    pub saved_query_count: usize,
+    pub git: GitRepoStatus,
+}
+
+const GITIGNORE_HEADER: &str =
+    "# RiftDB Git Sync — never commit local credentials or runtime files";
+const GITIGNORE_ENTRIES: &[&str] = &[
+    "*.sqlite*",
+    "*.db",
+    "*.db-wal",
+    "*.db-shm",
+    "vault.enc",
+    ".riftdb-sync-probe",
+    ".DS_Store",
+    "Thumbs.db",
+];
+
+pub fn ensure_gitignore(sync_dir: &Path) -> RiftResult<()> {
+    fs::create_dir_all(sync_dir)
+        .map_err(|e| RiftError::Storage(format!("Failed creating sync dir: {e}")))?;
+    let path = sync_dir.join(".gitignore");
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    let existing_lines: HashSet<String> = existing
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+
+    let mut missing: Vec<&str> = Vec::new();
+    for entry in GITIGNORE_ENTRIES {
+        if !existing_lines.contains(*entry) {
+            missing.push(entry);
+        }
+    }
+
+    if !path.exists() {
+        let mut content = format!("{GITIGNORE_HEADER}\n");
+        for entry in GITIGNORE_ENTRIES {
+            content.push_str(entry);
+            content.push('\n');
+        }
+        fs::write(&path, content)
+            .map_err(|e| RiftError::Storage(format!("Failed writing .gitignore: {e}")))?;
+    } else if !missing.is_empty() {
+        let mut updated = existing;
+        if !updated.ends_with('\n') && !updated.is_empty() {
+            updated.push('\n');
+        }
+        if !existing_lines.contains(GITIGNORE_HEADER) {
+            updated.push_str(GITIGNORE_HEADER);
+            updated.push('\n');
+        }
+        for entry in missing {
+            updated.push_str(entry);
+            updated.push('\n');
+        }
+        fs::write(&path, updated)
+            .map_err(|e| RiftError::Storage(format!("Failed updating .gitignore: {e}")))?;
+    }
+    Ok(())
+}
+
+pub fn has_workspace_files(sync_dir: &Path) -> bool {
+    sync_dir.join("workspace.json").is_file()
+}
+
+pub fn inspect_folder(dir: &Path) -> FolderInspection {
+    let exists = dir.exists() && dir.is_dir();
+    let is_empty = if !exists {
+        true
+    } else {
+        fs::read_dir(dir)
+            .ok()
+            .and_then(|mut rd| rd.next())
+            .is_none()
+    };
+    let has_riftdb_workspace = exists && has_workspace_files(dir);
+    let snapshot_counts = if has_riftdb_workspace {
+        read_snapshot_from_dir(dir)
+            .ok()
+            .flatten()
+            .map(|s| (s.folders.len(), s.connections.len(), s.saved_queries.len()))
+            .unwrap_or((0, 0, 0))
+    } else {
+        (0, 0, 0)
+    };
+    let git = inspect_repo(dir);
+
+    FolderInspection {
+        exists,
+        is_empty,
+        has_riftdb_workspace,
+        folder_count: snapshot_counts.0,
+        connection_count: snapshot_counts.1,
+        saved_query_count: snapshot_counts.2,
+        git,
+    }
+}
+
 fn serialize_pretty_lf<T: Serialize>(value: &T) -> RiftResult<Vec<u8>> {
     let mut s = serde_json::to_string_pretty(value)
         .map_err(|e| RiftError::Storage(format!("Failed serializing sync JSON: {e}")))?;
@@ -286,12 +393,7 @@ pub fn write_snapshot_to_dir(
     fs::create_dir_all(&queries_dir)
         .map_err(|e| RiftError::Storage(format!("Failed creating queries sync dir: {e}")))?;
 
-    let gitignore_path = sync_dir.join(".gitignore");
-    if !gitignore_path.exists() {
-        let gitignore_content = "# RiftDB Git Sync — never commit local credentials or runtime files\n*.sqlite*\nvault.enc\n.DS_Store\n";
-        fs::write(&gitignore_path, gitignore_content)
-            .map_err(|e| RiftError::Storage(format!("Failed writing .gitignore: {e}")))?;
-    }
+    ensure_gitignore(sync_dir)?;
 
     let ws_manifest = WorkspaceManifestFile {
         schema_version: GIT_SYNC_SCHEMA_VERSION.to_string(),

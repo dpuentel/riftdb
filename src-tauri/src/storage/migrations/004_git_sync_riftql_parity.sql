@@ -1,0 +1,10 @@
+ALTER TABLE workspace_git_sync ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE workspace_git_sync ADD COLUMN remote_url TEXT;
+ALTER TABLE workspace_git_sync ADD COLUMN branch TEXT;
+ALTER TABLE workspace_git_sync ADD COLUMN auto_push INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE workspace_git_sync ADD COLUMN auto_push_delay_secs INTEGER NOT NULL DEFAULT 15;
+ALTER TABLE workspace_git_sync ADD COLUMN auto_fetch INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE workspace_git_sync ADD COLUMN auto_fetch_interval_mins INTEGER NOT NULL DEFAULT 5;
+ALTER TABLE workspace_git_sync ADD COLUMN fetch_snooze_mins INTEGER NOT NULL DEFAULT 30;
+ALTER TABLE workspace_git_sync ADD COLUMN git_auth_username TEXT;
+ALTER TABLE workspace_git_sync ADD COLUMN git_secret_ref TEXT;

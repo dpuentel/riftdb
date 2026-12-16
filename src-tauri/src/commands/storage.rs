@@ -37,6 +37,7 @@ impl SaveConnectionPayload {
             ssh_passphrase: self.ssh_passphrase,
             ssh_private_key: self.ssh_private_key,
             tls_client_key: self.tls_client_key,
+            git_https_token: None,
         };
         (self.profile, bundle)
     }
@@ -65,7 +66,16 @@ pub fn rename_workspace(
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn delete_workspace(state: State<'_, AppState>, workspace_id: String) -> RiftResult<()> {
+    let git_secret_ref = state
+        .store
+        .get_git_sync_binding(&workspace_id)
+        .ok()
+        .flatten()
+        .and_then(|b| b.git_secret_ref);
     state.store.delete_workspace(&workspace_id)?;
+    if let Some(secret_ref) = git_secret_ref {
+        let _ = state.secrets.delete(&secret_ref);
+    }
     state.git_sync.clear_workspace_cache(&workspace_id);
     Ok(())
 }

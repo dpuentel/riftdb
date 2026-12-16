@@ -167,6 +167,7 @@ mod tests {
             ssh_passphrase: Some(SecretString::from("ssh-passphrase-99")),
             ssh_private_key: Some(SecretString::from("-----BEGIN PRIVATE KEY-----SECRETKEY")),
             tls_client_key: Some(SecretString::from("-----BEGIN TLS KEY-----TLSSECRET")),
+            git_https_token: Some(SecretString::from("git-pat-secret-77")),
         };
 
         let debug_text = format!("{bundle:?}");
@@ -176,6 +177,7 @@ mod tests {
             "ssh-passphrase-99",
             "SECRETKEY",
             "TLSSECRET",
+            "git-pat-secret-77",
         ] {
             assert!(
                 !debug_text.contains(leak),
