@@ -18,6 +18,8 @@ export interface CommandPaletteProps {
   onOpenChange: (open: boolean) => void;
   onOpenSettings: () => void;
   onOpenWorkspacePortability?: () => void;
+  onOpenCreateWorkspace?: () => void;
+  onOpenManageWorkspaces?: () => void;
   onOpenGitSync?: () => void;
   onNewConnection: () => void;
 }
@@ -27,6 +29,8 @@ export function CommandPalette({
   onOpenChange,
   onOpenSettings,
   onOpenWorkspacePortability,
+  onOpenCreateWorkspace,
+  onOpenManageWorkspaces,
   onOpenGitSync,
   onNewConnection,
 }: CommandPaletteProps) {
@@ -106,6 +110,26 @@ export function CommandPalette({
         shortcutAction: "settings.open",
         onSelect: () => onOpenSettings(),
       },
+      ...(onOpenCreateWorkspace
+        ? [
+            {
+              id: "action.workspace-create",
+              group: "Actions" as const,
+              label: "New Workspace",
+              onSelect: () => onOpenCreateWorkspace(),
+            },
+          ]
+        : []),
+      ...(onOpenManageWorkspaces
+        ? [
+            {
+              id: "action.workspace-manage",
+              group: "Actions" as const,
+              label: "Manage Workspaces",
+              onSelect: () => onOpenManageWorkspaces(),
+            },
+          ]
+        : []),
       ...(onOpenWorkspacePortability
         ? [
             {
@@ -160,6 +184,8 @@ export function CommandPalette({
     toggleTheme,
     onOpenSettings,
     onOpenWorkspacePortability,
+    onOpenCreateWorkspace,
+    onOpenManageWorkspaces,
     onOpenGitSync,
     onNewConnection,
   ]);

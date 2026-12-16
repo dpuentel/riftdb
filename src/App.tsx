@@ -11,6 +11,7 @@ import {
   GitRemoteUpdateModal,
   SettingsModal,
   type SettingsTab,
+  WorkspaceModal,
 } from "@/components/modals";
 import { ToastContainer, TooltipProvider } from "@/components/ui";
 import { matchesChord } from "@/lib/shortcuts";
@@ -40,6 +41,10 @@ export function App() {
   const [connectionModalOpen, setConnectionModalOpen] = useState(false);
   const [editingConnection, setEditingConnection] =
     useState<ConnectionProfile | null>(null);
+  const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
+  const [workspaceModalMode, setWorkspaceModalMode] = useState<
+    "create" | "manage"
+  >("manage");
   const [remoteUpdateState, setRemoteUpdateState] = useState<{
     workspaceId: string;
     info: GitRemoteUpdateInfo;
@@ -442,6 +447,14 @@ export function App() {
             setSettingsTab("data");
             setSettingsOpen(true);
           }}
+          onOpenCreateWorkspace={() => {
+            setWorkspaceModalMode("create");
+            setWorkspaceModalOpen(true);
+          }}
+          onOpenManageWorkspaces={() => {
+            setWorkspaceModalMode("manage");
+            setWorkspaceModalOpen(true);
+          }}
         />
 
         <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -478,6 +491,14 @@ export function App() {
             setSettingsTab("data");
             setSettingsOpen(true);
           }}
+          onOpenCreateWorkspace={() => {
+            setWorkspaceModalMode("create");
+            setWorkspaceModalOpen(true);
+          }}
+          onOpenManageWorkspaces={() => {
+            setWorkspaceModalMode("manage");
+            setWorkspaceModalOpen(true);
+          }}
           onOpenGitSync={() => {
             setSettingsTab("git-sync");
             setSettingsOpen(true);
@@ -496,9 +517,19 @@ export function App() {
           open={settingsOpen}
           onOpenChange={setSettingsOpen}
           initialTab={settingsTab}
+          onOpenManageWorkspaces={() => {
+            setSettingsOpen(false);
+            setWorkspaceModalMode("manage");
+            setWorkspaceModalOpen(true);
+          }}
           onRemoteUpdateFound={(workspaceId, info) => {
             presentRemoteUpdateNotification(workspaceId, info, true);
           }}
+        />
+        <WorkspaceModal
+          open={workspaceModalOpen}
+          onOpenChange={setWorkspaceModalOpen}
+          initialMode={workspaceModalMode}
         />
         <GitRemoteUpdateModal
           open={remoteUpdateModalOpen}

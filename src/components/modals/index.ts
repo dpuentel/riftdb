@@ -6,3 +6,4 @@ export * from "./GitRemoteUpdateModal";
 export * from "./ImportModal";
 export * from "./SaveQueryModal";
 export * from "./SettingsModal";
+export * from "./WorkspaceModal";

@@ -5,6 +5,7 @@ import {
   deleteConnection,
   deleteQueryHistoryEntry,
   deleteSavedQuery,
+  deleteWorkspace,
   getPreferences,
   importWorkspaceBundle,
   listConnections,
@@ -13,6 +14,7 @@ import {
   listSavedQueries,
   listSchemaNodes,
   listWorkspaces,
+  renameWorkspace,
   reorderConnections,
   reorderSavedQueries,
   saveConnection,
@@ -55,6 +57,11 @@ interface WorkspaceState {
   hydrateWorkspace: () => Promise<void>;
   selectWorkspace: (workspaceId: string) => Promise<void>;
   createNewWorkspace: (name: string) => Promise<Workspace>;
+  renameExistingWorkspace: (
+    workspaceId: string,
+    name: string,
+  ) => Promise<Workspace>;
+  removeWorkspace: (workspaceId: string) => Promise<void>;
   saveWorkspaceConnection: (
     payload: SaveConnectionPayload,
   ) => Promise<ConnectionProfile>;
@@ -177,6 +184,38 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set((state) => ({ workspaces: [...state.workspaces, ws] }));
     await get().selectWorkspace(ws.id);
     return ws;
+  },
+
+  renameExistingWorkspace: async (workspaceId, name) => {
+    const updated = await renameWorkspace(workspaceId, name);
+    set((state) => ({
+      workspaces: state.workspaces.map((w) =>
+        w.id === updated.id ? updated : w,
+      ),
+    }));
+    return updated;
+  },
+
+  removeWorkspace: async (workspaceId) => {
+    await deleteWorkspace(workspaceId);
+    const remaining = get().workspaces.filter((w) => w.id !== workspaceId);
+    set({ workspaces: remaining });
+    if (get().activeWorkspaceId === workspaceId) {
+      const next = remaining[0];
+      if (next) {
+        await get().selectWorkspace(next.id);
+      } else {
+        set({
+          activeWorkspaceId: null,
+          folders: [],
+          connections: [],
+          savedQueries: [],
+          history: [],
+          schemaNodesByKey: {},
+          expandedNodeKeys: {},
+        });
+      }
+    }
   },
 
   saveWorkspaceConnection: async (payload) => {

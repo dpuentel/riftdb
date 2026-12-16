@@ -92,6 +92,7 @@ export interface SettingsModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initialTab?: SettingsTab;
+  onOpenManageWorkspaces?: () => void;
   onRemoteUpdateFound?: (
     workspaceId: string,
     info: GitRemoteUpdateInfo,
@@ -109,6 +110,7 @@ export function SettingsModal({
   open,
   onOpenChange,
   initialTab = "appearance",
+  onOpenManageWorkspaces,
   onRemoteUpdateFound,
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<NormalizedSettingsTab>(() =>
@@ -1008,6 +1010,28 @@ export function SettingsModal({
                 keys, and secret references.
               </span>
             </div>
+
+            {onOpenManageWorkspaces && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3">
+                <div>
+                  <div className="font-medium text-[var(--text-primary)]">
+                    Workspaces ({workspaces.length})
+                  </div>
+                  <div className="text-[0.6875rem] text-[var(--text-muted)]">
+                    Create, rename, or remove isolated local workspaces.
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  variant="default"
+                  size="xs"
+                  onClick={onOpenManageWorkspaces}
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>Manage / Create Workspaces…</span>
+                </Button>
+              </div>
+            )}
 
             <div className="flex flex-col gap-2.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3">
               <div className="font-medium text-[var(--text-primary)]">

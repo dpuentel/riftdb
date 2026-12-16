@@ -29,12 +29,16 @@ export interface TopBarProps {
   onOpenCommandPalette: () => void;
   onOpenSettings: () => void;
   onOpenWorkspacePortability?: () => void;
+  onOpenCreateWorkspace?: () => void;
+  onOpenManageWorkspaces?: () => void;
 }
 
 export function TopBar({
   onOpenCommandPalette,
   onOpenSettings,
   onOpenWorkspacePortability,
+  onOpenCreateWorkspace,
+  onOpenManageWorkspaces,
 }: TopBarProps) {
   const workspaces = useWorkspaceStore((s) => s.workspaces);
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
@@ -163,15 +167,37 @@ export function TopBar({
                   )}
                 </DropdownMenu.Item>
               ))}
-              {onOpenWorkspacePortability && (
+              {(onOpenCreateWorkspace ||
+                onOpenManageWorkspaces ||
+                onOpenWorkspacePortability) && (
                 <>
                   <DropdownMenu.Separator className="my-1 h-px bg-[var(--border-subtle)]" />
-                  <DropdownMenu.Item
-                    onSelect={onOpenWorkspacePortability}
-                    className="flex cursor-pointer items-center rounded-[var(--radius-sm)] px-2 py-1.5 text-[var(--text-secondary)] outline-none data-[highlighted]:bg-[var(--bg-surface)] data-[highlighted]:text-[var(--text-primary)]"
-                  >
-                    Export / Import Workspace...
-                  </DropdownMenu.Item>
+                  {onOpenCreateWorkspace && (
+                    <DropdownMenu.Item
+                      onSelect={onOpenCreateWorkspace}
+                      className="flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-2 py-1.5 text-[var(--accent)] font-medium outline-none data-[highlighted]:bg-[var(--bg-surface)]"
+                    >
+                      <Plus className="h-3 w-3" />
+                      New Workspace…
+                    </DropdownMenu.Item>
+                  )}
+                  {onOpenManageWorkspaces && (
+                    <DropdownMenu.Item
+                      onSelect={onOpenManageWorkspaces}
+                      className="flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-2 py-1.5 text-[var(--text-secondary)] outline-none data-[highlighted]:bg-[var(--bg-surface)] data-[highlighted]:text-[var(--text-primary)]"
+                    >
+                      <Settings className="h-3 w-3" />
+                      Manage Workspaces…
+                    </DropdownMenu.Item>
+                  )}
+                  {onOpenWorkspacePortability && (
+                    <DropdownMenu.Item
+                      onSelect={onOpenWorkspacePortability}
+                      className="flex cursor-pointer items-center rounded-[var(--radius-sm)] px-2 py-1.5 text-[var(--text-secondary)] outline-none data-[highlighted]:bg-[var(--bg-surface)] data-[highlighted]:text-[var(--text-primary)]"
+                    >
+                      Export / Import Workspace...
+                    </DropdownMenu.Item>
+                  )}
                 </>
               )}
             </DropdownMenu.Content>
