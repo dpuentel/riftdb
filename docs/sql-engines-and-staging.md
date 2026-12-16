@@ -32,3 +32,11 @@ Click **Explain** in the SQL editor toolbar to inspect the execution plan tree i
 - **Planner-Only (`EXPLAIN`):** Uses `EXPLAIN (FORMAT JSON)` on PostgreSQL and `EXPLAIN FORMAT=JSON` on MySQL/MariaDB without executing mutations — safe on `Read-Only` and `Prod` connections.
 - **Execution Stats (`EXPLAIN ANALYZE`):** Runs `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` on PostgreSQL and `ANALYZE FORMAT=JSON` on MariaDB (or rolls back inside a transaction when **Rollback Dry Run** is chosen). Mutating statements remain blocked on `Read-Only` connections and require destructive confirmation on `Staging`/`Prod`.
 - **Hotspot Highlights:** Automatically flags sequential/table scans (`Seq Scan`), large row-estimate skew (`Row Skew`), slow stages (`Slow Stage`), and dominant cost nodes (`High Cost`), with collapsible nodes, buffer metrics, and raw JSON export.
+
+## Schema Diff & Auto-Generated ER Diagrams
+
+Compare SQL schemas across environments and visualize foreign-key graphs from the top bar (**Diff** / **ER**), the Command Palette, or any schema/database node in the sidebar:
+
+- **Schema Diff Comparator:** Introspects two SQL targets (`PostgreSQL`, `MySQL`, `MariaDB`) and flags added, removed, or modified tables, column types/nullability/defaults/PKs, indexes, and foreign-key constraints (`ON DELETE` / `ON UPDATE`), normalizing schema prefixes when comparing environments (e.g. `dev` vs `staging`).
+- **Non-Destructive DDL Preview:** Emits executable additive DDL (`CREATE TABLE`, `ADD COLUMN`, `CREATE INDEX`, `ADD CONSTRAINT`) in the target dialect and automatically comments out destructive `DROP` statements (`-- [DESTRUCTIVE - REVIEW REQUIRED]`) so migrations can be inspected in a Query Editor tab without blind execution.
+- **Interactive ER Diagrams:** Computes an overlap-free layered layout from primary/foreign keys with crow's-foot (`1:1` and `N:1`) cardinality notation, pan/zoom, `Keys Only` compactness, table search & 1-hop relationship isolation, double-click jump to Table Browser, and **SVG / PNG** export.
