@@ -526,3 +526,77 @@ export interface AppUpdateProgress {
   totalBytes: number | null;
   percent?: number | null;
 }
+
+export type GitSyncInitialStrategy = "merge" | "pull_disk" | "push_local";
+
+export type GitSyncEntityKind =
+  | "workspace"
+  | "folder"
+  | "connection"
+  | "saved_query";
+
+export type GitSyncConflictReason =
+  | "both_modified"
+  | "modified_locally_deleted_remotely"
+  | "deleted_locally_modified_remotely";
+
+export type GitSyncConflictResolution = "keep_local" | "take_remote";
+
+export interface GitSyncConflict {
+  entity_kind: GitSyncEntityKind;
+  entity_id: string;
+  label: string;
+  reason: GitSyncConflictReason;
+  local_preview: string | null;
+  remote_preview: string | null;
+}
+
+export interface GitSyncStatus {
+  workspace_id: string;
+  bound: boolean;
+  sync_dir: string | null;
+  auto_sync: boolean;
+  last_synced_at: string | null;
+  conflicts: GitSyncConflict[];
+  last_error: string | null;
+}
+
+export interface GitSyncReport {
+  workspace_id: string;
+  pulled_count: number;
+  pushed_count: number;
+  conflicts: GitSyncConflict[];
+  synced_at: string;
+}
+
+export interface GitSyncEvent {
+  workspace_id: string;
+  report: GitSyncReport;
+  status: GitSyncStatus;
+}
+
+export interface GitChangedFile {
+  status: string;
+  path: string;
+}
+
+export interface GitRepoStatus {
+  git_available: boolean;
+  is_git_repo: boolean;
+  branch: string | null;
+  ahead: number;
+  behind: number;
+  has_remote: boolean;
+  dirty_files: GitChangedFile[];
+}
+
+export interface GitSyncCliResult {
+  ok: boolean;
+  summary: string;
+}
+
+export interface GitSyncPullResult {
+  cli: GitSyncCliResult;
+  report: GitSyncReport;
+  status: GitSyncStatus;
+}

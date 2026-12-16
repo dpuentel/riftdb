@@ -25,6 +25,7 @@ import { Input } from "@/components/ui/Input";
 import { ResizableDialog } from "@/components/ui/ResizableDialog";
 import { Switch } from "@/components/ui/Switch";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { GitSyncPanel } from "./GitSyncPanel";
 import { copyTextToClipboard } from "@/lib/formatters";
 import {
   eventToChord,
@@ -961,6 +962,8 @@ export function SettingsModal({
                 <code className="font-mono-code">~/Library/Application Support/com.riftdb.app</code> (macOS).
               </div>
             </div>
+
+            <GitSyncPanel />
 
             <div className="flex items-start gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2.5 text-[0.6875rem] text-[var(--text-secondary)]">
               <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />

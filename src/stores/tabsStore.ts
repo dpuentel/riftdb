@@ -82,6 +82,10 @@ interface TabsState {
     connections: ConnectionProfile[],
     savedQueries: SavedQuery[],
   ) => Promise<boolean>;
+  reconcileWorkspaceReload: (
+    connections: ConnectionProfile[],
+    savedQueries: SavedQuery[],
+  ) => void;
   updateTabQuery: (id: string, query: string) => void;
   setTabConnection: (id: string, connection: ConnectionProfile | null) => void;
   setTabExecutionState: (
@@ -642,6 +646,52 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     } catch {
       return false;
     }
+  },
+
+  reconcileWorkspaceReload: (connections, savedQueries) => {
+    const connById = new Map(connections.map((c) => [c.id, c]));
+    const queryById = new Map(savedQueries.map((q) => [q.id, q]));
+
+    set((state) => ({
+      tabs: state.tabs.map((tab) => {
+        let next = tab;
+        if (tab.connectionId) {
+          const conn = connById.get(tab.connectionId);
+          if (conn) {
+            next = {
+              ...next,
+              engine: conn.engine,
+              environment: conn.environment,
+              database: conn.database_name,
+              title: next.isConnectionEditor ? conn.name : next.title,
+            };
+          } else {
+            next = {
+              ...next,
+              connectionId: null,
+            };
+          }
+        }
+        if (tab.savedQueryId) {
+          const sq = queryById.get(tab.savedQueryId);
+          if (sq) {
+            next = {
+              ...next,
+              title: sq.title,
+              query: next.dirty ? next.query : sq.body,
+            };
+          } else {
+            next = {
+              ...next,
+              savedQueryId: null,
+              dirty: true,
+            };
+          }
+        }
+        return next;
+      }),
+    }));
+    scheduleSessionPersist(get);
   },
 
   updateTabQuery: (id, query) => {

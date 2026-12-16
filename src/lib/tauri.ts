@@ -13,6 +13,16 @@ import type {
   ExportProgressEvent,
   ExportRequest,
   ExportSummary,
+  GitRepoStatus,
+  GitSyncCliResult,
+  GitSyncConflict,
+  GitSyncConflictResolution,
+  GitSyncEntityKind,
+  GitSyncEvent,
+  GitSyncInitialStrategy,
+  GitSyncPullResult,
+  GitSyncReport,
+  GitSyncStatus,
   QueryExecutionRequest,
   QueryExecutionResponse,
   QueryHistoryEntry,
@@ -93,6 +103,57 @@ async function callTauri<T>(
 // Deterministic in-memory mock backend for browser preview & Vitest
 // ---------------------------------------------------------------------------
 
+interface MockSyncSnapshot {
+  workspace_name: string;
+  folders: Record<
+    string,
+    { id: string; parent_id: string | null; name: string; sort_order: number }
+  >;
+  connections: Record<
+    string,
+    {
+      id: string;
+      folder_id: string | null;
+      name: string;
+      engine: EngineKind;
+      environment: ConnectionProfile["environment"];
+      host: string;
+      port: number;
+      database_name: string | null;
+      username: string | null;
+      tls: {
+        mode: ConnectionProfile["tls"]["mode"];
+        ca_cert_path: string | null;
+        client_cert_path: string | null;
+      };
+      ssh: ConnectionProfile["ssh"];
+      read_only: boolean;
+      options: Record<string, unknown>;
+      sort_order: number;
+    }
+  >;
+  saved_queries: Record<
+    string,
+    {
+      id: string;
+      connection_id: string | null;
+      folder_name: string | null;
+      title: string;
+      engine: EngineKind;
+      body: string;
+      sort_order: number;
+    }
+  >;
+}
+
+interface MockGitSyncBinding {
+  sync_dir: string;
+  auto_sync: boolean;
+  last_synced_at: string | null;
+  base: MockSyncSnapshot;
+  last_error: string | null;
+}
+
 interface MockState {
   workspaces: Workspace[];
   folders: ConnectionFolder[];
@@ -110,6 +171,10 @@ interface MockState {
     unlocked: boolean;
     passphrase: string | null;
   };
+  gitSyncBindings: Record<string, MockGitSyncBinding>;
+  gitSyncDiskSnapshots: Record<string, MockSyncSnapshot>;
+  gitSyncConflicts: Record<string, GitSyncConflict[]>;
+  gitSyncRepos: Record<string, GitRepoStatus>;
 }
 
 function makeHexPreview(text: string): string {
@@ -515,15 +580,21 @@ function createInitialMockState(): MockState {
       unlocked: false,
       passphrase: null,
     },
+    gitSyncBindings: {},
+    gitSyncDiskSnapshots: {},
+    gitSyncConflicts: {},
+    gitSyncRepos: {},
   };
 }
 
 let mockState: MockState = createInitialMockState();
 const mockExportProgressListeners = new Set<(ev: ExportProgressEvent) => void>();
+const mockGitSyncListeners = new Set<(ev: GitSyncEvent) => void>();
 
 export function __resetMockBackend(): void {
   mockState = createInitialMockState();
   mockExportProgressListeners.clear();
+  mockGitSyncListeners.clear();
 }
 
 function mockEngineVersion(engine: EngineKind): string {
@@ -962,6 +1033,7 @@ export async function saveConnection(
   } else {
     mockState.connections.push(profile);
   }
+  notifyMockGitSyncLocalChange(profile.workspace_id);
   return structuredClone(profile);
 }
 
@@ -971,9 +1043,13 @@ export async function deleteConnection(connectionId: string): Promise<void> {
       connection_id: connectionId,
     });
   }
+  const existing = mockState.connections.find((c) => c.id === connectionId);
   mockState.connections = mockState.connections.filter(
     (c) => c.id !== connectionId,
   );
+  if (existing) {
+    notifyMockGitSyncLocalChange(existing.workspace_id);
+  }
 }
 
 export async function reorderConnections(
@@ -2109,6 +2185,7 @@ export async function saveQuery(query: SavedQuery): Promise<SavedQuery> {
   } else {
     mockState.savedQueries.unshift(saved);
   }
+  notifyMockGitSyncLocalChange(saved.workspace_id);
   return structuredClone(saved);
 }
 
@@ -2116,8 +2193,8 @@ export async function deleteSavedQuery(queryId: string): Promise<void> {
   if (isTauriRuntime()) {
     return callTauri<void>("delete_saved_query", { query_id: queryId });
   }
-  const exists = mockState.savedQueries.some((q) => q.id === queryId);
-  if (!exists) {
+  const existing = mockState.savedQueries.find((q) => q.id === queryId);
+  if (!existing) {
     throw new RiftIpcError({
       code: "NOT_FOUND",
       message: `Saved query '${queryId}' not found.`,
@@ -2128,6 +2205,7 @@ export async function deleteSavedQuery(queryId: string): Promise<void> {
   mockState.savedQueries = mockState.savedQueries.filter(
     (q) => q.id !== queryId,
   );
+  notifyMockGitSyncLocalChange(existing.workspace_id);
 }
 
 export async function reorderSavedQueries(
@@ -3128,4 +3206,805 @@ export async function onAppUpdateProgress(
     return listenToEvent<AppUpdateProgress>("riftdb://app-update-progress", handler);
   }
   return () => {};
+}
+
+// ---------------------------------------------------------------------------
+// Git Sync (V2-01)
+// ---------------------------------------------------------------------------
+
+function snapshotFromMockWorkspace(workspaceId: string): MockSyncSnapshot {
+  const ws = mockState.workspaces.find((w) => w.id === workspaceId);
+  if (!ws) {
+    throw new RiftIpcError({
+      code: "NOT_FOUND",
+      message: `Workspace '${workspaceId}' not found.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+
+  const folders: MockSyncSnapshot["folders"] = {};
+  for (const f of mockState.folders) {
+    if (f.workspace_id === workspaceId) {
+      folders[f.id] = {
+        id: f.id,
+        parent_id: f.parent_id,
+        name: f.name,
+        sort_order: f.sort_order,
+      };
+    }
+  }
+
+  const connections: MockSyncSnapshot["connections"] = {};
+  for (const c of mockState.connections) {
+    if (c.workspace_id === workspaceId) {
+      connections[c.id] = {
+        id: c.id,
+        folder_id: c.folder_id,
+        name: c.name,
+        engine: c.engine,
+        environment: c.environment,
+        host: c.host,
+        port: c.port,
+        database_name: c.database_name,
+        username: c.username,
+        tls: {
+          mode: c.tls.mode,
+          ca_cert_path: c.tls.ca_cert_path,
+          client_cert_path: c.tls.client_cert_path,
+        },
+        ssh: structuredClone(c.ssh),
+        read_only: c.read_only,
+        options: sanitizeMockOptions(c.options),
+        sort_order: c.sort_order,
+      };
+    }
+  }
+
+  const saved_queries: MockSyncSnapshot["saved_queries"] = {};
+  for (const q of mockState.savedQueries) {
+    if (q.workspace_id === workspaceId) {
+      saved_queries[q.id] = {
+        id: q.id,
+        connection_id: q.connection_id,
+        folder_name: q.folder_name,
+        title: q.title,
+        engine: q.engine,
+        body: q.body.replace(/\r\n/g, "\n").replace(/\n+$/, ""),
+        sort_order: q.sort_order ?? 0,
+      };
+    }
+  }
+
+  return {
+    workspace_name: ws.name,
+    folders,
+    connections,
+    saved_queries,
+  };
+}
+
+function applyMockSyncSnapshotToWorkspace(
+  workspaceId: string,
+  snapshot: MockSyncSnapshot,
+): void {
+  const existingConns = new Map(
+    mockState.connections
+      .filter((c) => c.workspace_id === workspaceId)
+      .map((c) => [c.id, c]),
+  );
+  const existingQueries = new Map(
+    mockState.savedQueries
+      .filter((q) => q.workspace_id === workspaceId)
+      .map((q) => [q.id, q]),
+  );
+
+  mockState.workspaces = mockState.workspaces.map((w) =>
+    w.id === workspaceId ? { ...w, name: snapshot.workspace_name, updated_at: NOW } : w,
+  );
+
+  mockState.folders = [
+    ...mockState.folders.filter((f) => f.workspace_id !== workspaceId),
+    ...Object.values(snapshot.folders).map((f) => ({
+      id: f.id,
+      workspace_id: workspaceId,
+      parent_id: f.parent_id,
+      name: f.name,
+      sort_order: f.sort_order,
+    })),
+  ];
+
+  mockState.connections = [
+    ...mockState.connections.filter((c) => c.workspace_id !== workspaceId),
+    ...Object.values(snapshot.connections).map((c) => {
+      const prev = existingConns.get(c.id);
+      return {
+        id: c.id,
+        workspace_id: workspaceId,
+        folder_id: c.folder_id && snapshot.folders[c.folder_id] ? c.folder_id : null,
+        name: c.name,
+        engine: c.engine,
+        environment: c.environment,
+        host: c.host,
+        port: c.port,
+        database_name: c.database_name,
+        username: c.username,
+        tls: {
+          mode: c.tls.mode,
+          ca_cert_path: c.tls.ca_cert_path,
+          client_cert_path: c.tls.client_cert_path,
+          has_client_key: prev?.tls.has_client_key ?? false,
+        },
+        ssh: structuredClone(c.ssh),
+        read_only: c.read_only,
+        secret_ref: prev?.secret_ref ?? null,
+        options: sanitizeMockOptions(c.options),
+        sort_order: c.sort_order,
+        created_at: prev?.created_at ?? NOW,
+        updated_at: NOW,
+      };
+    }),
+  ];
+
+  mockState.savedQueries = [
+    ...mockState.savedQueries.filter((q) => q.workspace_id !== workspaceId),
+    ...Object.values(snapshot.saved_queries).map((sq) => {
+      const prev = existingQueries.get(sq.id);
+      return {
+        id: sq.id,
+        workspace_id: workspaceId,
+        connection_id:
+          sq.connection_id && snapshot.connections[sq.connection_id]
+            ? sq.connection_id
+            : null,
+        folder_name: sq.folder_name,
+        title: sq.title,
+        engine: sq.engine,
+        body: sq.body,
+        sort_order: sq.sort_order,
+        created_at: prev?.created_at ?? NOW,
+        updated_at: NOW,
+      };
+    }),
+  ];
+}
+
+function stableEquals(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function mergeMockSnapshots(
+  base: MockSyncSnapshot,
+  local: MockSyncSnapshot,
+  remote: MockSyncSnapshot,
+): {
+  targetLocal: MockSyncSnapshot;
+  targetRemote: MockSyncSnapshot;
+  nextBase: MockSyncSnapshot;
+  conflicts: GitSyncConflict[];
+  pulledCount: number;
+  pushedCount: number;
+} {
+  const targetLocal: MockSyncSnapshot = {
+    workspace_name: local.workspace_name,
+    folders: {},
+    connections: {},
+    saved_queries: {},
+  };
+  const targetRemote: MockSyncSnapshot = {
+    workspace_name: remote.workspace_name,
+    folders: {},
+    connections: {},
+    saved_queries: {},
+  };
+  const nextBase: MockSyncSnapshot = {
+    workspace_name: base.workspace_name,
+    folders: {},
+    connections: {},
+    saved_queries: {},
+  };
+  const conflicts: GitSyncConflict[] = [];
+  let pulledCount = 0;
+  let pushedCount = 0;
+
+  if (local.workspace_name === remote.workspace_name) {
+    targetLocal.workspace_name = local.workspace_name;
+    targetRemote.workspace_name = local.workspace_name;
+    nextBase.workspace_name = local.workspace_name;
+  } else if (local.workspace_name === base.workspace_name) {
+    targetLocal.workspace_name = remote.workspace_name;
+    targetRemote.workspace_name = remote.workspace_name;
+    nextBase.workspace_name = remote.workspace_name;
+    pulledCount += 1;
+  } else if (remote.workspace_name === base.workspace_name) {
+    targetLocal.workspace_name = local.workspace_name;
+    targetRemote.workspace_name = local.workspace_name;
+    nextBase.workspace_name = local.workspace_name;
+    pushedCount += 1;
+  } else {
+    conflicts.push({
+      entity_kind: "workspace",
+      entity_id: "workspace",
+      label: local.workspace_name,
+      reason: "both_modified",
+      local_preview: local.workspace_name,
+      remote_preview: remote.workspace_name,
+    });
+  }
+
+  const mergeMap = <T extends Record<string, unknown>>(
+    entityKind: GitSyncEntityKind,
+    bMap: Record<string, T>,
+    lMap: Record<string, T>,
+    rMap: Record<string, T>,
+    outL: Record<string, T>,
+    outR: Record<string, T>,
+    outB: Record<string, T>,
+    getLabel: (item: T) => string,
+    getPreview: (item: T) => string,
+  ) => {
+    const keys = new Set([
+      ...Object.keys(bMap),
+      ...Object.keys(lMap),
+      ...Object.keys(rMap),
+    ]);
+    for (const id of Array.from(keys).sort()) {
+      const b = bMap[id];
+      const l = lMap[id];
+      const r = rMap[id];
+      if (stableEquals(l, r)) {
+        if (l) {
+          outL[id] = structuredClone(l);
+          outR[id] = structuredClone(l);
+          outB[id] = structuredClone(l);
+        }
+      } else if (stableEquals(l, b)) {
+        pulledCount += 1;
+        if (r) {
+          outL[id] = structuredClone(r);
+          outR[id] = structuredClone(r);
+          outB[id] = structuredClone(r);
+        }
+      } else if (stableEquals(r, b)) {
+        pushedCount += 1;
+        if (l) {
+          outL[id] = structuredClone(l);
+          outR[id] = structuredClone(l);
+          outB[id] = structuredClone(l);
+        }
+      } else {
+        if (l) outL[id] = structuredClone(l);
+        if (r) outR[id] = structuredClone(r);
+        if (b) outB[id] = structuredClone(b);
+        const ref = l ?? r ?? b;
+        conflicts.push({
+          entity_kind: entityKind,
+          entity_id: id,
+          label: ref ? getLabel(ref) : id,
+          reason:
+            l && r
+              ? "both_modified"
+              : l
+                ? "modified_locally_deleted_remotely"
+                : "deleted_locally_modified_remotely",
+          local_preview: l ? getPreview(l) : null,
+          remote_preview: r ? getPreview(r) : null,
+        });
+      }
+    }
+  };
+
+  mergeMap(
+    "folder",
+    base.folders,
+    local.folders,
+    remote.folders,
+    targetLocal.folders,
+    targetRemote.folders,
+    nextBase.folders,
+    (f) => f.name,
+    (f) => `Folder '${f.name}'`,
+  );
+  mergeMap(
+    "connection",
+    base.connections,
+    local.connections,
+    remote.connections,
+    targetLocal.connections,
+    targetRemote.connections,
+    nextBase.connections,
+    (c) => c.name,
+    (c) => `${c.name} (${c.host}:${c.port})`,
+  );
+  mergeMap(
+    "saved_query",
+    base.saved_queries,
+    local.saved_queries,
+    remote.saved_queries,
+    targetLocal.saved_queries,
+    targetRemote.saved_queries,
+    nextBase.saved_queries,
+    (q) => q.title,
+    (q) => `${q.title}: ${q.body.slice(0, 60)}`,
+  );
+
+  return {
+    targetLocal,
+    targetRemote,
+    nextBase,
+    conflicts,
+    pulledCount,
+    pushedCount,
+  };
+}
+
+function buildMockSyncStatus(workspaceId: string): GitSyncStatus {
+  const binding = mockState.gitSyncBindings[workspaceId];
+  if (!binding) {
+    return {
+      workspace_id: workspaceId,
+      bound: false,
+      sync_dir: null,
+      auto_sync: false,
+      last_synced_at: null,
+      conflicts: [],
+      last_error: null,
+    };
+  }
+  return {
+    workspace_id: workspaceId,
+    bound: true,
+    sync_dir: binding.sync_dir,
+    auto_sync: binding.auto_sync,
+    last_synced_at: binding.last_synced_at,
+    conflicts: structuredClone(mockState.gitSyncConflicts[workspaceId] ?? []),
+    last_error: binding.last_error,
+  };
+}
+
+function runMockSync(workspaceId: string): GitSyncReport {
+  const binding = mockState.gitSyncBindings[workspaceId];
+  if (!binding) {
+    throw new RiftIpcError({
+      code: "NOT_FOUND",
+      message: `Workspace '${workspaceId}' is not bound to a Git Sync folder.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  const local = snapshotFromMockWorkspace(workspaceId);
+  const remote =
+    mockState.gitSyncDiskSnapshots[binding.sync_dir] ??
+    structuredClone(binding.base);
+  const outcome = mergeMockSnapshots(binding.base, local, remote);
+  if (!stableEquals(outcome.targetLocal, local)) {
+    applyMockSyncSnapshotToWorkspace(workspaceId, outcome.targetLocal);
+  }
+  mockState.gitSyncDiskSnapshots[binding.sync_dir] = structuredClone(
+    outcome.targetRemote,
+  );
+  const now = new Date().toISOString();
+  binding.base = structuredClone(outcome.nextBase);
+  binding.last_synced_at = now;
+  binding.last_error = null;
+  mockState.gitSyncConflicts[workspaceId] = outcome.conflicts;
+
+  return {
+    workspace_id: workspaceId,
+    pulled_count: outcome.pulledCount,
+    pushed_count: outcome.pushedCount,
+    conflicts: structuredClone(outcome.conflicts),
+    synced_at: now,
+  };
+}
+
+function notifyMockGitSyncLocalChange(workspaceId: string): void {
+  const binding = mockState.gitSyncBindings[workspaceId];
+  if (!binding || !binding.auto_sync) return;
+  runMockSync(workspaceId);
+}
+
+export async function __simulateExternalGitSyncChange(
+  workspaceId: string,
+  mutator: (disk: MockSyncSnapshot) => void,
+): Promise<GitSyncEvent> {
+  const binding = mockState.gitSyncBindings[workspaceId];
+  if (!binding) {
+    throw new Error(`Workspace '${workspaceId}' is not bound in mock Git Sync`);
+  }
+  const currentDisk =
+    mockState.gitSyncDiskSnapshots[binding.sync_dir] ??
+    snapshotFromMockWorkspace(workspaceId);
+  const nextDisk = structuredClone(currentDisk);
+  mutator(nextDisk);
+  mockState.gitSyncDiskSnapshots[binding.sync_dir] = nextDisk;
+  const report = runMockSync(workspaceId);
+  const status = buildMockSyncStatus(workspaceId);
+  const event: GitSyncEvent = {
+    workspace_id: workspaceId,
+    report,
+    status,
+  };
+  for (const listener of mockGitSyncListeners) {
+    listener(structuredClone(event));
+  }
+  return event;
+}
+
+export async function getGitSyncStatus(
+  workspaceId: string,
+): Promise<GitSyncStatus> {
+  if (isTauriRuntime()) {
+    return callTauri<GitSyncStatus>("get_git_sync_status", {
+      workspace_id: workspaceId,
+    });
+  }
+  return buildMockSyncStatus(workspaceId);
+}
+
+export async function bindWorkspaceGitSync(
+  workspaceId: string,
+  syncDir: string,
+  autoSync: boolean,
+  strategy: GitSyncInitialStrategy,
+): Promise<GitSyncReport> {
+  if (isTauriRuntime()) {
+    return callTauri<GitSyncReport>("bind_workspace_git_sync", {
+      workspace_id: workspaceId,
+      sync_dir: syncDir,
+      auto_sync: autoSync,
+      strategy,
+    });
+  }
+  const trimmed = syncDir.trim();
+  if (!trimmed) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "Sync folder path cannot be empty.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  for (const [otherWs, b] of Object.entries(mockState.gitSyncBindings)) {
+    if (otherWs !== workspaceId && b.sync_dir === trimmed) {
+      throw new RiftIpcError({
+        code: "VALIDATION_ERROR",
+        message: `Folder '${trimmed}' is already bound to another workspace.`,
+        retryable: false,
+        statement_hash: null,
+      });
+    }
+  }
+
+  const local = snapshotFromMockWorkspace(workspaceId);
+  const disk = mockState.gitSyncDiskSnapshots[trimmed];
+  let nextLocal = local;
+  let nextRemote = local;
+  let nextBase = local;
+  let conflicts: GitSyncConflict[] = [];
+  let pulledCount = 0;
+  let pushedCount = 0;
+
+  if (!disk) {
+    pushedCount =
+      1 +
+      Object.keys(local.folders).length +
+      Object.keys(local.connections).length +
+      Object.keys(local.saved_queries).length;
+  } else if (strategy === "pull_disk") {
+    nextLocal = structuredClone(disk);
+    nextRemote = structuredClone(disk);
+    nextBase = structuredClone(disk);
+    pulledCount =
+      1 +
+      Object.keys(disk.folders).length +
+      Object.keys(disk.connections).length +
+      Object.keys(disk.saved_queries).length;
+  } else if (strategy === "push_local") {
+    pushedCount =
+      1 +
+      Object.keys(local.folders).length +
+      Object.keys(local.connections).length +
+      Object.keys(local.saved_queries).length;
+  } else {
+    const outcome = mergeMockSnapshots(
+      {
+        workspace_name: local.workspace_name,
+        folders: {},
+        connections: {},
+        saved_queries: {},
+      },
+      local,
+      disk,
+    );
+    nextLocal = outcome.targetLocal;
+    nextRemote = outcome.targetRemote;
+    nextBase = outcome.nextBase;
+    conflicts = outcome.conflicts;
+    pulledCount = outcome.pulledCount;
+    pushedCount = outcome.pushedCount;
+  }
+
+  if (!stableEquals(nextLocal, local)) {
+    applyMockSyncSnapshotToWorkspace(workspaceId, nextLocal);
+  }
+  const now = new Date().toISOString();
+  mockState.gitSyncDiskSnapshots[trimmed] = structuredClone(nextRemote);
+  mockState.gitSyncBindings[workspaceId] = {
+    sync_dir: trimmed,
+    auto_sync: autoSync,
+    last_synced_at: now,
+    base: structuredClone(nextBase),
+    last_error: null,
+  };
+  mockState.gitSyncConflicts[workspaceId] = conflicts;
+  if (!mockState.gitSyncRepos[workspaceId]) {
+    mockState.gitSyncRepos[workspaceId] = {
+      git_available: true,
+      is_git_repo: true,
+      branch: "main",
+      ahead: 0,
+      behind: 0,
+      has_remote: true,
+      dirty_files: [],
+    };
+  }
+
+  return {
+    workspace_id: workspaceId,
+    pulled_count: pulledCount,
+    pushed_count: pushedCount,
+    conflicts: structuredClone(conflicts),
+    synced_at: now,
+  };
+}
+
+export async function unbindWorkspaceGitSync(
+  workspaceId: string,
+): Promise<void> {
+  if (isTauriRuntime()) {
+    return callTauri<void>("unbind_workspace_git_sync", {
+      workspace_id: workspaceId,
+    });
+  }
+  delete mockState.gitSyncBindings[workspaceId];
+  delete mockState.gitSyncConflicts[workspaceId];
+  delete mockState.gitSyncRepos[workspaceId];
+}
+
+export async function setGitSyncAuto(
+  workspaceId: string,
+  autoSync: boolean,
+): Promise<GitSyncStatus> {
+  if (isTauriRuntime()) {
+    return callTauri<GitSyncStatus>("set_git_sync_auto", {
+      workspace_id: workspaceId,
+      auto_sync: autoSync,
+    });
+  }
+  const binding = mockState.gitSyncBindings[workspaceId];
+  if (!binding) {
+    throw new RiftIpcError({
+      code: "NOT_FOUND",
+      message: `Workspace '${workspaceId}' is not bound to a Git Sync folder.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  binding.auto_sync = autoSync;
+  return buildMockSyncStatus(workspaceId);
+}
+
+export async function syncWorkspaceNow(
+  workspaceId: string,
+): Promise<GitSyncReport> {
+  if (isTauriRuntime()) {
+    return callTauri<GitSyncReport>("sync_workspace_now", {
+      workspace_id: workspaceId,
+    });
+  }
+  return runMockSync(workspaceId);
+}
+
+export async function resolveGitSyncConflict(
+  workspaceId: string,
+  entityKind: GitSyncEntityKind,
+  entityId: string,
+  resolution: GitSyncConflictResolution,
+): Promise<GitSyncReport> {
+  if (isTauriRuntime()) {
+    return callTauri<GitSyncReport>("resolve_git_sync_conflict", {
+      workspace_id: workspaceId,
+      entity_kind: entityKind,
+      entity_id: entityId,
+      resolution,
+    });
+  }
+  const binding = mockState.gitSyncBindings[workspaceId];
+  if (!binding) {
+    throw new RiftIpcError({
+      code: "NOT_FOUND",
+      message: `Workspace '${workspaceId}' is not bound to a Git Sync folder.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  const local = snapshotFromMockWorkspace(workspaceId);
+  const remote =
+    mockState.gitSyncDiskSnapshots[binding.sync_dir] ??
+    structuredClone(binding.base);
+  const nextLocal = structuredClone(local);
+  const nextRemote = structuredClone(remote);
+  const nextBase = structuredClone(binding.base);
+
+  if (entityKind === "workspace") {
+    const val =
+      resolution === "keep_local" ? local.workspace_name : remote.workspace_name;
+    nextLocal.workspace_name = val;
+    nextRemote.workspace_name = val;
+    nextBase.workspace_name = val;
+  } else if (entityKind === "folder") {
+    const val =
+      resolution === "keep_local"
+        ? local.folders[entityId]
+        : remote.folders[entityId];
+    for (const target of [nextLocal.folders, nextRemote.folders, nextBase.folders]) {
+      if (val) target[entityId] = structuredClone(val);
+      else delete target[entityId];
+    }
+  } else if (entityKind === "connection") {
+    const val =
+      resolution === "keep_local"
+        ? local.connections[entityId]
+        : remote.connections[entityId];
+    for (const target of [
+      nextLocal.connections,
+      nextRemote.connections,
+      nextBase.connections,
+    ]) {
+      if (val) target[entityId] = structuredClone(val);
+      else delete target[entityId];
+    }
+  } else if (entityKind === "saved_query") {
+    const val =
+      resolution === "keep_local"
+        ? local.saved_queries[entityId]
+        : remote.saved_queries[entityId];
+    for (const target of [
+      nextLocal.saved_queries,
+      nextRemote.saved_queries,
+      nextBase.saved_queries,
+    ]) {
+      if (val) target[entityId] = structuredClone(val);
+      else delete target[entityId];
+    }
+  }
+
+  applyMockSyncSnapshotToWorkspace(workspaceId, nextLocal);
+  mockState.gitSyncDiskSnapshots[binding.sync_dir] = nextRemote;
+  binding.base = nextBase;
+  return runMockSync(workspaceId);
+}
+
+export async function gitSyncRepoStatus(
+  workspaceId: string,
+): Promise<GitRepoStatus> {
+  if (isTauriRuntime()) {
+    return callTauri<GitRepoStatus>("git_sync_repo_status", {
+      workspace_id: workspaceId,
+    });
+  }
+  const binding = mockState.gitSyncBindings[workspaceId];
+  if (!binding) {
+    throw new RiftIpcError({
+      code: "NOT_FOUND",
+      message: `Workspace '${workspaceId}' is not bound to a Git Sync folder.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  return structuredClone(
+    mockState.gitSyncRepos[workspaceId] ?? {
+      git_available: true,
+      is_git_repo: true,
+      branch: "main",
+      ahead: 0,
+      behind: 0,
+      has_remote: true,
+      dirty_files: [],
+    },
+  );
+}
+
+export async function gitSyncInitRepo(
+  workspaceId: string,
+): Promise<GitRepoStatus> {
+  if (isTauriRuntime()) {
+    return callTauri<GitRepoStatus>("git_sync_init_repo", {
+      workspace_id: workspaceId,
+    });
+  }
+  const status: GitRepoStatus = {
+    git_available: true,
+    is_git_repo: true,
+    branch: "main",
+    ahead: 0,
+    behind: 0,
+    has_remote: false,
+    dirty_files: [{ status: "??", path: "workspace.json" }],
+  };
+  mockState.gitSyncRepos[workspaceId] = status;
+  return structuredClone(status);
+}
+
+export async function gitSyncCommit(
+  workspaceId: string,
+  message: string,
+): Promise<GitSyncCliResult> {
+  if (isTauriRuntime()) {
+    return callTauri<GitSyncCliResult>("git_sync_commit", {
+      workspace_id: workspaceId,
+      message,
+    });
+  }
+  if (!message.trim()) {
+    throw new RiftIpcError({
+      code: "VALIDATION_ERROR",
+      message: "Commit message cannot be empty.",
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  const repo = await gitSyncRepoStatus(workspaceId);
+  mockState.gitSyncRepos[workspaceId] = {
+    ...repo,
+    ahead: repo.ahead + 1,
+    dirty_files: [],
+  };
+  return { ok: true, summary: `[main] ${message.trim()}` };
+}
+
+export async function gitSyncPull(
+  workspaceId: string,
+): Promise<GitSyncPullResult> {
+  if (isTauriRuntime()) {
+    return callTauri<GitSyncPullResult>("git_sync_pull", {
+      workspace_id: workspaceId,
+    });
+  }
+  const report = runMockSync(workspaceId);
+  const status = buildMockSyncStatus(workspaceId);
+  return {
+    cli: { ok: true, summary: "Already up to date." },
+    report,
+    status,
+  };
+}
+
+export async function gitSyncPush(
+  workspaceId: string,
+): Promise<GitSyncCliResult> {
+  if (isTauriRuntime()) {
+    return callTauri<GitSyncCliResult>("git_sync_push", {
+      workspace_id: workspaceId,
+    });
+  }
+  const repo = await gitSyncRepoStatus(workspaceId);
+  mockState.gitSyncRepos[workspaceId] = {
+    ...repo,
+    ahead: 0,
+  };
+  return { ok: true, summary: "Pushed to origin/main." };
+}
+
+export async function onGitSyncChanged(
+  handler: (event: GitSyncEvent) => void,
+): Promise<UnlistenFn> {
+  if (isTauriRuntime()) {
+    return listenToEvent<GitSyncEvent>("riftdb://git-sync-changed", handler);
+  }
+  mockGitSyncListeners.add(handler);
+  return () => {
+    mockGitSyncListeners.delete(handler);
+  };
 }

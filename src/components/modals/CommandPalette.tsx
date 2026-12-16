@@ -82,6 +82,12 @@ export function CommandPalette({
               label: "Export / Import Workspace JSON",
               onSelect: () => onOpenWorkspacePortability(),
             },
+            {
+              id: "action.workspace-git-sync",
+              group: "Actions" as const,
+              label: "Workspace Git Sync",
+              onSelect: () => onOpenWorkspacePortability(),
+            },
           ]
         : []),
     ];

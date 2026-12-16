@@ -88,6 +88,10 @@ interface WorkspaceState {
     inputPath?: string | null;
     mode: WorkspaceImportMode;
   }) => Promise<WorkspaceImportSummary>;
+  reloadActiveWorkspaceEntities: () => Promise<{
+    connections: ConnectionProfile[];
+    savedQueries: SavedQuery[];
+  }>;
 }
 
 const CONNECTION_DRAFTS_PREF_KEY = "editor.connection_drafts";
@@ -366,5 +370,25 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({ workspaces });
     await get().selectWorkspace(summary.workspace.id);
     return summary;
+  },
+
+  reloadActiveWorkspaceEntities: async () => {
+    const wsId = get().activeWorkspaceId;
+    if (!wsId) {
+      return { connections: [], savedQueries: [] };
+    }
+    const [workspaces, folders, connections, savedQueries] = await Promise.all([
+      listWorkspaces(),
+      listFolders(wsId),
+      listConnections(wsId),
+      listSavedQueries(wsId),
+    ]);
+    set({
+      workspaces,
+      folders,
+      connections,
+      savedQueries,
+    });
+    return { connections, savedQueries };
   },
 }));

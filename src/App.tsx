@@ -13,8 +13,9 @@ import {
 } from "@/components/modals";
 import { ToastContainer, TooltipProvider } from "@/components/ui";
 import { matchesChord } from "@/lib/shortcuts";
-import { isTauriRuntime } from "@/lib/tauri";
+import { isTauriRuntime, onGitSyncChanged } from "@/lib/tauri";
 import {
+  useGitSyncStore,
   useSettingsStore,
   useStagingStore,
   useTabsStore,
@@ -45,6 +46,7 @@ export function App() {
   const shortcuts = useSettingsStore((s) => s.shortcuts);
 
   const hydrateWorkspace = useWorkspaceStore((s) => s.hydrateWorkspace);
+  const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
   const connections = useWorkspaceStore((s) => s.connections);
   const connectionEditorDrafts = useWorkspaceStore(
     (s) => s.connectionEditorDrafts,
@@ -197,6 +199,60 @@ export function App() {
     })();
   }, [settingsHydrated, autoCheckUpdates, pushToast]);
 
+  useEffect(() => {
+    if (activeWorkspaceId) {
+      void useGitSyncStore.getState().loadStatus(activeWorkspaceId).catch(() => {});
+    }
+  }, [activeWorkspaceId]);
+
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+
+    void onGitSyncChanged((event) => {
+      if (!active) return;
+      void useGitSyncStore
+        .getState()
+        .applyExternalEvent(event)
+        .then(() => {
+          if (!active) return;
+          if (event.report.conflicts.length > 0) {
+            pushToast({
+              variant: "warning",
+              title: `Git Sync conflict (${event.report.conflicts.length})`,
+              description:
+                "External folder changes conflict with local edits. Review in Settings → Data.",
+              durationMs: 8000,
+              action: {
+                label: "Review",
+                onClick: () => {
+                  setSettingsTab("data");
+                  setSettingsOpen(true);
+                },
+              },
+            });
+          } else if (event.report.pulled_count > 0) {
+            pushToast({
+              variant: "info",
+              title: "Workspace synced from disk",
+              description: `Reloaded ${event.report.pulled_count} updated item(s) from Git Sync folder.`,
+            });
+          }
+        });
+    }).then((fn) => {
+      if (active) {
+        unlisten = fn;
+      } else {
+        fn();
+      }
+    });
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [pushToast]);
+
   return (
     <TooltipProvider delayDuration={300}>
       <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-base)] text-[var(--text-primary)]">
@@ -227,7 +283,12 @@ export function App() {
           <WorkspacePane />
         </div>
 
-        <StatusBar />
+        <StatusBar
+          onOpenGitSync={() => {
+            setSettingsTab("data");
+            setSettingsOpen(true);
+          }}
+        />
 
         <CommandPalette
           open={paletteOpen}
