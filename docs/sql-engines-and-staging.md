@@ -40,3 +40,10 @@ Compare SQL schemas across environments and visualize foreign-key graphs from th
 - **Schema Diff Comparator:** Introspects two SQL targets (`PostgreSQL`, `MySQL`, `MariaDB`) and flags added, removed, or modified tables, column types/nullability/defaults/PKs, indexes, and foreign-key constraints (`ON DELETE` / `ON UPDATE`), normalizing schema prefixes when comparing environments (e.g. `dev` vs `staging`).
 - **Non-Destructive DDL Preview:** Emits executable additive DDL (`CREATE TABLE`, `ADD COLUMN`, `CREATE INDEX`, `ADD CONSTRAINT`) in the target dialect and automatically comments out destructive `DROP` statements (`-- [DESTRUCTIVE - REVIEW REQUIRED]`) so migrations can be inspected in a Query Editor tab without blind execution.
 - **Interactive ER Diagrams:** Computes an overlap-free layered layout from primary/foreign keys with crow's-foot (`1:1` and `N:1`) cardinality notation, pan/zoom, `Keys Only` compactness, table search & 1-hop relationship isolation, double-click jump to Table Browser, and **SVG / PNG** export.
+
+## Column Value Decoders (Base64 & Sandboxed JS / TS)
+
+Assign non-destructive display decoders per column or inspected cell from any `DataGrid` header menu or the **Cell Inspector** without mutating the underlying lossless `CellValue`:
+
+- **Built-In Base64 Decoders:** Decode Base64 / Base64URL payloads inline as **UTF-8**, formatted **JSON**, or **Hex** bytes.
+- **Custom JS / TS Transform Scripts (`DecoderScriptModal`):** Author `(value, row, column) => decoded` functions in TypeScript or JavaScript, test them against sample inputs in a live playground, and run them inside an isolated sandboxed worker (zero DOM, network, storage, or Tauri IPC access, with a strict 250 ms execution timeout). Inline staging edits and raw copies continue to preserve the exact original backend value.

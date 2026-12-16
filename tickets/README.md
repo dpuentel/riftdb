@@ -70,4 +70,4 @@ Incremental engineering roadmap for **RiftDB** (`com.riftdb.app`).
 | [V2-02](./V2-02-visual-explain-plans.md) | Visual `EXPLAIN` / `EXPLAIN ANALYZE` plan viewer (SQL & MongoDB) | Both | P2 | `done` | T009, T010, T015 |
 | [V2-03](./V2-03-bulk-data-import.md) | Bulk data importer (CSV, JSON, NDJSON, SQL dump) | Both | P2 | `done` | T014 |
 | [V2-04](./V2-04-schema-diff-and-er-diagrams.md) | Schema Diff comparator & auto-generated ER diagrams | Both | P2 | `done` | T011 |
-| [V2-05](./V2-05-database-dump-restore-and-cell-decoders.md) | Database/table dump & restore + Base64 & JS/TS column decoders | Both | P1 | `todo` | V2-03, T011, T014 |
+| [V2-05](./V2-05-database-dump-restore-and-cell-decoders.md) | Database/table dump & restore + Base64 & JS/TS column decoders | Both | P1 | `done` | V2-03, T011, T014 |

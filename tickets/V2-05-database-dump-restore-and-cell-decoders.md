@@ -2,7 +2,7 @@
 | :--- | :--- |
 | **ID** | V2-05 |
 | **Phase** | Backlog v2 (Post-MVP) |
-| **Status** | `todo` |
+| **Status** | `done` |
 | **Priority** | P1 |
 | **Dependencies** | V2-03, T011, T014 |
 | **Area** | Both |
@@ -31,9 +31,9 @@ Enable streaming database/table dump creation and restore across SQL & MongoDB c
 - Letting custom JS/TS decoder scripts perform network calls, filesystem I/O, or database writes.
 
 ## Acceptance Criteria
-- [ ] Streaming database/table dumps (`Schema + Data`, `Schema Only`, `Data Only`, optional `.sql.gz`) complete without buffering entire datasets in WebView memory or leaking secrets.
-- [ ] Dump restore streams SQL/EJSON dumps safely, blocks `Read-Only` connections in Rust, and enforces `DestructiveGuardModal` confirmation on `Staging`/`Prod`.
-- [ ] Base64 decoder and sandboxed JS/TS script decoders transform rendered column/cell values safely with strict timeout enforcement while preserving lossless raw `CellValue` for staging edits.
+- [x] Streaming database/table dumps (`Schema + Data`, `Schema Only`, `Data Only`, optional `.sql.gz`) complete without buffering entire datasets in WebView memory or leaking secrets.
+- [x] Dump restore streams SQL/EJSON dumps safely, blocks `Read-Only` connections in Rust, and enforces `DestructiveGuardModal` confirmation on `Staging`/`Prod`.
+- [x] Base64 decoder and sandboxed JS/TS script decoders transform rendered column/cell values safely with strict timeout enforcement while preserving lossless raw `CellValue` for staging edits.
 
 ## Verification & Tests
 - Offline Rust unit tests for schema+data DDL/DML dump ordering (FK dependency order), `.gz` round-trip, and restore safety guards (`Read-Only` + `Prod` hash).

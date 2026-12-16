@@ -57,3 +57,13 @@ Import large **CSV**, **JSON** (array of objects), **NDJSON**, or **SQL Dump** f
   - **MySQL / MariaDB:** Executes batched parameterized `INSERT` statements.
   - **MongoDB:** Streams documents via batched `insert_many`.
 - **Backend Safety Enforcement:** Blocks bulk import on `Read-Only` connections, rejects SQL dumps on MongoDB and all imports on Redis, and enforces `DestructiveGuardModal` hash confirmation on `Prod` (and `Staging` SQL) connections.
+
+## Database & Table Dump / Restore
+
+Create and restore portable database or table backups in pure Rust (zero dependency on host `pg_dump`, `mysqldump`, or `mongorestore` binaries) via the **Dump** menu in any Table Explorer or Query Editor toolbar:
+
+- **Database / Table Dump (`DumpModal`):**
+  - Export an entire schema/database or selected tables/collections in FK-dependency order (parents before children).
+  - Supports **Schema + Data**, **Schema Only**, and **Data Only** modes, optional `DROP TABLE IF EXISTS`, transactional wrappers, and streaming `.sql.gz` / `.ndjson.gz` Gzip compression with live `dump:progress` byte/row telemetry and cancellation.
+- **Dump Restore (`RestoreDumpModal`):**
+  - Auto-detects plain or `.gz` SQL dumps and MongoDB NDJSON archives, runs a streaming pre-flight inspection flagging destructive statements (`DROP`, `TRUNCATE`, `DELETE`), enforces `Stop & Rollback` vs `Continue on Error`, blocks `Read-Only` connections in Rust, and requires `DestructiveGuardModal` confirmation on `Staging` and `Prod`.
