@@ -52,6 +52,15 @@ pub trait EngineDriver: Send + Sync {
     async fn list_databases(&self) -> RiftResult<Vec<SchemaNode>>;
     async fn list_schema_nodes(&self, parent_id: Option<&str>) -> RiftResult<Vec<SchemaNode>>;
     async fn describe_object(&self, object_id: &str) -> RiftResult<TableStructure>;
+    async fn introspect_schema_graph(
+        &self,
+        _schema_name: Option<&str>,
+    ) -> RiftResult<crate::schema_tools::SchemaGraph> {
+        Err(RiftError::Unsupported(format!(
+            "Schema introspection graph is not supported on {:?}.",
+            self.engine()
+        )))
+    }
     async fn execute_query(
         &self,
         ctx: ExecutionContext,
@@ -332,6 +341,34 @@ impl ConnectionManager {
 
     pub async fn cancel_query(&self, query_id: &str) -> RiftResult<bool> {
         self.cancellation.cancel(query_id).await
+    }
+
+    pub async fn introspect_schema_graph(
+        &self,
+        profile: &ConnectionProfile,
+        secrets: Option<&SecretBundle>,
+        schema_name: Option<&str>,
+    ) -> RiftResult<crate::schema_tools::SchemaGraph> {
+        if !matches!(
+            profile.engine,
+            EngineKind::Postgres | EngineKind::Mysql | EngineKind::Mariadb
+        ) {
+            return Err(RiftError::Unsupported(format!(
+                "Schema Diff & ER diagrams are only supported for SQL connections (got {:?}).",
+                profile.engine
+            )));
+        }
+
+        let driver = self.get_or_connect(profile, secrets, None).await?;
+        match driver.introspect_schema_graph(schema_name).await {
+            Ok(graph) => Ok(graph),
+            Err(err) if is_transport_closed_error(&err) => {
+                let _ = self.disconnect(&profile.id).await;
+                let fresh = self.get_or_connect(profile, secrets, None).await?;
+                fresh.introspect_schema_graph(schema_name).await
+            }
+            Err(err) => Err(err),
+        }
     }
 }
 

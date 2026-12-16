@@ -2,6 +2,7 @@ pub mod export;
 pub mod import;
 pub mod net;
 pub mod query;
+pub mod schema_tools;
 pub mod secrets;
 pub mod storage;
 pub mod sync;

@@ -508,6 +508,284 @@ impl EngineDriver for MysqlDriver {
         })
     }
 
+    async fn introspect_schema_graph(
+        &self,
+        schema_name: Option<&str>,
+    ) -> RiftResult<crate::schema_tools::SchemaGraph> {
+        let resolved_db = schema_name
+            .map(str::trim)
+            .map(|s| s.strip_prefix("db:").or_else(|| s.strip_prefix("schema:")).unwrap_or(s))
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.profile
+                    .database_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .ok_or_else(|| {
+                RiftError::Validation(
+                    "MySQL/MariaDB schema introspection requires a database/schema name."
+                        .to_string(),
+                )
+            })?
+            .to_string();
+
+        let mut conn = self.get_conn().await?;
+        let escaped_db = escape_mysql_string_literal(&resolved_db);
+
+        let tables_sql = format!(
+            "SELECT TABLE_NAME, TABLE_ROWS
+             FROM information_schema.TABLES
+             WHERE TABLE_SCHEMA = '{escaped_db}'
+               AND TABLE_TYPE = 'BASE TABLE'
+             ORDER BY TABLE_NAME ASC"
+        );
+        let table_rows: Vec<(String, Option<u64>)> = conn
+            .query(tables_sql)
+            .await
+            .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+        let mut tables_map: BTreeMap<String, TableStructure> = BTreeMap::new();
+        for (name, est_rows) in table_rows {
+            tables_map.insert(
+                name.clone(),
+                TableStructure {
+                    object_id: format!("table:{resolved_db}.{name}"),
+                    name,
+                    schema: Some(resolved_db.clone()),
+                    columns: Vec::new(),
+                    indexes: Vec::new(),
+                    foreign_keys: Vec::new(),
+                    ddl: None,
+                    row_count_estimate: est_rows,
+                },
+            );
+        }
+
+        if !tables_map.is_empty() {
+            let fk_cols_sql = format!(
+                "SELECT TABLE_NAME, COLUMN_NAME
+                 FROM information_schema.KEY_COLUMN_USAGE
+                 WHERE TABLE_SCHEMA = '{escaped_db}'
+                   AND REFERENCED_TABLE_NAME IS NOT NULL"
+            );
+            let fk_cols: HashSet<(String, String)> = conn
+                .query::<(String, String), _>(fk_cols_sql)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+
+            let json_cols: HashSet<(String, String)> = if self.dialect == MysqlDialect::MariaDb {
+                let sql = format!(
+                    "SELECT TABLE_NAME, CONSTRAINT_NAME
+                     FROM information_schema.CHECK_CONSTRAINTS
+                     WHERE CONSTRAINT_SCHEMA = '{escaped_db}'
+                       AND LOWER(CHECK_CLAUSE) LIKE '%json_valid%'"
+                );
+                conn.query::<(String, String), _>(sql)
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect()
+            } else {
+                HashSet::new()
+            };
+
+            type BatchColRow = (
+                String,
+                String,
+                String,
+                String,
+                String,
+                String,
+                Option<String>,
+                String,
+            );
+            let cols_sql = format!(
+                "SELECT
+                    TABLE_NAME,
+                    COLUMN_NAME,
+                    DATA_TYPE,
+                    COLUMN_TYPE,
+                    IS_NULLABLE,
+                    COLUMN_KEY,
+                    COLUMN_DEFAULT,
+                    EXTRA
+                 FROM information_schema.COLUMNS
+                 WHERE TABLE_SCHEMA = '{escaped_db}'
+                 ORDER BY TABLE_NAME ASC, ORDINAL_POSITION ASC"
+            );
+            let col_rows: Vec<BatchColRow> = conn
+                .query(cols_sql)
+                .await
+                .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+            for (
+                table_name,
+                name,
+                data_type,
+                column_type,
+                is_nullable,
+                column_key,
+                column_default,
+                extra,
+            ) in col_rows
+            {
+                if let Some(tbl) = tables_map.get_mut(&table_name) {
+                    let has_json = json_cols.contains(&(table_name.clone(), name.clone()));
+                    let normalized_type =
+                        self.dialect
+                            .normalize_column_type(&data_type, &column_type, has_json);
+                    let default_value = column_default.or_else(|| {
+                        if extra.to_ascii_lowercase().contains("auto_increment") {
+                            Some("AUTO_INCREMENT".to_string())
+                        } else {
+                            None
+                        }
+                    });
+                    tbl.columns.push(ColumnMeta {
+                        is_foreign_key: fk_cols.contains(&(table_name, name.clone())),
+                        name,
+                        data_type: normalized_type,
+                        nullable: is_nullable.eq_ignore_ascii_case("YES"),
+                        is_primary_key: column_key.eq_ignore_ascii_case("PRI"),
+                        default_value,
+                    });
+                }
+            }
+
+            type StatRow = (String, String, i64, u64, Option<String>, Option<String>);
+            let stats_sql = format!(
+                "SELECT
+                    TABLE_NAME,
+                    INDEX_NAME,
+                    NON_UNIQUE,
+                    SEQ_IN_INDEX,
+                    COLUMN_NAME,
+                    INDEX_TYPE
+                 FROM information_schema.STATISTICS
+                 WHERE TABLE_SCHEMA = '{escaped_db}'
+                 ORDER BY TABLE_NAME ASC, INDEX_NAME ASC, SEQ_IN_INDEX ASC"
+            );
+            let stat_rows: Vec<StatRow> = conn
+                .query(stats_sql)
+                .await
+                .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+            struct IdxAcc {
+                unique: bool,
+                is_primary: bool,
+                method: Option<String>,
+                cols: Vec<(u64, String)>,
+            }
+            let mut grouped_idx: BTreeMap<(String, String), IdxAcc> = BTreeMap::new();
+            for (table_name, idx_name, non_unique, seq, col_name, idx_type) in stat_rows {
+                if !tables_map.contains_key(&table_name) || idx_name.is_empty() {
+                    continue;
+                }
+                let entry = grouped_idx
+                    .entry((table_name, idx_name.clone()))
+                    .or_insert_with(|| IdxAcc {
+                        unique: non_unique == 0,
+                        is_primary: idx_name.eq_ignore_ascii_case("PRIMARY"),
+                        method: idx_type.map(|t| t.to_ascii_lowercase()),
+                        cols: Vec::new(),
+                    });
+                if let Some(c) = col_name {
+                    entry.cols.push((seq, c));
+                }
+            }
+            for ((table_name, idx_name), mut acc) in grouped_idx {
+                if let Some(tbl) = tables_map.get_mut(&table_name) {
+                    acc.cols.sort_by_key(|(s, _)| *s);
+                    tbl.indexes.push(IndexMeta {
+                        name: idx_name,
+                        columns: acc.cols.into_iter().map(|(_, c)| c).collect(),
+                        unique: acc.unique,
+                        is_primary: acc.is_primary,
+                        method: acc.method,
+                    });
+                }
+            }
+            for tbl in tables_map.values_mut() {
+                tbl.indexes
+                    .sort_by(|a, b| b.is_primary.cmp(&a.is_primary).then(a.name.cmp(&b.name)));
+            }
+
+            type FkRow = (String, String, String, String, String, String, String);
+            let fks_sql = format!(
+                "SELECT
+                    kcu.TABLE_NAME,
+                    kcu.CONSTRAINT_NAME,
+                    kcu.COLUMN_NAME,
+                    CONCAT(kcu.REFERENCED_TABLE_SCHEMA, '.', kcu.REFERENCED_TABLE_NAME) AS ref_table,
+                    kcu.REFERENCED_COLUMN_NAME,
+                    COALESCE(rc.DELETE_RULE, 'RESTRICT'),
+                    COALESCE(rc.UPDATE_RULE, 'RESTRICT')
+                 FROM information_schema.KEY_COLUMN_USAGE kcu
+                 LEFT JOIN information_schema.REFERENTIAL_CONSTRAINTS rc
+                   ON rc.CONSTRAINT_SCHEMA = kcu.CONSTRAINT_SCHEMA
+                  AND rc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
+                  AND rc.TABLE_NAME = kcu.TABLE_NAME
+                 WHERE kcu.TABLE_SCHEMA = '{escaped_db}'
+                   AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
+                 ORDER BY kcu.TABLE_NAME ASC, kcu.CONSTRAINT_NAME ASC, kcu.ORDINAL_POSITION ASC"
+            );
+            let fk_rows: Vec<FkRow> = conn
+                .query(fks_sql)
+                .await
+                .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+            let map_rule = |rule: &str| -> Option<String> {
+                match rule.trim().to_ascii_uppercase().as_str() {
+                    "" | "NO ACTION" => None,
+                    other => Some(other.to_string()),
+                }
+            };
+            let mut fk_pos: HashMap<(String, String), usize> = HashMap::new();
+            for (table_name, name, col, ref_table, ref_col, del_rule, upd_rule) in fk_rows {
+                let Some(tbl) = tables_map.get_mut(&table_name) else {
+                    continue;
+                };
+                if let Some(&idx) = fk_pos.get(&(table_name.clone(), name.clone())) {
+                    tbl.foreign_keys[idx].columns.push(col);
+                    tbl.foreign_keys[idx].referenced_columns.push(ref_col);
+                } else {
+                    fk_pos.insert((table_name, name.clone()), tbl.foreign_keys.len());
+                    tbl.foreign_keys.push(ForeignKeyMeta {
+                        name,
+                        columns: vec![col],
+                        referenced_table: ref_table,
+                        referenced_columns: vec![ref_col],
+                        on_delete: map_rule(&del_rule),
+                        on_update: map_rule(&upd_rule),
+                    });
+                }
+            }
+        }
+
+        let mut tables: Vec<TableStructure> = tables_map.into_values().collect();
+        for tbl in &mut tables {
+            tbl.ddl = Some(ddl::build_mysql_ddl(
+                &resolved_db,
+                &tbl.name,
+                &tbl.columns,
+                &tbl.indexes,
+                &tbl.foreign_keys,
+            ));
+        }
+
+        let relationships = crate::schema_tools::build_er_relationships(&resolved_db, &tables);
+        Ok(crate::schema_tools::SchemaGraph {
+            engine: self.dialect.engine(),
+            schema_name: resolved_db,
+            tables,
+            relationships,
+        })
+    }
+
     async fn execute_query(
         &self,
         ctx: ExecutionContext,

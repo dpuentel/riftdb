@@ -8,6 +8,7 @@ pub mod linux_desktop;
 pub mod models;
 pub mod net;
 pub mod safety;
+pub mod schema_tools;
 pub mod secrets;
 pub mod staging;
 pub mod state;
@@ -114,6 +115,9 @@ pub fn run() {
             commands::import::preview_import_file,
             commands::import::import_dataset,
             commands::import::cancel_import,
+            commands::schema_tools::introspect_schema_graph,
+            commands::schema_tools::compare_schemas,
+            commands::schema_tools::write_diagram_export,
             commands::updater::get_app_runtime_info_cmd,
             commands::updater::check_app_update_cmd,
             commands::updater::install_app_update_cmd,

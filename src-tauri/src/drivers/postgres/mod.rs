@@ -1,7 +1,7 @@
 pub mod ddl;
 pub mod types;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -348,6 +348,229 @@ impl EngineDriver for PostgresDriver {
             foreign_keys,
             ddl: Some(ddl_text),
             row_count_estimate,
+        })
+    }
+
+    async fn introspect_schema_graph(
+        &self,
+        schema_name: Option<&str>,
+    ) -> RiftResult<crate::schema_tools::SchemaGraph> {
+        let schema = schema_name
+            .map(str::trim)
+            .map(|s| s.strip_prefix("schema:").unwrap_or(s))
+            .filter(|s| !s.is_empty())
+            .unwrap_or("public")
+            .to_string();
+
+        let client = self.get_client().await?;
+
+        let table_rows = client
+            .query(
+                "SELECT c.relname, GREATEST(c.reltuples::bigint, 0)
+                 FROM pg_class c
+                 JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = $1
+                   AND c.relkind IN ('r', 'p')
+                 ORDER BY c.relname ASC",
+                &[&schema],
+            )
+            .await
+            .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+        let mut tables_map: BTreeMap<String, TableStructure> = BTreeMap::new();
+        for row in table_rows {
+            let name: String = row.get(0);
+            let est_rows: i64 = row.get(1);
+            tables_map.insert(
+                name.clone(),
+                TableStructure {
+                    object_id: format!("table:{schema}.{name}"),
+                    name,
+                    schema: Some(schema.clone()),
+                    columns: Vec::new(),
+                    indexes: Vec::new(),
+                    foreign_keys: Vec::new(),
+                    ddl: None,
+                    row_count_estimate: Some(est_rows.max(0) as u64),
+                },
+            );
+        }
+
+        if !tables_map.is_empty() {
+            let col_rows = client
+                .query(
+                    "SELECT
+                        c.relname,
+                        a.attname,
+                        format_type(a.atttypid, a.atttypmod),
+                        NOT a.attnotnull,
+                        pg_get_expr(d.adbin, d.adrelid),
+                        EXISTS (
+                            SELECT 1 FROM pg_index i
+                            WHERE i.indrelid = c.oid
+                              AND i.indisprimary
+                              AND a.attnum = ANY(i.indkey)
+                        ) AS is_pk,
+                        EXISTS (
+                            SELECT 1 FROM pg_constraint fk
+                            WHERE fk.conrelid = c.oid
+                              AND fk.contype = 'f'
+                              AND a.attnum = ANY(fk.conkey)
+                        ) AS is_fk
+                     FROM pg_attribute a
+                     JOIN pg_class c ON c.oid = a.attrelid
+                     JOIN pg_namespace n ON n.oid = c.relnamespace
+                     LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+                     WHERE n.nspname = $1
+                       AND c.relkind IN ('r', 'p')
+                       AND a.attnum > 0
+                       AND NOT a.attisdropped
+                     ORDER BY c.relname ASC, a.attnum ASC",
+                    &[&schema],
+                )
+                .await
+                .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+            for r in col_rows {
+                let table_name: String = r.get(0);
+                if let Some(tbl) = tables_map.get_mut(&table_name) {
+                    tbl.columns.push(ColumnMeta {
+                        name: r.get(1),
+                        data_type: r.get(2),
+                        nullable: r.get(3),
+                        default_value: r.get(4),
+                        is_primary_key: r.get(5),
+                        is_foreign_key: r.get(6),
+                    });
+                }
+            }
+
+            let idx_rows = client
+                .query(
+                    "SELECT
+                        c.relname,
+                        ic.relname AS index_name,
+                        ix.indisunique,
+                        ix.indisprimary,
+                        am.amname,
+                        ARRAY(
+                            SELECT a.attname
+                            FROM unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord)
+                            JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum
+                            ORDER BY k.ord
+                        ) AS columns
+                     FROM pg_index ix
+                     JOIN pg_class c ON c.oid = ix.indrelid
+                     JOIN pg_namespace n ON n.oid = c.relnamespace
+                     JOIN pg_class ic ON ic.oid = ix.indexrelid
+                     JOIN pg_am am ON am.oid = ic.relam
+                     WHERE n.nspname = $1
+                       AND c.relkind IN ('r', 'p')
+                     ORDER BY c.relname ASC, ix.indisprimary DESC, ic.relname ASC",
+                    &[&schema],
+                )
+                .await
+                .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+            for r in idx_rows {
+                let table_name: String = r.get(0);
+                if let Some(tbl) = tables_map.get_mut(&table_name) {
+                    tbl.indexes.push(IndexMeta {
+                        name: r.get(1),
+                        unique: r.get(2),
+                        is_primary: r.get(3),
+                        method: r.get(4),
+                        columns: r.get(5),
+                    });
+                }
+            }
+
+            let fk_rows = client
+                .query(
+                    "SELECT
+                        c.relname,
+                        con.conname,
+                        rn.nspname || '.' || rc.relname AS ref_table,
+                        con.confdeltype::text,
+                        con.confupdtype::text,
+                        ARRAY(
+                            SELECT a.attname
+                            FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
+                            JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum
+                            ORDER BY k.ord
+                        ) AS cols,
+                        ARRAY(
+                            SELECT a.attname
+                            FROM unnest(con.confkey) WITH ORDINALITY AS k(attnum, ord)
+                            JOIN pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = k.attnum
+                            ORDER BY k.ord
+                        ) AS ref_cols
+                     FROM pg_constraint con
+                     JOIN pg_class c ON c.oid = con.conrelid
+                     JOIN pg_namespace n ON n.oid = c.relnamespace
+                     JOIN pg_class rc ON rc.oid = con.confrelid
+                     JOIN pg_namespace rn ON rn.oid = rc.relnamespace
+                     WHERE con.contype = 'f'
+                       AND n.nspname = $1
+                       AND c.relkind IN ('r', 'p')
+                     ORDER BY c.relname ASC, con.conname ASC",
+                    &[&schema],
+                )
+                .await
+                .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+            let map_fk_action = |code: &str| -> Option<String> {
+                match code {
+                    "r" => Some("RESTRICT".to_string()),
+                    "c" => Some("CASCADE".to_string()),
+                    "n" => Some("SET NULL".to_string()),
+                    "d" => Some("SET DEFAULT".to_string()),
+                    _ => None,
+                }
+            };
+
+            let mut seen_fks: HashMap<(String, String), ()> = HashMap::new();
+            for r in fk_rows {
+                let table_name: String = r.get(0);
+                let fk_name: String = r.get(1);
+                if seen_fks
+                    .insert((table_name.clone(), fk_name.clone()), ())
+                    .is_some()
+                {
+                    continue;
+                }
+                if let Some(tbl) = tables_map.get_mut(&table_name) {
+                    let del: String = r.get(3);
+                    let upd: String = r.get(4);
+                    tbl.foreign_keys.push(ForeignKeyMeta {
+                        name: fk_name,
+                        referenced_table: r.get(2),
+                        on_delete: map_fk_action(&del),
+                        on_update: map_fk_action(&upd),
+                        columns: r.get(5),
+                        referenced_columns: r.get(6),
+                    });
+                }
+            }
+        }
+
+        let mut tables: Vec<TableStructure> = tables_map.into_values().collect();
+        for tbl in &mut tables {
+            tbl.ddl = Some(ddl::build_postgres_ddl(
+                &schema,
+                &tbl.name,
+                &tbl.columns,
+                &tbl.indexes,
+                &tbl.foreign_keys,
+            ));
+        }
+
+        let relationships = crate::schema_tools::build_er_relationships(&schema, &tables);
+        Ok(crate::schema_tools::SchemaGraph {
+            engine: EngineKind::Postgres,
+            schema_name: schema,
+            tables,
+            relationships,
         })
     }
 
