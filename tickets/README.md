@@ -66,7 +66,7 @@ Incremental engineering roadmap for **RiftDB** (`com.riftdb.app`).
 
 | ID | Title | Area | Priority | Status | Dependencies |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| [V2-01](./V2-01-git-sync-workspaces.md) | Bidirectional folder-based Git Sync (clean JSON/SQL without secrets) | Both | P2 | `backlog-v2` | T014 |
+| [V2-01](./V2-01-git-sync-workspaces.md) | Bidirectional folder-based Git Sync (clean JSON/SQL without secrets) | Both | P2 | `done` | T014 |
 | [V2-02](./V2-02-visual-explain-plans.md) | Visual `EXPLAIN` / `EXPLAIN ANALYZE` plan viewer (SQL & MongoDB) | Both | P2 | `backlog-v2` | T009, T010, T015 |
 | [V2-03](./V2-03-bulk-data-import.md) | Bulk data importer (CSV, JSON, NDJSON, SQL dump) | Both | P2 | `backlog-v2` | T014 |
 | [V2-04](./V2-04-schema-diff-and-er-diagrams.md) | Schema Diff comparator & auto-generated ER diagrams | Both | P2 | `backlog-v2` | T011 |

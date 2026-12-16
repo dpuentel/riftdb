@@ -21,3 +21,16 @@ Share connection topologies, folders, and saved queries across machines or teamm
   - **Create New Workspace** (with optional workspace name override).
   - **Merge Into Active Workspace** (adds folders, connections, and saved queries cleanly without overwriting credentials).
 - After importing, assign missing credentials per connection using the OS Keychain or Encrypted Vault.
+
+## Folder-Based Git Sync (`riftdb.gitsync.v1`)
+
+Bind any workspace to a local Git-tracked folder under `Settings -> Data -> Workspace Git Sync` for continuous bidirectional sync across teammates or machines:
+
+- **Deterministic Disk Layout:**
+  - `workspace.json` (`schema_version`, `workspace_id`, `name`)
+  - `folders.json` (sorted connection folder hierarchy)
+  - `connections/<slug>__<id>.json` (canonical sorted JSON with zero secrets)
+  - `queries/<slug>__<id>.sql` / `.mql` / `.redis` alongside `<slug>__<id>.meta.json`
+- **Zero Secrets & Local Isolation:** Passwords, SSH private keys, passphrases, TLS client keys, `secret_ref` UUIDs, and query execution history are never written to disk. Local credentials remain intact when synced connections update from disk.
+- **3-Way Merge & Watcher:** A background watcher detects external updates (such as `git pull`) every 2 seconds, updates clean connections/saved queries without interrupting open tabs, and surfaces any 3-way conflicts (`Keep Local` / `Take Disk`) in `Settings -> Data`.
+- **Optional Git CLI Helper:** Inspect branch/ahead/behind/dirty state, initialize a repository, commit changes, pull (`--ff-only`), and push directly from the sync panel (or use your preferred external Git client).

@@ -2,7 +2,7 @@
 | :--- | :--- |
 | **ID** | V2-01 |
 | **Phase** | Backlog v2 (Post-MVP) |
-| **Status** | `backlog-v2` |
+| **Status** | `done` |
 | **Priority** | P2 |
 | **Dependencies** | T014 |
 | **Area** | Both |
@@ -21,8 +21,8 @@ Allow workspaces to bind to a local folder synced with Git (mirroring RiftQL's G
 - Syncing query execution history or credentials.
 
 ## Acceptance Criteria
-- [ ] Workspace changes write deterministic, diff-friendly files with zero secrets.
-- [ ] External edits (`git pull`) reload connections and saved queries safely without crashing open tabs.
+- [x] Workspace changes write deterministic, diff-friendly files with zero secrets.
+- [x] External edits (`git pull`) reload connections and saved queries safely without crashing open tabs.
 
 ## Verification & Tests
 - Offline round-trip sync and conflict resolution tests on temp directories.
