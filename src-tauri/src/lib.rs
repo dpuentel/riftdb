@@ -3,6 +3,7 @@ pub mod drivers;
 pub mod error;
 pub mod explain;
 pub mod export;
+pub mod import;
 pub mod linux_desktop;
 pub mod models;
 pub mod net;
@@ -110,6 +111,9 @@ pub fn run() {
             commands::query::redis_inspect_key,
             commands::export::export_dataset,
             commands::export::cancel_export,
+            commands::import::preview_import_file,
+            commands::import::import_dataset,
+            commands::import::cancel_import,
             commands::updater::get_app_runtime_info_cmd,
             commands::updater::check_app_update_cmd,
             commands::updater::install_app_update_cmd,

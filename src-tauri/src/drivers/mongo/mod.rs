@@ -2,6 +2,7 @@ pub mod parser;
 pub mod types;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -1148,6 +1149,180 @@ impl EngineDriver for MongoDriver {
             }
         }
         Ok(total_affected)
+    }
+
+    async fn execute_bulk_import(
+        &self,
+        request: &crate::import::ImportRequest,
+        import_id: &str,
+        cancel_flag: Arc<AtomicBool>,
+        on_progress: Box<dyn Fn(u64, u64, u64, u64, u64) + Send + Sync>,
+    ) -> RiftResult<crate::import::ImportSummary> {
+        use crate::import::{
+            record_line_error, ImportErrorPolicy, ImportFormat, ImportLineError,
+            ImportRecordStream, ImportStreamItem, ImportSummary, MappedImportRow,
+            DEFAULT_BATCH_SIZE,
+        };
+
+        if request.format == ImportFormat::Sql {
+            return Err(RiftError::Unsupported(
+                "SQL dump import is not supported for MongoDB connections.".to_string(),
+            ));
+        }
+
+        let (db_name, coll_name) =
+            parse_mongo_object_id(&request.target_object, self.profile.database_name.as_deref())?;
+        let coll = self
+            .client
+            .database(&db_name)
+            .collection_with_options::<Document>(&coll_name, CollectionOptions::default());
+
+        let started = Instant::now();
+        let batch_size = request.batch_size.unwrap_or(DEFAULT_BATCH_SIZE).clamp(1, 10_000);
+        let mut stream = ImportRecordStream::open(request)?;
+        let total_bytes = stream.total_bytes;
+        let target_cols: Vec<String> = stream
+            .target_columns()
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+
+        let mut rows_processed = 0_u64;
+        let mut rows_inserted = 0_u64;
+        let mut rows_skipped = 0_u64;
+        let mut errors: Vec<ImportLineError> = Vec::new();
+        let mut truncated_errors = 0_usize;
+        let mut batch: Vec<MappedImportRow> = Vec::with_capacity(batch_size);
+        let mut last_bytes_read = 0_u64;
+
+        loop {
+            while batch.len() < batch_size {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return Err(RiftError::QueryCancelled(
+                        "Bulk import cancelled by user.".to_string(),
+                    ));
+                }
+                let Some(item) = stream.next_item() else {
+                    break;
+                };
+                match item {
+                    ImportStreamItem::ParseError {
+                        line_number,
+                        message,
+                        bytes_read,
+                    } => {
+                        last_bytes_read = bytes_read;
+                        rows_processed += 1;
+                        let sanitized = self.sanitize(&message);
+                        if request.error_policy == ImportErrorPolicy::StopRollback {
+                            return Err(RiftError::Validation(format!(
+                                "Line {line_number}: {sanitized}"
+                            )));
+                        }
+                        rows_skipped += 1;
+                        record_line_error(&mut errors, &mut truncated_errors, line_number, sanitized);
+                    }
+                    ImportStreamItem::Row(row) => {
+                        last_bytes_read = row.bytes_read;
+                        rows_processed += 1;
+                        batch.push(row);
+                    }
+                }
+            }
+
+            if batch.is_empty() {
+                break;
+            }
+
+            let mut docs: Vec<Document> = Vec::with_capacity(batch.len());
+            for row in &batch {
+                let mut doc = Document::new();
+                for (idx, field_name) in target_cols.iter().enumerate() {
+                    let bson_val = match row.raw_json.get(idx).and_then(|v| v.as_ref()) {
+                        Some(json_val) => mongodb::bson::to_bson(json_val).map_err(|e| {
+                            RiftError::Validation(format!(
+                                "Line {}: invalid JSON field '{}': {e}",
+                                row.line_number, field_name
+                            ))
+                        })?,
+                        None => match row.values.get(idx) {
+                            Some(cell) => cell_value_to_bson(cell)?,
+                            None => Bson::Null,
+                        },
+                    };
+                    doc.insert(field_name.clone(), bson_val);
+                }
+                docs.push(doc);
+            }
+
+            let ordered = request.error_policy == ImportErrorPolicy::StopRollback;
+            let batch_len = docs.len();
+            match coll.insert_many(docs).ordered(ordered).await {
+                Ok(res) => {
+                    rows_inserted += res.inserted_ids.len() as u64;
+                }
+                Err(err) => {
+                    let msg = self.sanitize(&err.to_string());
+                    if request.error_policy == ImportErrorPolicy::StopRollback {
+                        let line_hint = batch.first().map(|r| r.line_number).unwrap_or(1);
+                        return Err(RiftError::QueryExecution(format!(
+                            "Line {line_hint}: {msg}"
+                        )));
+                    }
+
+                    match *err.kind {
+                        mongodb::error::ErrorKind::InsertMany(ref im) => {
+                            let failed = im.write_errors.as_deref().unwrap_or(&[]);
+                            if failed.is_empty() {
+                                rows_skipped += batch_len as u64;
+                                let line_hint = batch.first().map(|r| r.line_number).unwrap_or(1);
+                                record_line_error(&mut errors, &mut truncated_errors, line_hint, msg);
+                            } else {
+                                rows_skipped += failed.len() as u64;
+                                rows_inserted += batch_len.saturating_sub(failed.len()) as u64;
+                                for we in failed {
+                                    let line_no = batch
+                                        .get(we.index)
+                                        .map(|r| r.line_number)
+                                        .unwrap_or(1);
+                                    record_line_error(
+                                        &mut errors,
+                                        &mut truncated_errors,
+                                        line_no,
+                                        self.sanitize(&we.message),
+                                    );
+                                }
+                            }
+                        }
+                        _ => {
+                            rows_skipped += batch_len as u64;
+                            let line_hint = batch.first().map(|r| r.line_number).unwrap_or(1);
+                            record_line_error(&mut errors, &mut truncated_errors, line_hint, msg);
+                        }
+                    }
+                }
+            }
+
+            batch.clear();
+            on_progress(
+                rows_processed,
+                rows_inserted,
+                rows_skipped,
+                last_bytes_read,
+                total_bytes,
+            );
+        }
+
+        Ok(ImportSummary {
+            import_id: import_id.to_string(),
+            rows_processed,
+            rows_inserted,
+            rows_skipped,
+            duration_ms: started.elapsed().as_millis() as u64,
+            rolled_back: false,
+            errors,
+            truncated_errors,
+        })
     }
 
     async fn close(&self) -> RiftResult<()> {

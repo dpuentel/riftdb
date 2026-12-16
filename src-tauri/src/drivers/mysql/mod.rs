@@ -2,6 +2,7 @@ pub mod ddl;
 pub mod types;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -767,6 +768,307 @@ impl EngineDriver for MysqlDriver {
             label: self.dialect.label(),
         };
         crate::staging::sql::execute_staged_batch(&mut executor, self.dialect.engine(), ops).await
+    }
+
+    async fn execute_bulk_import(
+        &self,
+        request: &crate::import::ImportRequest,
+        import_id: &str,
+        cancel_flag: Arc<AtomicBool>,
+        on_progress: Box<dyn Fn(u64, u64, u64, u64, u64) + Send + Sync>,
+    ) -> RiftResult<crate::import::ImportSummary> {
+        use crate::import::{
+            open_sql_stream, record_line_error, ImportErrorPolicy, ImportFormat, ImportLineError,
+            ImportRecordStream, ImportStreamItem, ImportSummary, MappedImportRow,
+            DEFAULT_BATCH_SIZE,
+        };
+        use crate::models::CellValue;
+
+        fn to_mysql_param(cell: &CellValue) -> mysql_async::Value {
+            match cell {
+                CellValue::Null => mysql_async::Value::NULL,
+                CellValue::Bool(b) => mysql_async::Value::Int(i64::from(*b)),
+                CellValue::Int64(s) => {
+                    if let Ok(i) = s.parse::<i64>() {
+                        mysql_async::Value::Int(i)
+                    } else if let Ok(u) = s.parse::<u64>() {
+                        mysql_async::Value::UInt(u)
+                    } else {
+                        mysql_async::Value::Bytes(s.as_bytes().to_vec())
+                    }
+                }
+                CellValue::Float64(f) => mysql_async::Value::Double(*f),
+                CellValue::Decimal(s)
+                | CellValue::String(s)
+                | CellValue::Temporal(s)
+                | CellValue::Uuid(s)
+                | CellValue::Json(s)
+                | CellValue::ObjectId(s) => mysql_async::Value::Bytes(s.as_bytes().to_vec()),
+                CellValue::Bytes { preview, .. } => {
+                    mysql_async::Value::Bytes(preview.as_bytes().to_vec())
+                }
+                CellValue::Array(items) => {
+                    let encoded = serde_json::to_string(items).unwrap_or_else(|_| "[]".to_string());
+                    mysql_async::Value::Bytes(encoded.into_bytes())
+                }
+            }
+        }
+
+        let started = Instant::now();
+        let mut conn = self.get_conn().await?;
+        let mut tx = conn
+            .start_transaction(mysql_async::TxOpts::default())
+            .await
+            .map_err(|e| {
+                RiftError::QueryExecution(self.sanitize(&format!(
+                    "Failed starting {} import transaction: {e}",
+                    self.dialect.label()
+                )))
+            })?;
+
+        let mut rows_processed = 0_u64;
+        let mut rows_inserted = 0_u64;
+        let mut rows_skipped = 0_u64;
+        let mut errors: Vec<ImportLineError> = Vec::new();
+        let mut truncated_errors = 0_usize;
+
+        if request.format == ImportFormat::Sql {
+            let (total_bytes, mut sql_reader) = open_sql_stream(&request.file_path)?;
+            while let Some(stmt) = sql_reader.next_statement()? {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    drop(tx);
+                    return Err(RiftError::QueryCancelled(
+                        "Bulk import cancelled by user.".to_string(),
+                    ));
+                }
+                rows_processed += 1;
+                if request.error_policy == ImportErrorPolicy::SkipFailed {
+                    tx.query_drop("SAVEPOINT rift_imp_sql")
+                        .await
+                        .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                }
+                match tx.query_drop(&stmt.sql).await {
+                    Ok(()) => {
+                        if request.error_policy == ImportErrorPolicy::SkipFailed {
+                            let _ = tx.query_drop("RELEASE SAVEPOINT rift_imp_sql").await;
+                        }
+                        rows_inserted += 1;
+                    }
+                    Err(err) => {
+                        let msg = self.sanitize(&err.to_string());
+                        if request.error_policy == ImportErrorPolicy::StopRollback {
+                            drop(tx);
+                            return Err(RiftError::QueryExecution(format!(
+                                "Line {}: {msg}",
+                                stmt.line_number
+                            )));
+                        }
+                        let _ = tx.query_drop("ROLLBACK TO SAVEPOINT rift_imp_sql").await;
+                        rows_skipped += 1;
+                        record_line_error(
+                            &mut errors,
+                            &mut truncated_errors,
+                            stmt.line_number,
+                            msg,
+                        );
+                    }
+                }
+                on_progress(
+                    rows_processed,
+                    rows_inserted,
+                    rows_skipped,
+                    stmt.bytes_read,
+                    total_bytes,
+                );
+            }
+
+            tx.commit().await.map_err(|e| {
+                RiftError::QueryExecution(self.sanitize(&format!(
+                    "{} COMMIT failed: {e}",
+                    self.dialect.label()
+                )))
+            })?;
+
+            return Ok(ImportSummary {
+                import_id: import_id.to_string(),
+                rows_processed,
+                rows_inserted,
+                rows_skipped,
+                duration_ms: started.elapsed().as_millis() as u64,
+                rolled_back: false,
+                errors,
+                truncated_errors,
+            });
+        }
+
+        let (db_name, table_name) =
+            ddl::parse_mysql_table_id(&request.target_object, self.profile.database_name.as_deref())?;
+        let mut stream = ImportRecordStream::open(request)?;
+        let total_bytes = stream.total_bytes;
+        let cols: Vec<String> = stream
+            .target_columns()
+            .iter()
+            .map(|c| ddl::quote_mysql_ident(c))
+            .collect();
+        let col_count = cols.len().max(1);
+        let max_batch_for_placeholders = (60_000 / col_count).max(1);
+        let batch_size = request
+            .batch_size
+            .unwrap_or(DEFAULT_BATCH_SIZE)
+            .clamp(1, max_batch_for_placeholders);
+
+        let table_ident = format!(
+            "{}.{}",
+            ddl::quote_mysql_ident(&db_name),
+            ddl::quote_mysql_ident(&table_name)
+        );
+        let col_list = cols.join(", ");
+        let row_placeholder = format!("({})", vec!["?"; col_count].join(", "));
+        let single_insert_sql =
+            format!("INSERT INTO {table_ident} ({col_list}) VALUES {row_placeholder}");
+
+        let mut batch: Vec<MappedImportRow> = Vec::with_capacity(batch_size);
+        let mut last_bytes_read = 0_u64;
+
+        loop {
+            while batch.len() < batch_size {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    drop(tx);
+                    return Err(RiftError::QueryCancelled(
+                        "Bulk import cancelled by user.".to_string(),
+                    ));
+                }
+                let Some(item) = stream.next_item() else {
+                    break;
+                };
+                match item {
+                    ImportStreamItem::ParseError {
+                        line_number,
+                        message,
+                        bytes_read,
+                    } => {
+                        last_bytes_read = bytes_read;
+                        rows_processed += 1;
+                        let sanitized = self.sanitize(&message);
+                        if request.error_policy == ImportErrorPolicy::StopRollback {
+                            drop(tx);
+                            return Err(RiftError::Validation(format!(
+                                "Line {line_number}: {sanitized}"
+                            )));
+                        }
+                        rows_skipped += 1;
+                        record_line_error(&mut errors, &mut truncated_errors, line_number, sanitized);
+                    }
+                    ImportStreamItem::Row(row) => {
+                        last_bytes_read = row.bytes_read;
+                        rows_processed += 1;
+                        batch.push(row);
+                    }
+                }
+            }
+
+            if batch.is_empty() {
+                break;
+            }
+
+            let values_clause = vec![row_placeholder.as_str(); batch.len()].join(", ");
+            let batch_sql = format!("INSERT INTO {table_ident} ({col_list}) VALUES {values_clause}");
+            let mut params: Vec<mysql_async::Value> = Vec::with_capacity(batch.len() * col_count);
+            for row in &batch {
+                for cell in &row.values {
+                    params.push(to_mysql_param(cell));
+                }
+            }
+
+            if request.error_policy == ImportErrorPolicy::SkipFailed {
+                tx.query_drop("SAVEPOINT rift_imp_b")
+                    .await
+                    .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+            }
+
+            match tx
+                .exec_drop(&batch_sql, mysql_async::Params::Positional(params))
+                .await
+            {
+                Ok(()) => {
+                    if request.error_policy == ImportErrorPolicy::SkipFailed {
+                        let _ = tx.query_drop("RELEASE SAVEPOINT rift_imp_b").await;
+                    }
+                    rows_inserted += batch.len() as u64;
+                }
+                Err(err) => {
+                    let msg = self.sanitize(&err.to_string());
+                    if request.error_policy == ImportErrorPolicy::StopRollback {
+                        drop(tx);
+                        let line_hint = batch.first().map(|r| r.line_number).unwrap_or(1);
+                        return Err(RiftError::QueryExecution(format!(
+                            "Line {line_hint}: {msg}"
+                        )));
+                    }
+
+                    let _ = tx.query_drop("ROLLBACK TO SAVEPOINT rift_imp_b").await;
+                    for row in &batch {
+                        if cancel_flag.load(Ordering::Relaxed) {
+                            drop(tx);
+                            return Err(RiftError::QueryCancelled(
+                                "Bulk import cancelled by user.".to_string(),
+                            ));
+                        }
+                        tx.query_drop("SAVEPOINT rift_imp_r")
+                            .await
+                            .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+                        let row_params: Vec<mysql_async::Value> =
+                            row.values.iter().map(to_mysql_param).collect();
+                        match tx
+                            .exec_drop(&single_insert_sql, mysql_async::Params::Positional(row_params))
+                            .await
+                        {
+                            Ok(()) => {
+                                let _ = tx.query_drop("RELEASE SAVEPOINT rift_imp_r").await;
+                                rows_inserted += 1;
+                            }
+                            Err(row_err) => {
+                                let _ = tx.query_drop("ROLLBACK TO SAVEPOINT rift_imp_r").await;
+                                rows_skipped += 1;
+                                record_line_error(
+                                    &mut errors,
+                                    &mut truncated_errors,
+                                    row.line_number,
+                                    self.sanitize(&row_err.to_string()),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+
+            batch.clear();
+            on_progress(
+                rows_processed,
+                rows_inserted,
+                rows_skipped,
+                last_bytes_read,
+                total_bytes,
+            );
+        }
+
+        tx.commit().await.map_err(|e| {
+            RiftError::QueryExecution(self.sanitize(&format!(
+                "{} COMMIT failed: {e}",
+                self.dialect.label()
+            )))
+        })?;
+
+        Ok(ImportSummary {
+            import_id: import_id.to_string(),
+            rows_processed,
+            rows_inserted,
+            rows_skipped,
+            duration_ms: started.elapsed().as_millis() as u64,
+            rolled_back: false,
+            errors,
+            truncated_errors,
+        })
     }
 
     async fn close(&self) -> RiftResult<()> {

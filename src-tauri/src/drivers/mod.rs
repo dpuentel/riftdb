@@ -73,6 +73,18 @@ pub trait EngineDriver: Send + Sync {
         request: &TablePageRequest,
     ) -> RiftResult<QueryResult>;
     async fn apply_staged_ops(&self, ops: &[StagingOperation]) -> RiftResult<u64>;
+    async fn execute_bulk_import(
+        &self,
+        _request: &crate::import::ImportRequest,
+        _import_id: &str,
+        _cancel_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        _on_progress: Box<dyn Fn(u64, u64, u64, u64, u64) + Send + Sync>,
+    ) -> RiftResult<crate::import::ImportSummary> {
+        Err(RiftError::Unsupported(format!(
+            "Bulk data import is not supported on {:?}.",
+            self.engine()
+        )))
+    }
     async fn redis_scan_keys(&self, _request: &RedisScanRequest) -> RiftResult<RedisScanResponse> {
         Err(RiftError::Unsupported(format!(
             "Redis SCAN is not supported on {:?}.",

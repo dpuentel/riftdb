@@ -2,11 +2,15 @@ pub mod ddl;
 pub mod types;
 
 use std::collections::HashMap;
+use std::pin::pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
 use async_trait::async_trait;
+use bytes::Bytes;
 use deadpool_postgres::{Config, ManagerConfig, Pool, RecyclingMethod, Runtime};
+use futures_util::SinkExt;
 use secrecy::ExposeSecret;
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::Parser;
@@ -604,6 +608,265 @@ impl EngineDriver for PostgresDriver {
             secrets: self.secrets.clone(),
         };
         crate::staging::sql::execute_staged_batch(&mut executor, EngineKind::Postgres, ops).await
+    }
+
+    async fn execute_bulk_import(
+        &self,
+        request: &crate::import::ImportRequest,
+        import_id: &str,
+        cancel_flag: Arc<AtomicBool>,
+        on_progress: Box<dyn Fn(u64, u64, u64, u64, u64) + Send + Sync>,
+    ) -> RiftResult<crate::import::ImportSummary> {
+        use crate::import::{
+            encode_pg_copy_csv_row, open_sql_stream, record_line_error, ImportErrorPolicy,
+            ImportFormat, ImportLineError, ImportRecordStream, ImportStreamItem, ImportSummary,
+            MappedImportRow, DEFAULT_BATCH_SIZE,
+        };
+
+        let started = Instant::now();
+        let batch_size = request.batch_size.unwrap_or(DEFAULT_BATCH_SIZE).clamp(1, 10_000);
+        let mut client = self.get_client().await?;
+        let tx = client.transaction().await.map_err(|e| {
+            RiftError::QueryExecution(self.sanitize(&format!(
+                "Failed starting PostgreSQL import transaction: {e}"
+            )))
+        })?;
+
+        let mut rows_processed = 0_u64;
+        let mut rows_inserted = 0_u64;
+        let mut rows_skipped = 0_u64;
+        let mut errors: Vec<ImportLineError> = Vec::new();
+        let mut truncated_errors = 0_usize;
+
+        if request.format == ImportFormat::Sql {
+            let (total_bytes, mut sql_reader) = open_sql_stream(&request.file_path)?;
+            while let Some(stmt) = sql_reader.next_statement()? {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    drop(tx);
+                    return Err(RiftError::QueryCancelled(
+                        "Bulk import cancelled by user.".to_string(),
+                    ));
+                }
+                rows_processed += 1;
+                if request.error_policy == ImportErrorPolicy::SkipFailed {
+                    tx.batch_execute("SAVEPOINT rift_imp_sql").await.map_err(|e| {
+                        RiftError::QueryExecution(self.sanitize(&e.to_string()))
+                    })?;
+                }
+                match tx.batch_execute(&stmt.sql).await {
+                    Ok(()) => {
+                        if request.error_policy == ImportErrorPolicy::SkipFailed {
+                            let _ = tx.batch_execute("RELEASE SAVEPOINT rift_imp_sql").await;
+                        }
+                        rows_inserted += 1;
+                    }
+                    Err(err) => {
+                        let msg = self.sanitize(&err.to_string());
+                        if request.error_policy == ImportErrorPolicy::StopRollback {
+                            drop(tx);
+                            return Err(RiftError::QueryExecution(format!(
+                                "Line {}: {msg}",
+                                stmt.line_number
+                            )));
+                        }
+                        let _ = tx
+                            .batch_execute("ROLLBACK TO SAVEPOINT rift_imp_sql")
+                            .await;
+                        rows_skipped += 1;
+                        record_line_error(
+                            &mut errors,
+                            &mut truncated_errors,
+                            stmt.line_number,
+                            msg,
+                        );
+                    }
+                }
+                on_progress(
+                    rows_processed,
+                    rows_inserted,
+                    rows_skipped,
+                    stmt.bytes_read,
+                    total_bytes,
+                );
+            }
+
+            tx.commit().await.map_err(|e| {
+                RiftError::QueryExecution(self.sanitize(&format!("PostgreSQL COMMIT failed: {e}")))
+            })?;
+
+            return Ok(ImportSummary {
+                import_id: import_id.to_string(),
+                rows_processed,
+                rows_inserted,
+                rows_skipped,
+                duration_ms: started.elapsed().as_millis() as u64,
+                rolled_back: false,
+                errors,
+                truncated_errors,
+            });
+        }
+
+        let (schema, table) = ddl::parse_pg_table_id(&request.target_object)?;
+        let mut stream = ImportRecordStream::open(request)?;
+        let total_bytes = stream.total_bytes;
+        let col_list = stream
+            .target_columns()
+            .iter()
+            .map(|c| ddl::quote_pg_ident(c))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let copy_sql = format!(
+            "COPY {}.{} ({}) FROM STDIN WITH (FORMAT csv)",
+            ddl::quote_pg_ident(&schema),
+            ddl::quote_pg_ident(&table),
+            col_list
+        );
+
+        let mut batch: Vec<MappedImportRow> = Vec::with_capacity(batch_size);
+        let mut last_bytes_read = 0_u64;
+
+        loop {
+            while batch.len() < batch_size {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    drop(tx);
+                    return Err(RiftError::QueryCancelled(
+                        "Bulk import cancelled by user.".to_string(),
+                    ));
+                }
+                let Some(item) = stream.next_item() else {
+                    break;
+                };
+                match item {
+                    ImportStreamItem::ParseError {
+                        line_number,
+                        message,
+                        bytes_read,
+                    } => {
+                        last_bytes_read = bytes_read;
+                        rows_processed += 1;
+                        let sanitized = self.sanitize(&message);
+                        if request.error_policy == ImportErrorPolicy::StopRollback {
+                            drop(tx);
+                            return Err(RiftError::Validation(format!(
+                                "Line {line_number}: {sanitized}"
+                            )));
+                        }
+                        rows_skipped += 1;
+                        record_line_error(&mut errors, &mut truncated_errors, line_number, sanitized);
+                    }
+                    ImportStreamItem::Row(row) => {
+                        last_bytes_read = row.bytes_read;
+                        rows_processed += 1;
+                        batch.push(row);
+                    }
+                }
+            }
+
+            if batch.is_empty() {
+                break;
+            }
+
+            if request.error_policy == ImportErrorPolicy::SkipFailed {
+                tx.batch_execute("SAVEPOINT rift_imp_b").await.map_err(|e| {
+                    RiftError::QueryExecution(self.sanitize(&e.to_string()))
+                })?;
+            }
+
+            let batch_res: Result<u64, tokio_postgres::Error> = async {
+                let mut sink = pin!(tx.copy_in(&copy_sql).await?);
+                let mut chunk = String::new();
+                for row in &batch {
+                    chunk.push_str(&encode_pg_copy_csv_row(&row.values));
+                    if chunk.len() >= 64 * 1024 {
+                        sink.send(Bytes::from(std::mem::take(&mut chunk))).await?;
+                    }
+                }
+                if !chunk.is_empty() {
+                    sink.send(Bytes::from(chunk)).await?;
+                }
+                sink.finish().await
+            }
+            .await;
+
+            match batch_res {
+                Ok(inserted) => {
+                    if request.error_policy == ImportErrorPolicy::SkipFailed {
+                        let _ = tx.batch_execute("RELEASE SAVEPOINT rift_imp_b").await;
+                    }
+                    rows_inserted += inserted;
+                }
+                Err(err) => {
+                    let msg = self.sanitize(&err.to_string());
+                    if request.error_policy == ImportErrorPolicy::StopRollback {
+                        drop(tx);
+                        let line_hint = batch.first().map(|r| r.line_number).unwrap_or(1);
+                        return Err(RiftError::QueryExecution(format!(
+                            "Line {line_hint}: {msg}"
+                        )));
+                    }
+
+                    let _ = tx.batch_execute("ROLLBACK TO SAVEPOINT rift_imp_b").await;
+                    for row in &batch {
+                        if cancel_flag.load(Ordering::Relaxed) {
+                            drop(tx);
+                            return Err(RiftError::QueryCancelled(
+                                "Bulk import cancelled by user.".to_string(),
+                            ));
+                        }
+                        tx.batch_execute("SAVEPOINT rift_imp_r").await.map_err(|e| {
+                            RiftError::QueryExecution(self.sanitize(&e.to_string()))
+                        })?;
+                        let row_csv = encode_pg_copy_csv_row(&row.values);
+                        let single_res: Result<u64, tokio_postgres::Error> = async {
+                            let mut sink = pin!(tx.copy_in(&copy_sql).await?);
+                            sink.send(Bytes::from(row_csv)).await?;
+                            sink.finish().await
+                        }
+                        .await;
+                        match single_res {
+                            Ok(n) => {
+                                let _ = tx.batch_execute("RELEASE SAVEPOINT rift_imp_r").await;
+                                rows_inserted += n;
+                            }
+                            Err(row_err) => {
+                                let _ = tx.batch_execute("ROLLBACK TO SAVEPOINT rift_imp_r").await;
+                                rows_skipped += 1;
+                                record_line_error(
+                                    &mut errors,
+                                    &mut truncated_errors,
+                                    row.line_number,
+                                    self.sanitize(&row_err.to_string()),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+
+            batch.clear();
+            on_progress(
+                rows_processed,
+                rows_inserted,
+                rows_skipped,
+                last_bytes_read,
+                total_bytes,
+            );
+        }
+
+        tx.commit().await.map_err(|e| {
+            RiftError::QueryExecution(self.sanitize(&format!("PostgreSQL COMMIT failed: {e}")))
+        })?;
+
+        Ok(ImportSummary {
+            import_id: import_id.to_string(),
+            rows_processed,
+            rows_inserted,
+            rows_skipped,
+            duration_ms: started.elapsed().as_millis() as u64,
+            rolled_back: false,
+            errors,
+            truncated_errors,
+        })
     }
 
     async fn close(&self) -> RiftResult<()> {

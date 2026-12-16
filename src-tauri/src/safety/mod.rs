@@ -134,6 +134,65 @@ pub fn enforce_explain_safety(
     Ok(assessment)
 }
 
+pub fn enforce_import_safety(
+    profile: &ConnectionProfile,
+    target_label: &str,
+    format_str: &str,
+    confirmed_destructive_hash: Option<&str>,
+) -> RiftResult<()> {
+    if profile.engine == EngineKind::Redis {
+        return Err(RiftError::Unsupported(
+            "Bulk data import is supported for PostgreSQL, MySQL, MariaDB, and MongoDB."
+                .to_string(),
+        ));
+    }
+
+    if profile.engine == EngineKind::Mongo && format_str.eq_ignore_ascii_case("sql") {
+        return Err(RiftError::Unsupported(
+            "SQL dump import is not supported for MongoDB connections.".to_string(),
+        ));
+    }
+
+    if profile.read_only {
+        return Err(RiftError::ReadOnlyViolation(format!(
+            "Connection '{}' is configured as Read-Only; bulk import is blocked.",
+            profile.name
+        )));
+    }
+
+    let requires_prod_guard = profile.environment == EnvironmentTag::Prod
+        || (profile.environment == EnvironmentTag::Staging
+            && format_str.eq_ignore_ascii_case("sql"));
+
+    if requires_prod_guard {
+        let fingerprint = format!(
+            "bulk-import:{}:{}:{}",
+            profile.id,
+            format_str.trim().to_ascii_lowercase(),
+            target_label.trim()
+        );
+        let expected_hash = sql::compute_statement_hash(&fingerprint);
+        if confirmed_destructive_hash != Some(expected_hash.as_str()) {
+            return Err(RiftError::DestructiveConfirmationRequired {
+                statement_hash: expected_hash,
+                reason: format!(
+                    "Bulk {} import into {} on {} connection '{}' requires explicit confirmation.",
+                    format_str.to_uppercase(),
+                    if target_label.trim().is_empty() {
+                        "database"
+                    } else {
+                        target_label.trim()
+                    },
+                    format!("{:?}", profile.environment).to_uppercase(),
+                    profile.name
+                ),
+            });
+        }
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,5 +355,35 @@ mod tests {
             other => panic!("unexpected error: {other:?}"),
         };
         assert!(enforce_explain_safety(&prod_pg, "DELETE FROM users;", true, Some(&hash)).is_ok());
+    }
+
+    #[test]
+    fn import_safety_enforces_engine_readonly_and_prod_guards() {
+        let redis_conn = test_profile(EngineKind::Redis, EnvironmentTag::Local, false);
+        assert!(matches!(
+            enforce_import_safety(&redis_conn, "keys", "csv", None),
+            Err(RiftError::Unsupported(_))
+        ));
+
+        let mongo_conn = test_profile(EngineKind::Mongo, EnvironmentTag::Dev, false);
+        assert!(matches!(
+            enforce_import_safety(&mongo_conn, "users", "sql", None),
+            Err(RiftError::Unsupported(_))
+        ));
+        assert!(enforce_import_safety(&mongo_conn, "users", "ndjson", None).is_ok());
+
+        let ro_pg = test_profile(EngineKind::Postgres, EnvironmentTag::Dev, true);
+        assert!(matches!(
+            enforce_import_safety(&ro_pg, "public.users", "csv", None),
+            Err(RiftError::ReadOnlyViolation(_))
+        ));
+
+        let prod_pg = test_profile(EngineKind::Postgres, EnvironmentTag::Prod, false);
+        let challenge = enforce_import_safety(&prod_pg, "public.users", "csv", None).unwrap_err();
+        let hash = match challenge {
+            RiftError::DestructiveConfirmationRequired { statement_hash, .. } => statement_hash,
+            other => panic!("unexpected error: {other:?}"),
+        };
+        assert!(enforce_import_safety(&prod_pg, "public.users", "csv", Some(&hash)).is_ok());
     }
 }
