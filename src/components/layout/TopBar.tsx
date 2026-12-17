@@ -1,22 +1,31 @@
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
+  Activity,
   ChevronDown,
   Command,
   Copy,
   GitCompareArrows,
+  Minus,
   Moon,
   Network,
   PanelLeft,
   Plus,
   Settings,
+  Square,
   Sun,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { ENGINE_META, ENV_META } from "@/components/ui/Badges";
 import { Button } from "@/components/ui/Button";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { formatShortcutForDisplay } from "@/lib/shortcuts";
+import {
+  closeWindow,
+  minimizeWindow,
+  startWindowDragging,
+  toggleMaximizeWindow,
+} from "@/lib/tauri";
 import {
   useSettingsStore,
   useTabsStore,
@@ -31,6 +40,9 @@ export interface TopBarProps {
   onOpenWorkspacePortability?: () => void;
   onOpenCreateWorkspace?: () => void;
   onOpenManageWorkspaces?: () => void;
+  customTitlebar?: boolean;
+  isMaximized?: boolean;
+  onMaximizedChange?: (maximized: boolean) => void;
 }
 
 export function TopBar({
@@ -39,6 +51,9 @@ export function TopBar({
   onOpenWorkspacePortability,
   onOpenCreateWorkspace,
   onOpenManageWorkspaces,
+  customTitlebar = false,
+  isMaximized = false,
+  onMaximizedChange,
 }: TopBarProps) {
   const workspaces = useWorkspaceStore((s) => s.workspaces);
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
@@ -54,6 +69,7 @@ export function TopBar({
   const openNewQueryTab = useTabsStore((s) => s.openNewQueryTab);
   const openSchemaDiffTab = useTabsStore((s) => s.openSchemaDiffTab);
   const openErDiagramTab = useTabsStore((s) => s.openErDiagramTab);
+  const openMonitorTab = useTabsStore((s) => s.openMonitorTab);
   const reorderTabs = useTabsStore((s) => s.reorderTabs);
 
   const resolvedTheme = useSettingsStore((s) => s.resolvedTheme);
@@ -97,8 +113,29 @@ export function TopBar({
     openNewQueryTab(conn);
   };
 
+  const handleHeaderMouseDown = (e: ReactMouseEvent<HTMLElement>) => {
+    if (!customTitlebar || e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest(
+        'button, a, input, select, textarea, [role="tab"], [role="menuitem"], [data-no-drag]',
+      )
+    ) {
+      return;
+    }
+    if (e.detail === 2) {
+      void toggleMaximizeWindow().then((next) => onMaximizedChange?.(next));
+    } else if (e.detail === 1) {
+      void startWindowDragging();
+    }
+  };
+
   return (
-    <header className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 select-none">
+    <header
+      data-tauri-drag-region={customTitlebar ? "" : undefined}
+      onMouseDown={handleHeaderMouseDown}
+      className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 select-none"
+    >
       {/* Left: Brand mark + Sidebar toggle + Workspace switcher */}
       <div className="flex shrink-0 items-center gap-1.5">
         <div className="flex items-center gap-1.5 pr-1">
@@ -215,7 +252,9 @@ export function TopBar({
           const isActive = tab.id === activeTabId;
           const engineMeta = tab.engine ? ENGINE_META[tab.engine] : null;
           const engineColor =
-            tab.kind === "schema_diff" || tab.kind === "er_diagram"
+            tab.kind === "schema_diff" ||
+            tab.kind === "er_diagram" ||
+            tab.kind === "monitor"
               ? "var(--accent)"
               : (engineMeta?.colorVar ?? "var(--text-muted)");
           const engineLabel =
@@ -223,7 +262,9 @@ export function TopBar({
               ? "DIFF"
               : tab.kind === "er_diagram"
                 ? "ER"
-                : (engineMeta?.code ?? "SQL");
+                : tab.kind === "monitor"
+                  ? "MON"
+                  : (engineMeta?.code ?? "SQL");
           const showEnvStripe =
             tab.environment === "prod" || tab.environment === "staging";
           const envColor = tab.environment
@@ -336,6 +377,24 @@ export function TopBar({
 
       {/* Right: Schema Tools, Command Palette, Theme Toggle, Settings */}
       <div className="flex shrink-0 items-center gap-1">
+        <Tooltip content="Database Health & Activity Monitor">
+          <Button
+            variant="ghost"
+            size="xs"
+            aria-label="Open Database Monitor"
+            onClick={() => {
+              const activeTab = tabs.find((t) => t.id === activeTabId);
+              const conn =
+                connections.find((c) => c.id === activeTab?.connectionId) ??
+                null;
+              openMonitorTab(conn);
+            }}
+          >
+            <Activity className="h-3.5 w-3.5 text-[var(--accent)]" />
+            <span className="hidden lg:inline">Monitor</span>
+          </Button>
+        </Tooltip>
+
         <Tooltip content="Compare SQL Schemas (Schema Diff)">
           <Button
             variant="ghost"
@@ -452,6 +511,63 @@ export function TopBar({
             )}
           </Button>
         </Tooltip>
+
+        {customTitlebar && (
+          <>
+            <span
+              aria-hidden="true"
+              className="mx-1 h-4 w-px bg-[var(--border-subtle)]"
+            />
+            <div
+              role="group"
+              aria-label="Window controls"
+              data-testid="window-controls"
+              className="flex items-center gap-0.5"
+            >
+              <Tooltip content="Minimize">
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  aria-label="Minimize window"
+                  onClick={() => void minimizeWindow()}
+                >
+                  <Minus className="h-3.5 w-3.5" />
+                </Button>
+              </Tooltip>
+              <Tooltip content={isMaximized ? "Restore" : "Maximize"}>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  aria-label={
+                    isMaximized ? "Restore window" : "Maximize window"
+                  }
+                  onClick={() =>
+                    void toggleMaximizeWindow().then((next) =>
+                      onMaximizedChange?.(next),
+                    )
+                  }
+                >
+                  {isMaximized ? (
+                    <Copy className="h-3 w-3 -scale-x-100" />
+                  ) : (
+                    <Square className="h-3 w-3" />
+                  )}
+                </Button>
+              </Tooltip>
+              <Tooltip content="Close">
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  aria-label="Close window"
+                  onClick={() => void closeWindow()}
+                  className="hover:bg-[var(--status-danger)] hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </Button>
+              </Tooltip>
+            </div>
+          </>
+        )}
       </div>
 
       {contextMenu && (

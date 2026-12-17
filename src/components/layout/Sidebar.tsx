@@ -1,4 +1,5 @@
 import {
+  Activity,
   ArrowDownAZ,
   ChevronDown,
   ChevronRight,
@@ -231,6 +232,7 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
     (s) => s.openOrFocusConnectionTab,
   );
   const openNewQueryTab = useTabsStore((s) => s.openNewQueryTab);
+  const openMonitorTab = useTabsStore((s) => s.openMonitorTab);
   const openSavedQueryTab = useTabsStore((s) => s.openSavedQueryTab);
   const updateTabQuery = useTabsStore((s) => s.updateTabQuery);
   const pushToast = useToastStore((s) => s.pushToast);
@@ -334,6 +336,16 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
                   </button>
                 </Tooltip>
               )}
+              <Tooltip content="Workspace Health Monitor">
+                <button
+                  type="button"
+                  aria-label="Workspace Health Monitor"
+                  onClick={() => openMonitorTab(null)}
+                  className="inline-flex h-4 w-4 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--accent)] cursor-pointer"
+                >
+                  <Activity className="h-3 w-3" />
+                </button>
+              </Tooltip>
               <Tooltip content="New Connection">
                 <button
                   type="button"
@@ -422,6 +434,16 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
                         <EnvBadge environment={conn.environment} />
                       </span>
                     </button>
+                    <Tooltip content={`Monitor ${conn.name}`}>
+                      <button
+                        type="button"
+                        aria-label={`Monitor ${conn.name}`}
+                        onClick={() => openMonitorTab(conn)}
+                        className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-muted)] opacity-0 group-hover:opacity-100 hover:bg-[var(--bg-surface)] hover:text-[var(--accent)] focus:opacity-100 cursor-pointer"
+                      >
+                        <Activity className="h-3 w-3" />
+                      </button>
+                    </Tooltip>
                     <Tooltip content={`Edit ${conn.name}`}>
                       <button
                         type="button"

@@ -3,6 +3,7 @@ import {
   Sidebar,
   StatusBar,
   TopBar,
+  WindowResizeHandles,
   WorkspacePane,
 } from "@/components/layout";
 import {
@@ -17,14 +18,18 @@ import {
 import { ToastContainer, TooltipProvider } from "@/components/ui";
 import { matchesChord } from "@/lib/shortcuts";
 import {
+  getWindowChromeState,
   isTauriRuntime,
   onGitRemoteUpdates,
   onGitSyncChanged,
   onGitSyncStatus,
+  onWindowResized,
+  type WindowChromeState,
 } from "@/lib/tauri";
 import {
   useDecoderStore,
   useGitSyncStore,
+  useMonitorStore,
   useSettingsStore,
   useStagingStore,
   useTabsStore,
@@ -48,6 +53,10 @@ export function App() {
     "create" | "manage"
   >("manage");
   const [decoderModalOpen, setDecoderModalOpen] = useState(false);
+  const [windowChrome, setWindowChrome] = useState<WindowChromeState>({
+    customTitlebar: false,
+    maximized: false,
+  });
   const [remoteUpdateState, setRemoteUpdateState] = useState<{
     workspaceId: string;
     info: GitRemoteUpdateInfo;
@@ -210,6 +219,7 @@ export function App() {
           hydrateSettings(),
           hydrateWorkspace(),
           useDecoderStore.getState().hydrateDecoders(),
+          useMonitorStore.getState().hydrateMonitorPrefs(),
         ]);
         const wsState = useWorkspaceStore.getState();
         const restored = await hydrateSessionTabs(
@@ -441,10 +451,45 @@ export function App() {
     };
   }, [pushToast, dismissToast, presentRemoteUpdateNotification]);
 
+  useEffect(() => {
+    let active = true;
+    let unlistenResize: (() => void) | null = null;
+
+    void getWindowChromeState().then((state) => {
+      if (active) setWindowChrome(state);
+    });
+    void onWindowResized((maximized) => {
+      if (active) {
+        setWindowChrome((prev) =>
+          prev.maximized === maximized ? prev : { ...prev, maximized },
+        );
+      }
+    }).then((fn) => {
+      if (active) unlistenResize = fn;
+      else fn();
+    });
+
+    return () => {
+      active = false;
+      unlistenResize?.();
+    };
+  }, []);
+
   return (
     <TooltipProvider delayDuration={300}>
-      <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-base)] text-[var(--text-primary)]">
+      <div
+        className={`flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-base)] text-[var(--text-primary)] ${
+          windowChrome.customTitlebar && !windowChrome.maximized
+            ? "border border-[var(--border-strong)]"
+            : ""
+        }`}
+      >
         <TopBar
+          customTitlebar={windowChrome.customTitlebar}
+          isMaximized={windowChrome.maximized}
+          onMaximizedChange={(maximized) =>
+            setWindowChrome((prev) => ({ ...prev, maximized }))
+          }
           onOpenCommandPalette={() => setPaletteOpen(true)}
           onOpenSettings={() => {
             setSettingsTab("appearance");
@@ -557,6 +602,9 @@ export function App() {
           }}
         />
         <ToastContainer />
+        <WindowResizeHandles
+          enabled={windowChrome.customTitlebar && !windowChrome.maximized}
+        />
       </div>
     </TooltipProvider>
   );

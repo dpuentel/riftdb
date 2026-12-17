@@ -48,6 +48,7 @@ export function CommandPalette({
   const openSavedQueryTab = useTabsStore((s) => s.openSavedQueryTab);
   const openSchemaDiffTab = useTabsStore((s) => s.openSchemaDiffTab);
   const openErDiagramTab = useTabsStore((s) => s.openErDiagramTab);
+  const openMonitorTab = useTabsStore((s) => s.openMonitorTab);
 
   const items = useMemo<CommandPaletteItem[]>(() => {
     const actionItems: CommandPaletteItem[] = [
@@ -105,6 +106,22 @@ export function CommandPalette({
           if (sqlConn) openErDiagramTab(sqlConn);
         },
       },
+      {
+        id: "action.monitor-overview",
+        group: "Actions",
+        label: "Open Database Monitor (Workspace Overview)",
+        onSelect: () => openMonitorTab(null),
+      },
+      ...(connections.length > 0
+        ? [
+            {
+              id: "action.monitor-first",
+              group: "Actions" as const,
+              label: `Monitor Connection: ${connections[0]!.name}`,
+              onSelect: () => openMonitorTab(connections[0]!),
+            },
+          ]
+        : []),
       {
         id: "action.settings",
         group: "Actions",
@@ -192,6 +209,7 @@ export function CommandPalette({
     openSavedQueryTab,
     openSchemaDiffTab,
     openErDiagramTab,
+    openMonitorTab,
     toggleSidebar,
     toggleTheme,
     onOpenSettings,

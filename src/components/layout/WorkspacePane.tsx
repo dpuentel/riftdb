@@ -40,6 +40,7 @@ import {
   ResultsPane,
   StructureView,
 } from "@/components/results";
+import { DatabaseMonitorView } from "@/components/monitor";
 import { ErDiagramView, SchemaDiffView } from "@/components/schema-tools";
 import { StagingDrawer } from "@/components/staging";
 import { EngineBadge, EnvBadge } from "@/components/ui/Badges";
@@ -327,6 +328,14 @@ export function WorkspacePane() {
           initialConnectionId={activeTab.connectionId}
           initialSchemaName={activeTab.schemaName}
         />
+      </main>
+    );
+  }
+
+  if (activeTab.kind === "monitor") {
+    return (
+      <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)]">
+        <DatabaseMonitorView initialConnectionId={activeTab.connectionId} />
       </main>
     );
   }

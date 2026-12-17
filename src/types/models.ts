@@ -1010,3 +1010,125 @@ export interface CustomDecoderScript {
 export type ColumnDecoderAssignment =
   | { kind: BuiltInDecoderKind }
   | { kind: "script"; scriptId: string };
+
+export type MonitorHealthStatus = "online" | "degraded" | "offline";
+
+export type MonitorTerminateMode = "cancel" | "terminate";
+
+export interface MonitorSnapshotRequest {
+  connection_id: string;
+  excluded_databases: string[];
+}
+
+export interface MonitorConnectionsSummary {
+  active: number;
+  total: number;
+  max: number | null;
+  idle: number | null;
+  waiting: number | null;
+}
+
+export interface MonitorMemoryMetrics {
+  used_bytes: number | null;
+  max_bytes: number | null;
+  rss_bytes: number | null;
+  cache_hit_ratio: number | null;
+  fragmentation_ratio: number | null;
+  evicted_keys: number | null;
+  label: string | null;
+}
+
+export interface MonitorThroughputMetrics {
+  total_commands_or_queries: number | null;
+  instantaneous_ops_per_sec: number | null;
+  commits: number | null;
+  rollbacks: number | null;
+  slow_queries: number | null;
+  deadlocks: number | null;
+  bytes_in: number | null;
+  bytes_out: number | null;
+}
+
+export interface MonitorReplicationInfo {
+  role: string;
+  replica_count: number | null;
+  lag_seconds: number | null;
+  details: string | null;
+}
+
+export interface MonitorDatabaseMetric {
+  name: string;
+  size_bytes: number | null;
+  active_connections: number | null;
+  object_count: number | null;
+  extra: string | null;
+}
+
+export interface MonitorActivityEntry {
+  id: string;
+  user: string | null;
+  database: string | null;
+  client_addr: string | null;
+  state: string;
+  duration_ms: number | null;
+  wait_event: string | null;
+  command: string;
+  cancellable: boolean;
+  terminable: boolean;
+}
+
+export interface MonitorLockEntry {
+  blocked_pid: string;
+  blocking_pid: string | null;
+  database: string | null;
+  relation: string | null;
+  mode: string;
+  wait_duration_ms: number | null;
+}
+
+export interface MonitorSnapshot {
+  connection_id: string;
+  engine: EngineKind;
+  collected_at: string;
+  status: MonitorHealthStatus;
+  latency_ms: number;
+  server_version: string;
+  uptime_seconds: number | null;
+  tls_active: boolean;
+  ssh_tunnel_active: boolean;
+  connections: MonitorConnectionsSummary;
+  memory: MonitorMemoryMetrics;
+  throughput: MonitorThroughputMetrics;
+  replication: MonitorReplicationInfo | null;
+  available_databases: string[];
+  excluded_databases: string[];
+  databases: MonitorDatabaseMetric[];
+  activities: MonitorActivityEntry[];
+  locks: MonitorLockEntry[];
+  warnings: string[];
+}
+
+export interface MonitorTerminateRequest {
+  connection_id: string;
+  activity_id: string;
+  mode: MonitorTerminateMode;
+  confirmed_destructive_hash: string | null;
+}
+
+export interface MonitorTerminateResponse {
+  connection_id: string;
+  activity_id: string;
+  mode: MonitorTerminateMode;
+  succeeded: boolean;
+  message: string;
+}
+
+export interface ConnectionHealthProbe {
+  connection_id: string;
+  engine: EngineKind;
+  status: MonitorHealthStatus;
+  latency_ms: number | null;
+  server_version: string | null;
+  error: string | null;
+  checked_at: string;
+}

@@ -19,7 +19,8 @@ export type TabKind =
   | "structure"
   | "redis_key"
   | "schema_diff"
-  | "er_diagram";
+  | "er_diagram"
+  | "monitor";
 
 export interface WorkspaceTab {
   id: string;
@@ -91,6 +92,7 @@ interface TabsState {
     connection: ConnectionProfile,
     schemaName?: string | null,
   ) => WorkspaceTab;
+  openMonitorTab: (connection?: ConnectionProfile | null) => WorkspaceTab;
   closeTab: (id: string) => void;
   closeOtherTabs: (keepId: string) => void;
   duplicateTab: (id: string) => WorkspaceTab | null;
@@ -643,6 +645,62 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     return tab;
   },
 
+  openMonitorTab: (connection = null) => {
+    const connId = connection?.id ?? null;
+    const existing = get().tabs.find(
+      (t) => t.kind === "monitor" && t.connectionId === connId,
+    );
+    if (existing) {
+      set({ activeTabId: existing.id });
+      return existing;
+    }
+
+    const id = `tab-${++tabSeq}`;
+    const tab: WorkspaceTab = {
+      id,
+      title: connection ? `Monitor: ${connection.name}` : "Monitor: Overview",
+      kind: "monitor",
+      isConnectionEditor: false,
+      savedQueryId: null,
+      connectionId: connId,
+      engine: connection?.engine ?? null,
+      environment: connection?.environment ?? null,
+      database: connection?.database_name ?? null,
+      query: "",
+      dirty: false,
+      stagedCount: 0,
+      running: false,
+      activeQueryId: null,
+      lastResponse: null,
+      lastError: null,
+      activeResultIndex: 0,
+      lastExplainPlan: null,
+      resultsViewMode: "results",
+      objectId: null,
+      tablePage: 0,
+      tablePageSize: 500,
+      tableSortColumn: null,
+      tableSortDirection: null,
+      tableFilter: null,
+      tableResult: null,
+      tableStructure: null,
+      tableViewMode: "data",
+      redisDb: 0,
+      redisKey: null,
+      redisInspection: null,
+      schemaName: null,
+      diffTargetConnectionId: null,
+      diffTargetSchemaName: null,
+    };
+
+    set((state) => ({
+      tabs: [...state.tabs, tab],
+      activeTabId: tab.id,
+    }));
+    scheduleSessionPersist(get);
+    return tab;
+  },
+
   closeTab: (id) => {
     const { tabs, activeTabId } = get();
     const idx = tabs.findIndex((t) => t.id === id);
@@ -771,7 +829,10 @@ export const useTabsStore = create<TabsState>((set, get) => ({
 
         restored.push({
           id: item.id,
-          title: sq?.title ?? conn?.name ?? item.title,
+          title:
+            item.kind === "monitor"
+              ? item.title
+              : (sq?.title ?? conn?.name ?? item.title),
           kind: item.kind ?? "query",
           isConnectionEditor: Boolean(item.isConnectionEditor),
           savedQueryId: sq ? sq.id : item.savedQueryId ?? null,

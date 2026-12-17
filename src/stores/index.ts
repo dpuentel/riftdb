@@ -1,5 +1,6 @@
 export * from "./decoderStore";
 export * from "./gitSyncStore";
+export * from "./monitorStore";
 export * from "./settingsStore";
 export * from "./stagingStore";
 export * from "./tabsStore";

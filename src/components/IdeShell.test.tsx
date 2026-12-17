@@ -9,7 +9,7 @@ import {
 import { beforeEach, describe, expect, it } from "vitest";
 import { App } from "@/App";
 import { getDefaultShortcutMap } from "@/lib/shortcuts";
-import { __resetMockBackend } from "@/lib/tauri";
+import { __resetMockBackend, __setMockWindowChromeState } from "@/lib/tauri";
 import {
   useSettingsStore,
   useTabsStore,
@@ -390,5 +390,62 @@ describe("IDE Shell interactions", () => {
     expect(useTabsStore.getState().tabs).toHaveLength(1);
     expect(useTabsStore.getState().tabs[0]!.query).toBe("SELECT NOW();");
     expect(within(sidebar).getByText("dev-mysql")).toBeInTheDocument();
+  });
+
+  it("hides custom window controls when native decorations are active and toggles Linux custom titlebar controls & resize handles", async () => {
+    const { unmount } = render(<App />);
+    await waitForHydratedIde();
+    expect(screen.queryByTestId("window-controls")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("window-resize-handles"),
+    ).not.toBeInTheDocument();
+    unmount();
+
+    __resetMockBackend();
+    __setMockWindowChromeState({ customTitlebar: true, maximized: false });
+
+    render(<App />);
+    await waitForHydratedIde();
+
+    const controls = await screen.findByTestId("window-controls");
+    const minBtn = within(controls).getByRole("button", {
+      name: "Minimize window",
+    });
+    const maxBtn = within(controls).getByRole("button", {
+      name: "Maximize window",
+    });
+    const closeBtn = within(controls).getByRole("button", {
+      name: "Close window",
+    });
+
+    expect(minBtn).not.toHaveAttribute("title");
+    expect(maxBtn).not.toHaveAttribute("title");
+    expect(closeBtn).not.toHaveAttribute("title");
+
+    const resizeHandles = screen.getByTestId("window-resize-handles");
+    expect(
+      resizeHandles.querySelectorAll("[data-resize-direction]").length,
+    ).toBe(8);
+
+    fireEvent.click(maxBtn);
+    const restoreBtn = await within(controls).findByRole("button", {
+      name: "Restore window",
+    });
+    expect(
+      screen.queryByTestId("window-resize-handles"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(restoreBtn);
+    await within(controls).findByRole("button", {
+      name: "Maximize window",
+    });
+    expect(screen.getByTestId("window-resize-handles")).toBeInTheDocument();
+
+    // Double-clicking empty space in the TopBar toggles maximize
+    const header = document.querySelector("header")!;
+    fireEvent.mouseDown(header, { button: 0, detail: 2 });
+    await within(controls).findByRole("button", {
+      name: "Restore window",
+    });
   });
 });

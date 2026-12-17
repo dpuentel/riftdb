@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type {
   AppHealth,
@@ -10,6 +11,7 @@ import type {
   ColumnDiff,
   ColumnMeta,
   ConnectionFolder,
+  ConnectionHealthProbe,
   ConnectionProfile,
   DiffStatus,
   DumpInspectRequest,
@@ -52,6 +54,13 @@ import type {
   ImportSummary,
   IndexDiff,
   InferredColumnType,
+  MonitorActivityEntry,
+  MonitorDatabaseMetric,
+  MonitorLockEntry,
+  MonitorSnapshot,
+  MonitorSnapshotRequest,
+  MonitorTerminateRequest,
+  MonitorTerminateResponse,
   QueryExecutionRequest,
   SqlPreviewStatement,
   QueryExecutionResponse,
@@ -673,6 +682,44 @@ const mockRestoreProgressListeners = new Set<(ev: RestoreProgressEvent) => void>
 const mockGitSyncListeners = new Set<(ev: GitSyncEvent) => void>();
 const mockGitSyncStatusListeners = new Set<(ev: GitSyncStatus) => void>();
 const mockGitRemoteUpdatesListeners = new Set<(ev: GitRemoteUpdateEvent) => void>();
+const mockWindowResizeListeners = new Set<(maximized: boolean) => void>();
+
+export type WindowResizeDirection =
+  | "East"
+  | "North"
+  | "NorthEast"
+  | "NorthWest"
+  | "South"
+  | "SouthEast"
+  | "SouthWest"
+  | "West";
+
+export interface WindowChromeState {
+  customTitlebar: boolean;
+  maximized: boolean;
+}
+
+let mockWindowChromeState: WindowChromeState = {
+  customTitlebar: false,
+  maximized: false,
+};
+let mockMonitorTick = 0;
+const mockTerminatedActivityIds = new Set<string>();
+
+export function __setMockWindowChromeState(
+  next: Partial<WindowChromeState>,
+): void {
+  const prevMaximized = mockWindowChromeState.maximized;
+  mockWindowChromeState = {
+    ...mockWindowChromeState,
+    ...next,
+  };
+  if (mockWindowChromeState.maximized !== prevMaximized) {
+    for (const listener of mockWindowResizeListeners) {
+      listener(mockWindowChromeState.maximized);
+    }
+  }
+}
 
 export function __resetMockBackend(): void {
   mockState = createInitialMockState();
@@ -683,6 +730,10 @@ export function __resetMockBackend(): void {
   mockGitSyncListeners.clear();
   mockGitSyncStatusListeners.clear();
   mockGitRemoteUpdatesListeners.clear();
+  mockWindowResizeListeners.clear();
+  mockWindowChromeState = { customTitlebar: false, maximized: false };
+  mockMonitorTick = 0;
+  mockTerminatedActivityIds.clear();
 }
 
 export function __seedMockImportFile(filePath: string, content: string): void {
@@ -6736,4 +6787,448 @@ export async function cancelRestore(restoreId: string): Promise<boolean> {
   }
   mockState.cancelledRestoreIds.add(restoreId);
   return true;
+}
+
+export async function getWindowChromeState(): Promise<WindowChromeState> {
+  if (!isTauriRuntime()) {
+    return { ...mockWindowChromeState };
+  }
+  try {
+    const win = getCurrentWindow();
+    const [decorated, maximized] = await Promise.all([
+      win.isDecorated(),
+      win.isMaximized(),
+    ]);
+    return {
+      customTitlebar: !decorated,
+      maximized,
+    };
+  } catch {
+    return { customTitlebar: false, maximized: false };
+  }
+}
+
+export async function minimizeWindow(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await getCurrentWindow().minimize();
+}
+
+export async function toggleMaximizeWindow(): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    const next = !mockWindowChromeState.maximized;
+    mockWindowChromeState = {
+      ...mockWindowChromeState,
+      maximized: next,
+    };
+    for (const listener of mockWindowResizeListeners) {
+      listener(next);
+    }
+    return next;
+  }
+  const win = getCurrentWindow();
+  await win.toggleMaximize();
+  return win.isMaximized();
+}
+
+export async function closeWindow(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await getCurrentWindow().close();
+}
+
+export async function startWindowDragging(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await getCurrentWindow().startDragging();
+}
+
+export async function startWindowResizeDragging(
+  direction: WindowResizeDirection,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await getCurrentWindow().startResizeDragging(direction);
+}
+
+export async function onWindowResized(
+  handler: (maximized: boolean) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    mockWindowResizeListeners.add(handler);
+    return () => {
+      mockWindowResizeListeners.delete(handler);
+    };
+  }
+  const win = getCurrentWindow();
+  return win.onResized(() => {
+    void win
+      .isMaximized()
+      .then(handler)
+      .catch(() => {});
+  });
+}
+
+function mockMonitorSnapshotForConnection(
+  conn: ConnectionProfile,
+  excludedDatabases: string[],
+): MonitorSnapshot {
+  mockMonitorTick += 1;
+  const tick = mockMonitorTick;
+  const baseDatabases: MonitorDatabaseMetric[] =
+    conn.engine === "postgres"
+      ? [
+          {
+            name: conn.database_name || "app_dev",
+            size_bytes: 184 * 1024 * 1024,
+            active_connections: 6,
+            object_count: 42,
+            extra: "12840 commits · 12 rollbacks · hit 99.4%",
+          },
+          {
+            name: "analytics",
+            size_bytes: 412 * 1024 * 1024,
+            active_connections: 2,
+            object_count: 18,
+            extra: "4210 commits · 4 rollbacks · hit 97.8%",
+          },
+          {
+            name: "postgres",
+            size_bytes: 16 * 1024 * 1024,
+            active_connections: 1,
+            object_count: 5,
+            extra: "910 commits · 0 rollbacks · hit 99.9%",
+          },
+          {
+            name: "template0",
+            size_bytes: 8 * 1024 * 1024,
+            active_connections: 0,
+            object_count: 0,
+            extra: "0 commits · 0 rollbacks · hit n/a",
+          },
+        ]
+      : conn.engine === "mysql" || conn.engine === "mariadb"
+        ? [
+            {
+              name: conn.database_name || "app_dev",
+              size_bytes: 96 * 1024 * 1024,
+              active_connections: null,
+              object_count: 28,
+              extra: null,
+            },
+            {
+              name: "information_schema",
+              size_bytes: 2 * 1024 * 1024,
+              active_connections: null,
+              object_count: 64,
+              extra: null,
+            },
+            {
+              name: "performance_schema",
+              size_bytes: 4 * 1024 * 1024,
+              active_connections: null,
+              object_count: 110,
+              extra: null,
+            },
+          ]
+        : conn.engine === "mongo"
+          ? [
+              {
+                name: conn.database_name || "app_dev",
+                size_bytes: 245 * 1024 * 1024,
+                active_connections: null,
+                object_count: 14,
+                extra: null,
+              },
+              {
+                name: "admin",
+                size_bytes: 512 * 1024,
+                active_connections: null,
+                object_count: 3,
+                extra: null,
+              },
+              {
+                name: "local",
+                size_bytes: 64 * 1024 * 1024,
+                active_connections: null,
+                object_count: 6,
+                extra: null,
+              },
+            ]
+          : [
+              {
+                name: "db0",
+                size_bytes: null,
+                active_connections: null,
+                object_count: 1842,
+                extra: "215 expires · avg TTL 42000ms",
+              },
+              {
+                name: "db1",
+                size_bytes: null,
+                active_connections: null,
+                object_count: 140,
+                extra: "12 expires · avg TTL 8500ms",
+              },
+            ];
+
+  const availableDatabases = baseDatabases.map((d) => d.name);
+  const excludedSet = new Set(
+    excludedDatabases.map((d) => d.trim().toLowerCase()).filter(Boolean),
+  );
+
+  const primaryDbName = availableDatabases[0] ?? "app_dev";
+  const secondaryDbName = availableDatabases[2] ?? availableDatabases[1] ?? primaryDbName;
+
+  const baseActivities: MonitorActivityEntry[] = (
+    conn.engine === "redis"
+      ? [
+          {
+            id: "410",
+            user: "worker",
+            database: "db0",
+            client_addr: "127.0.0.1:51204",
+            state: "active (N)",
+            duration_ms: 4,
+            wait_event: null,
+            command: "CLIENT hgetall",
+            cancellable: false,
+            terminable: true,
+          },
+          {
+            id: "slowlog-19",
+            user: "reporting",
+            database: "db1",
+            client_addr: "127.0.0.1:51210",
+            state: "slowlog",
+            duration_ms: 42,
+            wait_event: "42180 µs",
+            command: "LRANGE events:queue 0 5000",
+            cancellable: false,
+            terminable: false,
+          },
+        ]
+      : [
+          {
+            id: "4101",
+            user: conn.username ?? "app",
+            database: primaryDbName,
+            client_addr: "10.0.2.15",
+            state: "active",
+            duration_ms: 840 + tick * 25,
+            wait_event: conn.engine === "postgres" ? "ClientRead" : null,
+            command:
+              conn.engine === "mongo"
+                ? '{"find":"orders","filter":{"status":"pending"}}'
+                : "SELECT id, status, total_cents FROM orders WHERE status = 'pending' ORDER BY created_at DESC LIMIT 100",
+            cancellable: conn.engine !== "mongo",
+            terminable: true,
+          },
+          {
+            id: "4102",
+            user: conn.username ?? "admin",
+            database: secondaryDbName,
+            client_addr: "10.0.2.19",
+            state: "idle in transaction",
+            duration_ms: 3200,
+            wait_event: null,
+            command:
+              conn.engine === "mongo"
+                ? '{"aggregate":"audit_logs"}'
+                : "SELECT count(*) FROM audit_events WHERE created_at > NOW() - INTERVAL '1 day'",
+            cancellable: conn.engine !== "mongo",
+            terminable: true,
+          },
+        ]
+  ).filter((act) => !mockTerminatedActivityIds.has(`${conn.id}:${act.id}`));
+
+  const baseLocks: MonitorLockEntry[] =
+    conn.engine === "postgres"
+      ? [
+          {
+            blocked_pid: "4108",
+            blocking_pid: "4101",
+            database: primaryDbName,
+            relation: "orders",
+            mode: "RowExclusiveLock",
+            wait_duration_ms: 610,
+          },
+        ]
+      : [];
+
+  return {
+    connection_id: conn.id,
+    engine: conn.engine,
+    collected_at: new Date().toISOString(),
+    status: "online",
+    latency_ms: 6 + (tick % 5),
+    server_version:
+      conn.engine === "postgres"
+        ? "PostgreSQL 17.2"
+        : conn.engine === "mysql"
+          ? "8.4.3-MySQL"
+          : conn.engine === "mariadb"
+            ? "11.4.4-MariaDB"
+            : conn.engine === "mongo"
+              ? "MongoDB 8.0.4"
+              : "Redis 7.4.1",
+    uptime_seconds: 129_600 + tick * 5,
+    tls_active: conn.tls.mode !== "disable",
+    ssh_tunnel_active: conn.ssh.enabled,
+    connections: {
+      active: 4 + (tick % 4),
+      total: 12 + (tick % 3),
+      max: 100,
+      idle: 8,
+      waiting: conn.engine === "postgres" ? 1 : 0,
+    },
+    memory: {
+      used_bytes: conn.engine === "redis" ? 28 * 1024 * 1024 : 512 * 1024 * 1024,
+      max_bytes: conn.engine === "redis" ? 256 * 1024 * 1024 : 1024 * 1024 * 1024,
+      rss_bytes: 640 * 1024 * 1024,
+      cache_hit_ratio: 98.4,
+      fragmentation_ratio: conn.engine === "redis" ? 1.18 : null,
+      evicted_keys: conn.engine === "redis" ? 0 : null,
+      label:
+        conn.engine === "mysql" || conn.engine === "mariadb"
+          ? "InnoDB Buffer Pool"
+          : conn.engine === "mongo"
+            ? "WiredTiger Cache"
+            : conn.engine === "postgres"
+              ? "Shared Buffers Hit Ratio"
+              : "Redis Memory",
+    },
+    throughput: {
+      total_commands_or_queries: 10_000 + tick * 180,
+      instantaneous_ops_per_sec:
+        conn.engine === "redis" ? 245 + (tick % 15) * 8 : null,
+      commits:
+        conn.engine === "postgres" || conn.engine === "mysql" || conn.engine === "mariadb"
+          ? 8500 + tick * 42
+          : null,
+      rollbacks: conn.engine === "postgres" ? 12 : null,
+      slow_queries: conn.engine === "mysql" || conn.engine === "mariadb" ? 2 : null,
+      deadlocks: conn.engine === "postgres" ? 0 : null,
+      bytes_in: 45_200_000 + tick * 32000,
+      bytes_out: 128_400_000 + tick * 64000,
+    },
+    replication: {
+      role: conn.engine === "redis" ? "master" : "primary",
+      replica_count: 1,
+      lag_seconds: 0.02,
+      details: "1 connected replica",
+    },
+    available_databases: availableDatabases,
+    excluded_databases: excludedDatabases,
+    databases: baseDatabases.filter(
+      (db) => !excludedSet.has(db.name.toLowerCase()),
+    ),
+    activities: baseActivities.filter((act) =>
+      act.database ? !excludedSet.has(act.database.toLowerCase()) : true,
+    ),
+    locks: baseLocks.filter((lock) =>
+      lock.database ? !excludedSet.has(lock.database.toLowerCase()) : true,
+    ),
+    warnings: [],
+  };
+}
+
+export async function collectMonitorSnapshot(
+  request: MonitorSnapshotRequest,
+): Promise<MonitorSnapshot> {
+  if (isTauriRuntime()) {
+    return callTauri<MonitorSnapshot>("collect_monitor_snapshot", { request });
+  }
+  const conn = mockState.connections.find(
+    (c) => c.id === request.connection_id,
+  );
+  if (!conn) {
+    throw new RiftIpcError({
+      code: "NOT_FOUND",
+      message: `Connection '${request.connection_id}' not found.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  return mockMonitorSnapshotForConnection(conn, request.excluded_databases);
+}
+
+export async function terminateMonitorActivity(
+  request: MonitorTerminateRequest,
+): Promise<MonitorTerminateResponse> {
+  if (isTauriRuntime()) {
+    return callTauri<MonitorTerminateResponse>("terminate_monitor_activity", {
+      request,
+    });
+  }
+  const conn = mockState.connections.find(
+    (c) => c.id === request.connection_id,
+  );
+  if (!conn) {
+    throw new RiftIpcError({
+      code: "NOT_FOUND",
+      message: `Connection '${request.connection_id}' not found.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  if (conn.read_only) {
+    throw new RiftIpcError({
+      code: "READ_ONLY_VIOLATION",
+      message: `Connection '${conn.name}' is Read-Only; cancelling or terminating sessions is blocked.`,
+      retryable: false,
+      statement_hash: null,
+    });
+  }
+  if (conn.environment === "prod" || conn.environment === "staging") {
+    const hash = mockHash(
+      `monitor:${conn.id}:${request.mode}:${request.activity_id.trim()}`,
+    );
+    if (request.confirmed_destructive_hash !== hash) {
+      throw new RiftIpcError({
+        code: "DESTRUCTIVE_CONFIRMATION_REQUIRED",
+        message: `Terminating/cancelling activity '${request.activity_id}' on ${conn.environment.toUpperCase()} connection '${conn.name}' requires confirmation.`,
+        retryable: true,
+        statement_hash: hash,
+      });
+    }
+  }
+  mockTerminatedActivityIds.add(`${conn.id}:${request.activity_id.trim()}`);
+  return {
+    connection_id: conn.id,
+    activity_id: request.activity_id,
+    mode: request.mode,
+    succeeded: true,
+    message: `Mock ${request.mode} applied to activity ${request.activity_id}.`,
+  };
+}
+
+export async function probeConnectionsHealth(
+  connectionIds: string[],
+): Promise<ConnectionHealthProbe[]> {
+  if (isTauriRuntime()) {
+    return callTauri<ConnectionHealthProbe[]>("probe_connections_health", {
+      connection_ids: connectionIds,
+    });
+  }
+  return connectionIds
+    .map((id, idx) => {
+      const conn = mockState.connections.find((c) => c.id === id);
+      if (!conn) return null;
+      return {
+        connection_id: conn.id,
+        engine: conn.engine,
+        status: "online" as const,
+        latency_ms: 4 + idx * 3,
+        server_version:
+          conn.engine === "postgres"
+            ? "PostgreSQL 17.2"
+            : conn.engine === "mysql"
+              ? "8.4.3-MySQL"
+              : conn.engine === "mariadb"
+                ? "11.4.4-MariaDB"
+                : conn.engine === "mongo"
+                  ? "MongoDB 8.0.4"
+                  : "Redis 7.4.1",
+        error: null,
+        checked_at: new Date().toISOString(),
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
 }
