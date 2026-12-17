@@ -548,11 +548,30 @@ export function ConnectionModal({
                 className="h-7 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
               >
                 <option value="">Root (No folder)</option>
-                {folders.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.name}
-                  </option>
-                ))}
+                {(() => {
+                  const byId = new Map(folders.map((f) => [f.id, f]));
+                  const formatPath = (folder: (typeof folders)[number]) => {
+                    const parts: string[] = [folder.name];
+                    let curr = folder.parent_id
+                      ? byId.get(folder.parent_id)
+                      : undefined;
+                    const seen = new Set([folder.id]);
+                    while (curr && !seen.has(curr.id)) {
+                      seen.add(curr.id);
+                      parts.unshift(curr.name);
+                      curr = curr.parent_id ? byId.get(curr.parent_id) : undefined;
+                    }
+                    return parts.join(" / ");
+                  };
+                  return [...folders]
+                    .map((f) => ({ id: f.id, label: formatPath(f) }))
+                    .sort((a, b) => a.label.localeCompare(b.label))
+                    .map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.label}
+                      </option>
+                    ));
+                })()}
               </select>
             </label>
 

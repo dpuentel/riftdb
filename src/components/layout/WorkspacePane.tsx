@@ -2,10 +2,12 @@ import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   ChevronDown,
   Clock,
+  Code2,
   DatabaseBackup,
   FileCode2,
   GitBranch,
   GitCommitHorizontal,
+  LocateFixed,
   Lock,
   Play,
   Plus,
@@ -22,9 +24,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   buildMongoCatalogFromNodes,
   buildSchemaCatalogFromNodes,
+  cleanFieldType,
+  extractColumnType,
   HistoryDrawer,
+  type MongoCollectionSuggestion,
+  type MongoFieldSuggestion,
   QueryEditor,
   type QueryEditorHandle,
+  type SqlColumnSuggestion,
+  type SqlTableSuggestion,
+  TablePicker,
 } from "@/components/editor";
 import {
   DestructiveGuardModal,
@@ -47,6 +56,10 @@ import { EngineBadge, EnvBadge } from "@/components/ui/Badges";
 import { Button } from "@/components/ui/Button";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { formatSqlQuery } from "@/lib/formatters";
+import {
+  buildTemplateQueryForTable,
+  inferPrimaryTableFromQuery,
+} from "@/lib/tableTarget";
 import {
   cancelQuery,
   describeObject,
@@ -71,7 +84,9 @@ export function WorkspacePane() {
   const tabs = useTabsStore((s) => s.tabs);
   const activeTabId = useTabsStore((s) => s.activeTabId);
   const openNewQueryTab = useTabsStore((s) => s.openNewQueryTab);
+  const openTableTab = useTabsStore((s) => s.openTableTab);
   const updateTabQuery = useTabsStore((s) => s.updateTabQuery);
+  const setTabTargetTable = useTabsStore((s) => s.setTabTargetTable);
   const setTabExecutionState = useTabsStore((s) => s.setTabExecutionState);
   const setTabTableState = useTabsStore((s) => s.setTabTableState);
   const setTabRedisState = useTabsStore((s) => s.setTabRedisState);
@@ -84,8 +99,11 @@ export function WorkspacePane() {
     (s) => s.saveConnectionEditorDraft,
   );
   const saveWorkspaceQuery = useWorkspaceStore((s) => s.saveWorkspaceQuery);
+  const revealObjectInTree = useWorkspaceStore((s) => s.revealObjectInTree);
 
   const defaultEditorLimit = useSettingsStore((s) => s.defaultEditorLimit);
+  const defaultExplorerLimit = useSettingsStore((s) => s.defaultExplorerLimit);
+  const setSidebarVisible = useSettingsStore((s) => s.setSidebarVisible);
   const editorSplitRatio = useSettingsStore((s) => s.editorSplitRatio);
   const setEditorSplitRatio = useSettingsStore((s) => s.setEditorSplitRatio);
   const pushToast = useToastStore((s) => s.pushToast);
@@ -152,6 +170,169 @@ export function WorkspacePane() {
       ),
     [activeTab?.connectionId, schemaNodesByKey],
   );
+
+  const inFlightSqlColumnLoadsRef = useRef<
+    Map<string, Promise<SqlColumnSuggestion[]>>
+  >(new Map());
+  const inFlightMongoFieldLoadsRef = useRef<
+    Map<string, Promise<MongoFieldSuggestion[]>>
+  >(new Map());
+  const warmedCatalogConnIdsRef = useRef<Set<string>>(new Set());
+
+  const handleLoadTableColumns = useCallback(
+    async (table: SqlTableSuggestion): Promise<SqlColumnSuggestion[]> => {
+      const connectionId = activeTab?.connectionId;
+      if (!connectionId || !table.nodeId) {
+        return [];
+      }
+      const cacheKey = `${connectionId}::${table.nodeId}`;
+      const store = useWorkspaceStore.getState();
+      const cached = store.schemaNodesByKey[cacheKey];
+      if (cached) {
+        return cached
+          .filter((c) => c.kind === "column")
+          .map((c) => ({
+            name: c.name,
+            dataType: extractColumnType(c.detail),
+          }));
+      }
+
+      const existingPromise = inFlightSqlColumnLoadsRef.current.get(cacheKey);
+      if (existingPromise) {
+        return existingPromise;
+      }
+
+      const promise = store
+        .loadSchemaNodes(connectionId, table.nodeId)
+        .then((nodes) =>
+          nodes
+            .filter((c) => c.kind === "column")
+            .map((c) => ({
+              name: c.name,
+              dataType: extractColumnType(c.detail),
+            })),
+        )
+        .catch(() => [] as SqlColumnSuggestion[])
+        .finally(() => {
+          inFlightSqlColumnLoadsRef.current.delete(cacheKey);
+        });
+
+      inFlightSqlColumnLoadsRef.current.set(cacheKey, promise);
+      return promise;
+    },
+    [activeTab?.connectionId],
+  );
+
+  const handleLoadCollectionFields = useCallback(
+    async (
+      collection: MongoCollectionSuggestion,
+    ): Promise<MongoFieldSuggestion[]> => {
+      const connectionId = activeTab?.connectionId;
+      if (!connectionId || !collection.nodeId) {
+        return [];
+      }
+      const cacheKey = `${connectionId}::${collection.nodeId}`;
+      const store = useWorkspaceStore.getState();
+      const cached = store.schemaNodesByKey[cacheKey];
+      if (cached) {
+        return cached
+          .filter((c) => c.kind === "column")
+          .map((c) => ({
+            path: c.name,
+            dataType: cleanFieldType(c.detail),
+          }));
+      }
+
+      const existingPromise = inFlightMongoFieldLoadsRef.current.get(cacheKey);
+      if (existingPromise) {
+        return existingPromise;
+      }
+
+      const promise = store
+        .loadSchemaNodes(connectionId, collection.nodeId)
+        .then((nodes) =>
+          nodes
+            .filter((c) => c.kind === "column")
+            .map((c) => ({
+              path: c.name,
+              dataType: cleanFieldType(c.detail),
+            })),
+        )
+        .catch(() => [] as MongoFieldSuggestion[])
+        .finally(() => {
+          inFlightMongoFieldLoadsRef.current.delete(cacheKey);
+        });
+
+      inFlightMongoFieldLoadsRef.current.set(cacheKey, promise);
+      return promise;
+    },
+    [activeTab?.connectionId],
+  );
+
+  const activeTabKind = activeTab?.kind;
+  const activeTabIdForWarmup = activeTab?.id;
+
+  useEffect(() => {
+    if (
+      activeTabKind !== "query" ||
+      !activeConnection ||
+      activeConnection.engine === "redis"
+    ) {
+      return;
+    }
+
+    const connId = activeConnection.id;
+    if (warmedCatalogConnIdsRef.current.has(connId)) {
+      return;
+    }
+    warmedCatalogConnIdsRef.current.add(connId);
+
+    let cancelled = false;
+    const warmCatalog = async () => {
+      try {
+        const store = useWorkspaceStore.getState();
+        const rootKey = `${connId}::__root__`;
+        const rootNodes =
+          store.schemaNodesByKey[rootKey] ??
+          (await store.loadSchemaNodes(connId, null));
+        if (cancelled) return;
+
+        const containers = rootNodes.filter(
+          (n) => n.kind === "schema" || n.kind === "database",
+        );
+        if (containers.length === 0) return;
+
+        const preferredNames = [
+          activeConnection.database_name?.toLowerCase(),
+          activeConnection.engine === "postgres" ? "public" : undefined,
+        ].filter((v): v is string => Boolean(v));
+
+        const sortedContainers = [...containers].sort((a, b) => {
+          const aPref = preferredNames.includes(a.name.toLowerCase()) ? 0 : 1;
+          const bPref = preferredNames.includes(b.name.toLowerCase()) ? 0 : 1;
+          return aPref - bPref;
+        });
+
+        for (const container of sortedContainers.slice(0, 3)) {
+          if (cancelled) return;
+          const childKey = `${connId}::${container.id}`;
+          if (!useWorkspaceStore.getState().schemaNodesByKey[childKey]) {
+            await useWorkspaceStore
+              .getState()
+              .loadSchemaNodes(connId, container.id)
+              .catch(() => []);
+          }
+        }
+      } catch {
+        // Silent background warmup: offline/unconfigured connections stay quiet
+      }
+    };
+
+    void warmCatalog();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTabKind, activeTabIdForWarmup, activeConnection]);
 
   const loadTableTabContent = useCallback(async () => {
     if (
@@ -459,6 +640,27 @@ export function WorkspacePane() {
             <span className="font-mono text-xs font-medium text-[var(--text-primary)]">
               {activeTab.title}
             </span>
+            {activeTab.connectionId && activeTab.objectId && (
+              <Tooltip content="Locate in Sidebar Tree">
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  aria-label="Locate table in sidebar"
+                  data-testid="table-locate-in-sidebar"
+                  onClick={() => {
+                    setSidebarVisible(true);
+                    if (activeTab.connectionId && activeTab.objectId) {
+                      void revealObjectInTree(
+                        activeTab.connectionId,
+                        activeTab.objectId,
+                      );
+                    }
+                  }}
+                >
+                  <LocateFixed className="h-3 w-3 text-[var(--accent)]" />
+                </Button>
+              </Tooltip>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -1023,13 +1225,20 @@ export function WorkspacePane() {
         (q) => q.id === activeTab.savedQueryId,
       );
       if (existing) {
+        const nextTargetTable =
+          activeTab.targetTable ??
+          inferPrimaryTableFromQuery(activeTab.query, activeTab.engine) ??
+          existing.target_table ??
+          null;
         const updated = await saveWorkspaceQuery({
           ...existing,
           connection_id: activeTab.connectionId,
+          target_table: nextTargetTable,
           body: activeTab.query,
         });
         setTabExecutionState(activeTab.id, {
           title: updated.title,
+          targetTable: updated.target_table ?? null,
           dirty: false,
         });
         pushToast({
@@ -1097,6 +1306,91 @@ export function WorkspacePane() {
                       <Lock className="h-2.5 w-2.5" />
                       Read-Only
                     </span>
+                  )}
+                  {activeConnection.engine !== "redis" && (
+                    <div className="flex items-center gap-1">
+                      <TablePicker
+                        compact
+                        connection={activeConnection}
+                        value={activeTab.targetTable}
+                        onChange={(val) => setTabTargetTable(activeTab.id, val)}
+                        placeholder="Target table..."
+                        testIdPrefix="editor-table-picker"
+                      />
+                      {activeTab.targetTable && (
+                        <>
+                          <Tooltip content="Insert SELECT template for selected table">
+                            <button
+                              type="button"
+                              aria-label="Insert query for selected table"
+                              data-testid="editor-insert-table-template"
+                              onClick={() =>
+                                updateTabQuery(
+                                  activeTab.id,
+                                  buildTemplateQueryForTable(
+                                    activeTab.targetTable!,
+                                    activeConnection.engine,
+                                    defaultEditorLimit,
+                                  ),
+                                )
+                              }
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer"
+                            >
+                              <Code2 className="h-3 w-3" />
+                            </button>
+                          </Tooltip>
+                          {(() => {
+                            const shortName = activeTab.targetTable
+                              .split(".")
+                              .pop()
+                              ?.toLowerCase();
+                            const prefix = `${activeConnection.id}::`;
+                            let matchedNode:
+                              | { id: string; name: string }
+                              | null = null;
+                            for (const [k, nodes] of Object.entries(
+                              schemaNodesByKey,
+                            )) {
+                              if (!k.startsWith(prefix)) continue;
+                              const found = nodes.find(
+                                (n) =>
+                                  (n.kind === "table" ||
+                                    n.kind === "view" ||
+                                    n.kind === "materialized_view" ||
+                                    n.kind === "collection") &&
+                                  n.name.toLowerCase() === shortName,
+                              );
+                              if (found) {
+                                matchedNode = found;
+                                break;
+                              }
+                            }
+                            if (!matchedNode) return null;
+                            return (
+                              <Tooltip content={`Open ${activeTab.targetTable}`}>
+                                <button
+                                  type="button"
+                                  aria-label={`Open table ${activeTab.targetTable}`}
+                                  data-testid="editor-open-selected-table"
+                                  onClick={() =>
+                                    openTableTab(
+                                      activeConnection,
+                                      matchedNode!.id,
+                                      matchedNode!.name,
+                                      "data",
+                                      defaultExplorerLimit,
+                                    )
+                                  }
+                                  className="inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer"
+                                >
+                                  <Table2 className="h-3 w-3" />
+                                </button>
+                              </Tooltip>
+                            );
+                          })()}
+                        </>
+                      )}
+                    </div>
                   )}
                 </>
               ) : (
@@ -1361,6 +1655,9 @@ export function WorkspacePane() {
             engine={activeTab.engine}
             catalog={sqlCatalog}
             mongoCatalog={mongoCatalog}
+            targetTable={activeTab.targetTable}
+            onLoadTableColumns={handleLoadTableColumns}
+            onLoadCollectionFields={handleLoadCollectionFields}
             onChange={(val) => updateTabQuery(activeTab.id, val)}
             onRun={(sqlText) => void runSql(sqlText)}
             onRunSelection={(sqlText) => void runSql(sqlText)}
@@ -1393,7 +1690,7 @@ export function WorkspacePane() {
           loading={activeTab.running}
           error={activeTab.lastError}
           engine={activeConnection?.engine ?? null}
-          tableName={activeTab.title}
+          tableName={activeTab.targetTable ?? activeTab.title}
           onExport={() => setExportModalOpen(true)}
           mongoStaging={
             activeConnection?.engine === "mongo" &&
@@ -1439,13 +1736,20 @@ export function WorkspacePane() {
       <SaveQueryModal
         open={saveModalOpen}
         onOpenChange={setSaveModalOpen}
+        connection={activeConnection}
         connectionId={activeTab.connectionId}
         engine={activeTab.engine}
         defaultTitle={activeTab.title}
+        defaultTargetTable={
+          activeTab.targetTable ??
+          inferPrimaryTableFromQuery(activeTab.query, activeTab.engine)
+        }
         queryBody={activeTab.query}
         onSaved={(saved) =>
           setTabExecutionState(activeTab.id, {
+            savedQueryId: saved.id,
             title: saved.title,
+            targetTable: saved.target_table ?? null,
             dirty: false,
           })
         }
@@ -1482,7 +1786,7 @@ export function WorkspacePane() {
       <ExportModal
         open={exportModalOpen}
         onOpenChange={setExportModalOpen}
-        defaultTableName={activeTab.title}
+        defaultTableName={activeTab.targetTable ?? activeTab.title}
         engine={activeConnection?.engine ?? null}
         columns={
           activeTab.lastResponse?.results[activeTab.activeResultIndex]

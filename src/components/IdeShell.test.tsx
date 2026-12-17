@@ -448,4 +448,232 @@ describe("IDE Shell interactions", () => {
       name: "Restore window",
     });
   });
+
+  it("highlights the active table node in the sidebar tree and reveals collapsed/filtered tables with Locate", async () => {
+    render(<App />);
+    await waitForHydratedIde();
+
+    const sidebar = screen.getByLabelText("Database explorer sidebar");
+    const pgRow = within(sidebar).getByTestId("sidebar-connection-conn-pg-local");
+    fireEvent.click(within(pgRow).getByLabelText("Expand local-postgres"));
+
+    const publicBtn = await within(sidebar).findByText("public");
+    fireEvent.click(publicBtn);
+
+    const ledgerBtn = await within(sidebar).findByText("ledger");
+    const ledgerButtonEl = ledgerBtn.closest("button");
+    expect(ledgerButtonEl).not.toBeNull();
+    expect(ledgerButtonEl).not.toHaveAttribute("title");
+    fireEvent.focus(ledgerButtonEl!);
+    const treeTooltip = await screen.findByRole("tooltip");
+    expect(treeTooltip).toHaveTextContent("ledger");
+    expect(treeTooltip).toHaveTextContent("1,240 rows");
+
+    fireEvent.click(ledgerBtn);
+
+    // Highlighted in the left tree when table tab is active
+    await waitFor(() => {
+      const nodeEl = sidebar.querySelector(
+        '[data-schema-node-id="conn-pg-local:schema:public:table:ledger"]',
+      );
+      expect(nodeEl).toHaveAttribute("data-active-table", "true");
+    });
+
+    // Collapse the connection and filter sidebar to something else
+    fireEvent.click(within(pgRow).getByLabelText("Expand local-postgres"));
+    expect(within(sidebar).queryByText("ledger")).not.toBeInTheDocument();
+
+    const filterInput = within(sidebar).getByTestId("sidebar-filter");
+    fireEvent.change(filterInput, { target: { value: "dev-mysql" } });
+    expect(
+      within(sidebar).queryByTestId("sidebar-connection-conn-pg-local"),
+    ).not.toBeInTheDocument();
+
+    const scrolledNodes: string[] = [];
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      const nodeId = (this as HTMLElement).dataset?.schemaNodeId;
+      if (nodeId) scrolledNodes.push(nodeId);
+    };
+
+    try {
+      const locateBtn = screen.getByTestId("table-locate-in-sidebar");
+      fireEvent.click(locateBtn);
+
+      await waitFor(() => {
+        const revealed = sidebar.querySelector(
+          '[data-schema-node-id="conn-pg-local:schema:public:table:ledger"]',
+        );
+        expect(revealed).not.toBeNull();
+        expect(revealed).toHaveAttribute("data-active-table", "true");
+      });
+
+      await waitFor(() => {
+        expect(scrolledNodes).toContain(
+          "conn-pg-local:schema:public:table:ledger",
+        );
+      });
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
+
+    // Switching to a non-table tab clears the highlight
+    fireEvent.click(screen.getByLabelText("New Query Tab"));
+    await waitFor(() => {
+      const nodeEl = sidebar.querySelector(
+        '[data-schema-node-id="conn-pg-local:schema:public:table:ledger"]',
+      );
+      expect(nodeEl).not.toHaveAttribute("data-active-table", "true");
+    });
+  });
+
+  it("indexes tables in Command Palette (Ctrl+K) and opens the selected table tab", async () => {
+    render(<App />);
+    await waitForHydratedIde();
+
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const paletteInput = await screen.findByTestId("command-palette-input");
+
+    fireEvent.change(paletteInput, { target: { value: "ledger" } });
+
+    const dialog = screen.getByRole("dialog", { name: "Command Palette" });
+    const ledgerResult = await within(dialog).findByRole("button", {
+      name: /ledger.*local-postgres/i,
+    });
+    expect(ledgerResult).toBeInTheDocument();
+
+    fireEvent.click(ledgerResult);
+
+    await waitFor(() => {
+      const activeId = useTabsStore.getState().activeTabId;
+      const activeTab = useTabsStore
+        .getState()
+        .tabs.find((t) => t.id === activeId);
+      expect(activeTab?.kind).toBe("table");
+      expect(activeTab?.title).toBe("ledger");
+    });
+  });
+
+  it("creates connection and saved-query folders with subfolders and collapses all trees from Sidebar", async () => {
+    render(<App />);
+    await waitForHydratedIde();
+
+    const sidebar = screen.getByLabelText("Database explorer sidebar");
+
+    // Create Connection Folder + nested Subfolder
+    fireEvent.click(within(sidebar).getByTestId("sidebar-new-connection-folder"));
+    const connFolderInput = await screen.findByTestId("folder-name-input");
+    fireEvent.change(connFolderInput, { target: { value: "Production" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    const prodFolderRow = await within(sidebar).findByText("Production");
+    expect(prodFolderRow).toBeInTheDocument();
+
+    const newConnSubBtn = await within(sidebar).findByLabelText(
+      "New Subfolder in Production",
+    );
+    fireEvent.click(newConnSubBtn);
+    const connSubInput = await screen.findByTestId("folder-name-input");
+    fireEvent.change(connSubInput, { target: { value: "EU-West" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await within(sidebar).findByText("EU-West")).toBeInTheDocument();
+
+    // Create Saved Query Folder + nested Subfolder
+    fireEvent.click(within(sidebar).getByTestId("sidebar-new-query-folder"));
+    const sqFolderInput = await screen.findByTestId("folder-name-input");
+    fireEvent.change(sqFolderInput, { target: { value: "Finance" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await within(sidebar).findByText("Finance")).toBeInTheDocument();
+
+    const newSqSubBtn = await within(sidebar).findByLabelText(
+      "New Subfolder in Finance",
+    );
+    fireEvent.click(newSqSubBtn);
+    const sqSubInput = await screen.findByTestId("folder-name-input");
+    fireEvent.change(sqSubInput, { target: { value: "Audits" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await within(sidebar).findByText("Audits")).toBeInTheDocument();
+
+    // Expand a connection schema tree so we can verify Collapse All collapses everything
+    const pgRow = within(sidebar).getByTestId("sidebar-connection-conn-pg-local");
+    fireEvent.click(within(pgRow).getByLabelText("Expand local-postgres"));
+    expect(await within(sidebar).findByText("public")).toBeInTheDocument();
+
+    // Collapse All Trees
+    fireEvent.click(within(sidebar).getByTestId("sidebar-collapse-all-trees"));
+
+    await waitFor(() => {
+      expect(within(sidebar).queryByText("public")).not.toBeInTheDocument();
+      expect(within(sidebar).queryByText("EU-West")).not.toBeInTheDocument();
+      expect(within(sidebar).queryByText("Audits")).not.toBeInTheDocument();
+    });
+  });
+
+  it("visually picks a target table in the editor and persists/restores target_table in Saved Queries", async () => {
+    render(<App />);
+    await waitForHydratedIde();
+
+    fireEvent.click(screen.getByLabelText("New Query Tab"));
+
+    const trigger = await screen.findByTestId("editor-table-picker-trigger");
+    fireEvent.click(trigger);
+
+    const ledgerOption = await screen.findByTestId(
+      "editor-table-picker-option-public.ledger",
+    );
+    fireEvent.click(ledgerOption);
+
+    await waitFor(() => {
+      const activeId = useTabsStore.getState().activeTabId;
+      const activeTab = useTabsStore
+        .getState()
+        .tabs.find((t) => t.id === activeId);
+      expect(activeTab?.targetTable).toBe("public.ledger");
+    });
+
+    // Save query and confirm target_table is pre-filled and stored
+    fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
+    const titleInput = await screen.findByTestId("save-query-title-input");
+    fireEvent.change(titleInput, { target: { value: "Ledger Summary" } });
+
+    const modalPickerTrigger = await screen.findByTestId(
+      "save-query-table-picker-trigger",
+    );
+    expect(modalPickerTrigger).toHaveTextContent("public.ledger");
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Query" }));
+
+    await waitFor(() => {
+      const saved = useWorkspaceStore
+        .getState()
+        .savedQueries.find((q) => q.title === "Ledger Summary");
+      expect(saved).toBeDefined();
+      expect(saved?.target_table).toBe("public.ledger");
+    });
+
+    // Close active tab and reopen from Saved Queries in Sidebar
+    const savedId = useWorkspaceStore
+      .getState()
+      .savedQueries.find((q) => q.title === "Ledger Summary")!.id;
+    const savedTabId = useTabsStore.getState().activeTabId!;
+    act(() => {
+      useTabsStore.getState().closeTab(savedTabId);
+    });
+
+    const sidebar = screen.getByLabelText("Database explorer sidebar");
+    const savedRow = within(sidebar).getByTestId(`sidebar-saved-query-${savedId}`);
+    fireEvent.click(within(savedRow).getByText("Ledger Summary"));
+
+    await waitFor(() => {
+      const reopenedId = useTabsStore.getState().activeTabId;
+      const reopenedTab = useTabsStore
+        .getState()
+        .tabs.find((t) => t.id === reopenedId);
+      expect(reopenedTab?.title).toBe("Ledger Summary");
+      expect(reopenedTab?.targetTable).toBe("public.ledger");
+    });
+  });
 });
