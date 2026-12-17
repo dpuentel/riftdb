@@ -30,6 +30,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "004_git_sync_riftql_parity",
         sql: include_str!("migrations/004_git_sync_riftql_parity.sql"),
     },
+    Migration {
+        version: 5,
+        name: "005_saved_queries_target_table",
+        sql: include_str!("migrations/005_saved_queries_target_table.sql"),
+    },
 ];
 
 pub fn run_migrations(conn: &mut Connection) -> RiftResult<()> {

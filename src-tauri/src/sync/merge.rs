@@ -430,6 +430,7 @@ mod tests {
             id: id.to_string(),
             connection_id: None,
             folder_name: None,
+            target_table: None,
             title: title.to_string(),
             engine: EngineKind::Postgres,
             body: body.to_string(),

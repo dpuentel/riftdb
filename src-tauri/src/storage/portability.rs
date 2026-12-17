@@ -67,6 +67,8 @@ pub struct ExportedSavedQuery {
     pub id: String,
     pub connection_id: Option<String>,
     pub folder_name: Option<String>,
+    #[serde(default)]
+    pub target_table: Option<String>,
     pub title: String,
     pub engine: EngineKind,
     pub body: String,
@@ -246,6 +248,7 @@ impl SqliteStore {
                 id: sq.id,
                 connection_id: sq.connection_id,
                 folder_name: sq.folder_name,
+                target_table: sq.target_table,
                 title: sq.title,
                 engine: sq.engine,
                 body: sq.body,
@@ -507,6 +510,7 @@ impl SqliteStore {
                 workspace_id: target_workspace.id.clone(),
                 connection_id: mapped_conn,
                 folder_name: sq.folder_name.clone(),
+                target_table: sq.target_table.clone(),
                 title: trimmed_title.to_string(),
                 engine: sq.engine,
                 body: sq.body.clone(),
@@ -517,15 +521,16 @@ impl SqliteStore {
             let engine_str = serialize_enum(&model.engine)?;
             tx.execute(
                 "INSERT INTO saved_queries (
-                    id, workspace_id, connection_id, folder_name, title, engine, body,
+                    id, workspace_id, connection_id, folder_name, target_table, title, engine, body,
                     sort_order, created_at, updated_at
                  )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     model.id,
                     model.workspace_id,
                     model.connection_id,
                     model.folder_name,
+                    model.target_table,
                     model.title,
                     engine_str,
                     model.body,
@@ -630,6 +635,7 @@ mod tests {
                 workspace_id: default_ws.id.clone(),
                 connection_id: Some(conn.id.clone()),
                 folder_name: Some("Reports".to_string()),
+                target_table: Some("public.ledger".to_string()),
                 title: "Daily Revenue".to_string(),
                 engine: EngineKind::Postgres,
                 body: "SELECT SUM(amount) FROM ledger;".to_string(),
@@ -708,6 +714,10 @@ mod tests {
         assert_eq!(
             new_queries[0].connection_id.as_deref(),
             Some(imported_conn.id.as_str())
+        );
+        assert_eq!(
+            new_queries[0].target_table.as_deref(),
+            Some("public.ledger")
         );
 
         // Original workspace data remains completely intact

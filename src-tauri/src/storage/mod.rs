@@ -590,7 +590,7 @@ impl SqliteStore {
         let conn = self.lock_conn()?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, workspace_id, connection_id, folder_name, title, engine, body,
+                "SELECT id, workspace_id, connection_id, folder_name, target_table, title, engine, body,
                         sort_order, created_at, updated_at
                  FROM saved_queries
                  WHERE workspace_id = ?1
@@ -599,13 +599,13 @@ impl SqliteStore {
             .map_err(map_db_err)?;
         let rows = stmt
             .query_map([workspace_id], |row| {
-                let engine_str: String = row.get(5)?;
+                let engine_str: String = row.get(6)?;
                 let engine: EngineKind = serde_json::from_value(serde_json::Value::String(
                     engine_str,
                 ))
                 .map_err(|e| {
                     rusqlite::Error::FromSqlConversionFailure(
-                        5,
+                        6,
                         rusqlite::types::Type::Text,
                         Box::new(e),
                     )
@@ -615,12 +615,13 @@ impl SqliteStore {
                     workspace_id: row.get(1)?,
                     connection_id: row.get(2)?,
                     folder_name: row.get(3)?,
-                    title: row.get(4)?,
+                    target_table: row.get(4)?,
+                    title: row.get(5)?,
                     engine,
-                    body: row.get(6)?,
-                    sort_order: row.get(7)?,
-                    created_at: row.get(8)?,
-                    updated_at: row.get(9)?,
+                    body: row.get(7)?,
+                    sort_order: row.get(8)?,
+                    created_at: row.get(9)?,
+                    updated_at: row.get(10)?,
                 })
             })
             .map_err(map_db_err)?;
@@ -643,19 +644,32 @@ impl SqliteStore {
             saved.created_at = now.clone();
         }
         saved.title = trimmed_title.to_string();
+        saved.folder_name = saved
+            .folder_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        saved.target_table = saved
+            .target_table
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         saved.updated_at = now;
 
         let engine_str = serialize_enum(&saved.engine)?;
         let conn = self.lock_conn()?;
         conn.execute(
             "INSERT INTO saved_queries (
-                id, workspace_id, connection_id, folder_name, title, engine, body,
+                id, workspace_id, connection_id, folder_name, target_table, title, engine, body,
                 sort_order, created_at, updated_at
              )
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(id) DO UPDATE SET
                 connection_id = excluded.connection_id,
                 folder_name = excluded.folder_name,
+                target_table = excluded.target_table,
                 title = excluded.title,
                 engine = excluded.engine,
                 body = excluded.body,
@@ -666,6 +680,7 @@ impl SqliteStore {
                 saved.workspace_id,
                 saved.connection_id,
                 saved.folder_name,
+                saved.target_table,
                 saved.title,
                 engine_str,
                 saved.body,
@@ -1317,14 +1332,15 @@ impl SqliteStore {
 
             tx.execute(
                 "INSERT INTO saved_queries (
-                    id, workspace_id, connection_id, folder_name, title, engine, body,
+                    id, workspace_id, connection_id, folder_name, target_table, title, engine, body,
                     sort_order, created_at, updated_at
                  )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT(id) DO UPDATE SET
                     workspace_id = excluded.workspace_id,
                     connection_id = excluded.connection_id,
                     folder_name = excluded.folder_name,
+                    target_table = excluded.target_table,
                     title = excluded.title,
                     engine = excluded.engine,
                     body = excluded.body,
@@ -1335,6 +1351,7 @@ impl SqliteStore {
                     workspace_id,
                     conn_id,
                     sq.folder_name,
+                    sq.target_table,
                     trimmed_title,
                     engine_str,
                     sq.body,
@@ -1602,6 +1619,7 @@ mod tests {
                 workspace_id: ws.id.clone(),
                 connection_id: None,
                 folder_name: Some("Audit".to_string()),
+                target_table: Some("public.users".to_string()),
                 title: "Active Users".to_string(),
                 engine: EngineKind::Postgres,
                 body: "SELECT * FROM users WHERE active = true;".to_string(),
@@ -1610,7 +1628,9 @@ mod tests {
                 updated_at: String::new(),
             })
             .expect("save query");
-        assert_eq!(store.list_saved_queries(&ws.id).expect("list").len(), 1);
+        let saved_list = store.list_saved_queries(&ws.id).expect("list");
+        assert_eq!(saved_list.len(), 1);
+        assert_eq!(saved_list[0].target_table.as_deref(), Some("public.users"));
         store.delete_saved_query(&sq.id).expect("delete query");
         assert!(store.list_saved_queries(&ws.id).expect("list").is_empty());
 
@@ -1698,6 +1718,7 @@ mod tests {
                 workspace_id: ws.id.clone(),
                 connection_id: Some(conn_a.id.clone()),
                 folder_name: None,
+                target_table: None,
                 title: "Second Query".to_string(),
                 engine: EngineKind::Postgres,
                 body: "SELECT 2;".to_string(),
@@ -1712,6 +1733,7 @@ mod tests {
                 workspace_id: ws.id.clone(),
                 connection_id: Some(conn_a.id.clone()),
                 folder_name: None,
+                target_table: None,
                 title: "First Query".to_string(),
                 engine: EngineKind::Postgres,
                 body: "SELECT 1;".to_string(),

@@ -25,6 +25,8 @@ pub struct SavedQuery {
     pub workspace_id: String,
     pub connection_id: Option<String>,
     pub folder_name: Option<String>,
+    #[serde(default)]
+    pub target_table: Option<String>,
     pub title: String,
     pub engine: EngineKind,
     pub body: String,
