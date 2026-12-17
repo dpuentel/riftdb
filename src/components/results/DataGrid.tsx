@@ -34,6 +34,7 @@ import {
   type MouseEvent,
   type WheelEvent,
 } from "react";
+import { Tooltip, TooltipProvider } from "@/components/ui/Tooltip";
 import {
   cellToPlainJsValue,
   decodeCellValue,
@@ -809,91 +810,108 @@ export function DataGrid({
             {tableName} query results ({result.rows.length} rows)
           </caption>
 
-          <thead className="sticky top-0 z-10 block bg-[var(--bg-base)]">
-            <tr
-              style={{ width: `${totalTableWidth}px` }}
-              className="flex border-b border-[var(--border-subtle)] text-left text-[var(--text-secondary)]"
-            >
-              <th
-                scope="col"
-                style={{ width: `${ROW_GUTTER_WIDTH}px` }}
-                className="flex h-8 shrink-0 items-center justify-end border-r border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-[0.6875rem] font-medium text-[var(--text-muted)] select-none"
+          <TooltipProvider delayDuration={250}>
+            <thead className="sticky top-0 z-10 block bg-[var(--bg-base)]">
+              <tr
+                style={{ width: `${totalTableWidth}px` }}
+                className="flex border-b border-[var(--border-subtle)] text-left text-[var(--text-secondary)]"
               >
-                #
-              </th>
-
-              {leftPadding > 0 && (
                 <th
-                  aria-hidden="true"
-                  style={{ width: `${leftPadding}px` }}
-                  className="shrink-0"
-                />
-              )}
+                  scope="col"
+                  style={{ width: `${ROW_GUTTER_WIDTH}px` }}
+                  className="flex h-8 shrink-0 items-center justify-end border-r border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-[0.6875rem] font-medium text-[var(--text-muted)] select-none"
+                >
+                  #
+                </th>
 
-              {virtualCols.map((vCol) => {
-                const header = leafHeaders[vCol.index];
-                const colMeta = result.columns[vCol.index];
-                if (!header || !colMeta) return null;
-
-                const isSorted = sortColumn === colMeta.name;
-                const ariaSort = isSorted
-                  ? sortDirection === "desc"
-                    ? "descending"
-                    : "ascending"
-                  : undefined;
-
-                return (
+                {leftPadding > 0 && (
                   <th
-                    key={header.id}
-                    scope="col"
-                    aria-sort={ariaSort}
-                    style={{ width: `${vCol.size}px` }}
-                    className={`relative flex h-8 shrink-0 items-center border-r border-[var(--border-subtle)] bg-[var(--bg-base)] font-medium ${
-                      onSort ? "p-0" : "px-2"
-                    }`}
-                  >
-                    {onSort ? (
-                      <button
-                        type="button"
-                        aria-description="Sortable"
-                        onClick={() => onSort(colMeta.name)}
-                        className="flex h-full min-w-0 flex-1 items-center justify-between gap-1.5 px-2 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)] cursor-pointer"
-                      >
-                        <span className="flex min-w-0 items-center gap-1.5">
-                          <span className="truncate">{colMeta.name}</span>
-                          <span className="shrink-0 text-[0.625rem] font-normal text-[var(--text-muted)]">
-                            {colMeta.data_type}
-                          </span>
-                        </span>
-                        {isSorted ? (
-                          sortDirection === "desc" ? (
-                            <ArrowDown
-                              aria-hidden="true"
-                              className="h-3 w-3 shrink-0 text-[var(--accent)]"
-                            />
-                          ) : (
-                            <ArrowUp
-                              aria-hidden="true"
-                              className="h-3 w-3 shrink-0 text-[var(--accent)]"
-                            />
-                          )
-                        ) : (
-                          <ArrowUpDown
-                            aria-hidden="true"
-                            className="h-3 w-3 shrink-0 text-[var(--text-muted)] opacity-50"
-                          />
-                        )}
-                      </button>
-                    ) : (
-                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                        <span className="truncate text-[var(--text-primary)]">
-                          {colMeta.name}
-                        </span>
-                        <span className="shrink-0 text-[0.625rem] font-normal text-[var(--text-muted)]">
+                    aria-hidden="true"
+                    style={{ width: `${leftPadding}px` }}
+                    className="shrink-0"
+                  />
+                )}
+
+                {virtualCols.map((vCol) => {
+                  const header = leafHeaders[vCol.index];
+                  const colMeta = result.columns[vCol.index];
+                  if (!header || !colMeta) return null;
+
+                  const isSorted = sortColumn === colMeta.name;
+                  const ariaSort = isSorted
+                    ? sortDirection === "desc"
+                      ? "descending"
+                      : "ascending"
+                    : undefined;
+                  const headerTooltip = (
+                    <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono">
+                      <span className="break-all font-medium text-[var(--text-primary)]">
+                        {colMeta.name}
+                      </span>
+                      {colMeta.data_type && (
+                        <span className="text-[0.6875rem] text-[var(--text-muted)]">
                           {colMeta.data_type}
                         </span>
-                      </div>
-                    )}
+                      )}
+                    </span>
+                  );
+
+                  return (
+                    <th
+                      key={header.id}
+                      scope="col"
+                      aria-sort={ariaSort}
+                      style={{ width: `${vCol.size}px` }}
+                      className={`relative flex h-8 shrink-0 items-center border-r border-[var(--border-subtle)] bg-[var(--bg-base)] font-medium ${
+                        onSort ? "p-0" : "px-2"
+                      }`}
+                    >
+                      {onSort ? (
+                        <Tooltip content={headerTooltip} side="bottom">
+                          <button
+                            type="button"
+                            aria-description="Sortable"
+                            onClick={() => onSort(colMeta.name)}
+                            className="flex h-full min-w-0 flex-1 items-center justify-between gap-1.5 px-2 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)] cursor-pointer"
+                          >
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <span className="truncate">{colMeta.name}</span>
+                              <span className="shrink-0 text-[0.625rem] font-normal text-[var(--text-muted)]">
+                                {colMeta.data_type}
+                              </span>
+                            </span>
+                            {isSorted ? (
+                              sortDirection === "desc" ? (
+                                <ArrowDown
+                                  aria-hidden="true"
+                                  className="h-3 w-3 shrink-0 text-[var(--accent)]"
+                                />
+                              ) : (
+                                <ArrowUp
+                                  aria-hidden="true"
+                                  className="h-3 w-3 shrink-0 text-[var(--accent)]"
+                                />
+                              )
+                            ) : (
+                              <ArrowUpDown
+                                aria-hidden="true"
+                                className="h-3 w-3 shrink-0 text-[var(--text-muted)] opacity-50"
+                              />
+                            )}
+                          </button>
+                        </Tooltip>
+                      ) : (
+                        <Tooltip content={headerTooltip} side="bottom">
+                          <div className="flex h-full min-w-0 flex-1 items-center gap-1.5">
+                            <span className="truncate text-[var(--text-primary)]">
+                              {colMeta.name}
+                            </span>
+                            <span className="shrink-0 text-[0.625rem] font-normal text-[var(--text-muted)]">
+                              {colMeta.data_type}
+                            </span>
+                          </div>
+                        </Tooltip>
+                      )}
 
                     {onSetColumnDecoder && (() => {
                       const activeAssignment = columnDecoders?.[colMeta.name];
@@ -1022,6 +1040,7 @@ export function DataGrid({
               )}
             </tr>
           </thead>
+          </TooltipProvider>
 
           {/* Staged new insert rows */}
           {staging && stagedLookups.inserts.length > 0 && (

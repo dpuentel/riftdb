@@ -378,4 +378,51 @@ describe("DataGrid, ResultsPane, CellInspector & StructureView", () => {
     fireEvent.wheel(scroller, { deltaY: 120, deltaX: 0, shiftKey: true });
     expect(scroller.scrollLeft).toBe(120);
   });
+
+  it("shows a Radix tooltip with the full column name and type on hover for sortable and non-sortable headers", async () => {
+    const longColName = "very_long_organization_billing_account_identifier";
+    const result: QueryResult = {
+      statement_index: 0,
+      columns: [
+        {
+          name: longColName,
+          data_type: "varchar(255)",
+          nullable: false,
+          is_primary_key: true,
+          is_foreign_key: false,
+          default_value: null,
+        },
+      ],
+      rows: [[{ kind: "string", value: "acct_123" }]],
+      affected_rows: null,
+      duration_ms: 4,
+      truncated: false,
+      notices: [],
+    };
+
+    const { unmount } = render(<DataGrid result={result} onSort={vi.fn()} />);
+    const sortableHeader = screen.getByRole("columnheader", {
+      name: new RegExp(longColName),
+    });
+    expect(sortableHeader).not.toHaveAttribute("title");
+    const sortBtn = within(sortableHeader).getByRole("button");
+    expect(sortBtn).not.toHaveAttribute("title");
+
+    fireEvent.pointerMove(sortBtn, { pointerType: "mouse" });
+    const sortableTooltip = await screen.findByRole("tooltip");
+    expect(sortableTooltip).toHaveTextContent(longColName);
+    expect(sortableTooltip).toHaveTextContent("varchar(255)");
+    unmount();
+
+    render(<DataGrid result={result} />);
+    const plainHeader = screen.getByRole("columnheader", {
+      name: new RegExp(longColName),
+    });
+    expect(plainHeader).not.toHaveAttribute("title");
+    const labelText = within(plainHeader).getByText(longColName);
+    fireEvent.pointerMove(labelText, { pointerType: "mouse" });
+    const plainTooltip = await screen.findByRole("tooltip");
+    expect(plainTooltip).toHaveTextContent(longColName);
+    expect(plainTooltip).toHaveTextContent("varchar(255)");
+  });
 });
