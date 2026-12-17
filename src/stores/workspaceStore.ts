@@ -79,6 +79,10 @@ interface WorkspaceState {
     parent_id?: string | null;
   }) => Promise<ConnectionFolder>;
   removeWorkspaceFolder: (folderId: string) => Promise<void>;
+  moveWorkspaceFolder: (
+    folderId: string,
+    parentId: string | null,
+  ) => Promise<void>;
   moveConnectionToFolder: (
     connectionId: string,
     folderId: string | null,
@@ -423,6 +427,39 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }));
   },
 
+  moveWorkspaceFolder: async (folderId, parentId) => {
+    const folders = get().folders;
+    const folder = folders.find((f) => f.id === folderId);
+    if (!folder || folder.parent_id === parentId) return;
+
+    if (parentId) {
+      if (parentId === folderId) return;
+      const byId = new Map(folders.map((f) => [f.id, f]));
+      let curr: ConnectionFolder | undefined = byId.get(parentId);
+      const seen = new Set<string>();
+      while (curr && !seen.has(curr.id)) {
+        if (curr.id === folderId) return;
+        seen.add(curr.id);
+        curr = curr.parent_id ? byId.get(curr.parent_id) : undefined;
+      }
+    }
+
+    const saved = await saveFolder({
+      ...folder,
+      parent_id: parentId,
+    });
+    set((state) => {
+      const nextExpanded = { ...state.expandedNodeKeys };
+      if (parentId) {
+        nextExpanded[`folder:conn:${parentId}`] = true;
+      }
+      return {
+        folders: state.folders.map((f) => (f.id === saved.id ? saved : f)),
+        expandedNodeKeys: nextExpanded,
+      };
+    });
+  },
+
   moveConnectionToFolder: async (connectionId, folderId) => {
     const conn = get().connections.find((c) => c.id === connectionId);
     if (!conn || conn.folder_id === folderId) return;
@@ -486,8 +523,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         nextSet.add(prefix);
       }
     }
+    const nextExpanded = { ...get().expandedNodeKeys };
     for (const prefix of expandFolderPrefixes(normNew)) {
       nextSet.add(prefix);
+      nextExpanded[`folder:sq:${prefix}`] = true;
     }
     const nextList = Array.from(nextSet).sort((a, b) => a.localeCompare(b));
     const nextMap = {
@@ -497,6 +536,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({
       savedQueryFolders: nextList,
       savedQueryFoldersByWorkspace: nextMap,
+      expandedNodeKeys: nextExpanded,
     });
     await setPreference(SAVED_QUERY_FOLDERS_PREF_KEY, nextMap);
 

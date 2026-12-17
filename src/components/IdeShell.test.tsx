@@ -676,4 +676,204 @@ describe("IDE Shell interactions", () => {
       expect(reopenedTab?.targetTable).toBe("public.ledger");
     });
   });
+
+  it("supports pointer drag-and-drop to reorder connections/queries and move items or folders between folders and root", async () => {
+    render(<App />);
+    await waitForHydratedIde();
+
+    const sidebar = screen.getByLabelText("Database explorer sidebar");
+
+    // Seed folders and an extra saved query
+    let prodFolderId = "";
+    let euFolderId = "";
+    let rootQueryId = "";
+    await act(async () => {
+      const prod = await useWorkspaceStore
+        .getState()
+        .saveWorkspaceFolder({ name: "Production", parent_id: null });
+      const eu = await useWorkspaceStore
+        .getState()
+        .saveWorkspaceFolder({ name: "EU-West", parent_id: null });
+      prodFolderId = prod.id;
+      euFolderId = eu.id;
+      await useWorkspaceStore.getState().createSavedQueryFolder("Finance");
+      const q2 = await useWorkspaceStore.getState().saveWorkspaceQuery({
+        id: "",
+        workspace_id: "ws-default",
+        connection_id: "conn-pg-local",
+        folder_name: null,
+        target_table: "public.ledger",
+        title: "Root Billing Query",
+        engine: "postgres",
+        body: "SELECT 100;",
+        created_at: "",
+        updated_at: "",
+      });
+      rootQueryId = q2.id;
+    });
+
+    const assignDropRects = () => {
+      const dropEls = Array.from(
+        sidebar.querySelectorAll<HTMLElement>("[data-drop-kind]"),
+      );
+      dropEls.forEach((el, idx) => {
+        const top = idx * 30;
+        el.getBoundingClientRect = () =>
+          ({
+            left: 0,
+            right: 260,
+            top,
+            bottom: top + 28,
+            width: 260,
+            height: 28,
+            x: 0,
+            y: top,
+            toJSON: () => ({}),
+          }) as DOMRect;
+      });
+    };
+
+    const pointerDrag = (
+      sourceEl: HTMLElement,
+      targetEl: HTMLElement,
+      position: "before" | "center" | "after" = "center",
+    ) => {
+      assignDropRects();
+      const sRect = sourceEl.getBoundingClientRect();
+      const tRect = targetEl.getBoundingClientRect();
+      const targetY =
+        position === "before"
+          ? tRect.top + 4
+          : position === "after"
+            ? tRect.bottom - 4
+            : tRect.top + 14;
+
+      fireEvent.pointerDown(sourceEl, {
+        button: 0,
+        clientX: 40,
+        clientY: sRect.top + 14,
+      });
+      fireEvent.pointerMove(window, {
+        clientX: 40,
+        clientY: sRect.top + 22,
+      });
+      fireEvent.pointerMove(window, {
+        clientX: 40,
+        clientY: targetY,
+      });
+      fireEvent.pointerUp(window, {
+        button: 0,
+        clientX: 40,
+        clientY: targetY,
+      });
+    };
+
+    // 1. Pointer reorder: move conn-my-dev BEFORE conn-pg-local
+    const myDropEl = sidebar.querySelector<HTMLElement>(
+      '[data-drop-kind="conn-item"][data-drop-id="conn-my-dev"]',
+    )!;
+    const pgDropEl = sidebar.querySelector<HTMLElement>(
+      '[data-drop-kind="conn-item"][data-drop-id="conn-pg-local"]',
+    )!;
+    pointerDrag(myDropEl, pgDropEl, "before");
+
+    await waitFor(() => {
+      expect(useWorkspaceStore.getState().connections[0]!.id).toBe("conn-my-dev");
+    });
+
+    // 2. Pointer move connection into Connection Folder ("Production"), then back to root
+    const prodFolderDrop = sidebar.querySelector<HTMLElement>(
+      `[data-drop-kind="conn-folder"][data-drop-id="${prodFolderId}"]`,
+    )!;
+    const myDropAfterReorder = sidebar.querySelector<HTMLElement>(
+      '[data-drop-kind="conn-item"][data-drop-id="conn-my-dev"]',
+    )!;
+    pointerDrag(myDropAfterReorder, prodFolderDrop, "center");
+
+    await waitFor(() => {
+      const moved = useWorkspaceStore
+        .getState()
+        .connections.find((c) => c.id === "conn-my-dev");
+      expect(moved?.folder_id).toBe(prodFolderId);
+    });
+
+    const connRootDrop = sidebar.querySelector<HTMLElement>(
+      '[data-drop-kind="conn-root"]',
+    )!;
+    const myInsideFolder = sidebar.querySelector<HTMLElement>(
+      '[data-drop-kind="conn-item"][data-drop-id="conn-my-dev"]',
+    )!;
+    pointerDrag(myInsideFolder, connRootDrop, "center");
+
+    await waitFor(() => {
+      const movedBack = useWorkspaceStore
+        .getState()
+        .connections.find((c) => c.id === "conn-my-dev");
+      expect(movedBack?.folder_id).toBeNull();
+    });
+
+    // 3. Pointer nest EU-West folder inside Production folder
+    const euFolderDrop = sidebar.querySelector<HTMLElement>(
+      `[data-drop-kind="conn-folder"][data-drop-id="${euFolderId}"]`,
+    )!;
+    const prodFolderDrop2 = sidebar.querySelector<HTMLElement>(
+      `[data-drop-kind="conn-folder"][data-drop-id="${prodFolderId}"]`,
+    )!;
+    pointerDrag(euFolderDrop, prodFolderDrop2, "center");
+
+    await waitFor(() => {
+      const nestedFolder = useWorkspaceStore
+        .getState()
+        .folders.find((f) => f.id === euFolderId);
+      expect(nestedFolder?.parent_id).toBe(prodFolderId);
+    });
+
+    // 4. Pointer move Saved Query into "Finance" folder, drag sq-1 onto it (inherits folder + reorders), then move sq-1 back to root
+    const rootQueryEl = sidebar.querySelector<HTMLElement>(
+      `[data-drop-kind="query-item"][data-drop-id="${rootQueryId}"]`,
+    )!;
+    const financeFolderEl = sidebar.querySelector<HTMLElement>(
+      '[data-drop-kind="query-folder"][data-drop-id="Finance"]',
+    )!;
+    pointerDrag(rootQueryEl, financeFolderEl, "center");
+
+    await waitFor(() => {
+      const movedQuery = useWorkspaceStore
+        .getState()
+        .savedQueries.find((q) => q.id === rootQueryId);
+      expect(movedQuery?.folder_name).toBe("Finance");
+    });
+
+    const sq1El = sidebar.querySelector<HTMLElement>(
+      '[data-drop-kind="query-item"][data-drop-id="sq-1"]',
+    )!;
+    const rootQueryInFinanceEl = sidebar.querySelector<HTMLElement>(
+      `[data-drop-kind="query-item"][data-drop-id="${rootQueryId}"]`,
+    )!;
+    pointerDrag(sq1El, rootQueryInFinanceEl, "before");
+
+    await waitFor(() => {
+      const queries = useWorkspaceStore.getState().savedQueries;
+      const movedSq1 = queries.find((q) => q.id === "sq-1");
+      expect(movedSq1?.folder_name).toBe("Finance");
+      expect(queries.findIndex((q) => q.id === "sq-1")).toBeLessThan(
+        queries.findIndex((q) => q.id === rootQueryId),
+      );
+    });
+
+    const queryRootDrop = sidebar.querySelector<HTMLElement>(
+      '[data-drop-kind="query-root"]',
+    )!;
+    const sq1InFinance = sidebar.querySelector<HTMLElement>(
+      '[data-drop-kind="query-item"][data-drop-id="sq-1"]',
+    )!;
+    pointerDrag(sq1InFinance, queryRootDrop, "center");
+
+    await waitFor(() => {
+      const movedSq1Root = useWorkspaceStore
+        .getState()
+        .savedQueries.find((q) => q.id === "sq-1");
+      expect(movedSq1Root?.folder_name).toBeNull();
+    });
+  });
 });

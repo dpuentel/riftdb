@@ -11,6 +11,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  GripVertical,
   Key,
   Layers,
   LocateFixed,
@@ -122,6 +123,218 @@ function buildSavedQueryFolderTree(
       }));
 
   return { tree: toImmutable(rootChildren), rootQueries };
+}
+
+type SidebarDragKind = "conn" | "conn-folder" | "query" | "query-folder";
+
+interface ActiveSidebarDrag {
+  kind: SidebarDragKind;
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+}
+
+type SidebarDropTarget =
+  | {
+      kind: "conn-item";
+      id: string;
+      folderId: string | null;
+      position: "before" | "after";
+    }
+  | { kind: "conn-folder"; id: string; label: string }
+  | { kind: "conn-root" }
+  | {
+      kind: "query-item";
+      id: string;
+      folderPath: string | null;
+      position: "before" | "after";
+    }
+  | { kind: "query-folder"; path: string; label: string }
+  | { kind: "query-root" };
+
+function insertIdRelative(
+  ids: string[],
+  sourceId: string,
+  targetId: string,
+  position: "before" | "after",
+): string[] | null {
+  if (sourceId === targetId) return null;
+  const fromIdx = ids.indexOf(sourceId);
+  if (fromIdx < 0 || !ids.includes(targetId)) return null;
+  const next = ids.filter((id) => id !== sourceId);
+  const targetIdx = next.indexOf(targetId);
+  if (targetIdx < 0) return null;
+  const insertIdx = position === "after" ? targetIdx + 1 : targetIdx;
+  next.splice(insertIdx, 0, sourceId);
+  if (next.every((id, idx) => id === ids[idx])) {
+    return null;
+  }
+  return next;
+}
+
+function isConnFolderDescendant(
+  folders: ConnectionFolder[],
+  ancestorId: string,
+  candidateId: string,
+): boolean {
+  if (ancestorId === candidateId) return true;
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  let curr = byId.get(candidateId);
+  const seen = new Set<string>();
+  while (curr && !seen.has(curr.id)) {
+    if (curr.parent_id === ancestorId) return true;
+    seen.add(curr.id);
+    curr = curr.parent_id ? byId.get(curr.parent_id) : undefined;
+  }
+  return false;
+}
+
+function isQueryFolderDescendant(
+  ancestorPath: string,
+  candidatePath: string,
+): boolean {
+  return (
+    candidatePath === ancestorPath ||
+    candidatePath.startsWith(`${ancestorPath}/`)
+  );
+}
+
+function findDropElementAt(
+  container: HTMLElement | null,
+  clientX: number,
+  clientY: number,
+): HTMLElement | null {
+  if (typeof document.elementFromPoint === "function") {
+    const hit = document.elementFromPoint(clientX, clientY);
+    const matched = hit?.closest<HTMLElement>("[data-drop-kind]");
+    if (matched && (!container || container.contains(matched))) {
+      return matched;
+    }
+  }
+  if (!container) return null;
+  const candidates = Array.from(
+    container.querySelectorAll<HTMLElement>("[data-drop-kind]"),
+  );
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    const el = candidates[i]!;
+    const rect = el.getBoundingClientRect();
+    if (
+      rect.width > 0 &&
+      rect.height > 0 &&
+      clientX >= rect.left &&
+      clientX <= rect.right &&
+      clientY >= rect.top &&
+      clientY <= rect.bottom
+    ) {
+      return el;
+    }
+  }
+  return null;
+}
+
+function resolveDropTargetFromElement(
+  dragKind: SidebarDragKind,
+  dragId: string,
+  el: HTMLElement | null,
+  clientY: number,
+  folders: ConnectionFolder[],
+): SidebarDropTarget | null {
+  if (!el) return null;
+  const dropKind = el.dataset.dropKind;
+  const dropId = el.dataset.dropId ?? "";
+  const dropLabel = el.dataset.dropLabel ?? dropId;
+
+  if (dragKind === "conn") {
+    if (dropKind === "conn-item" && dropId && dropId !== dragId) {
+      const rect = el.getBoundingClientRect();
+      const position: "before" | "after" =
+        rect.height > 0 && clientY >= rect.top + rect.height / 2
+          ? "after"
+          : "before";
+      return {
+        kind: "conn-item",
+        id: dropId,
+        folderId: el.dataset.dropFolder || null,
+        position,
+      };
+    }
+    if (dropKind === "conn-folder" && dropId) {
+      return { kind: "conn-folder", id: dropId, label: dropLabel };
+    }
+    if (dropKind === "conn-root") {
+      return { kind: "conn-root" };
+    }
+    return null;
+  }
+
+  if (dragKind === "conn-folder") {
+    if (
+      dropKind === "conn-folder" &&
+      dropId &&
+      !isConnFolderDescendant(folders, dragId, dropId)
+    ) {
+      return { kind: "conn-folder", id: dropId, label: dropLabel };
+    }
+    if (dropKind === "conn-root") {
+      return { kind: "conn-root" };
+    }
+    return null;
+  }
+
+  if (dragKind === "query") {
+    if (dropKind === "query-item" && dropId && dropId !== dragId) {
+      const rect = el.getBoundingClientRect();
+      const position: "before" | "after" =
+        rect.height > 0 && clientY >= rect.top + rect.height / 2
+          ? "after"
+          : "before";
+      return {
+        kind: "query-item",
+        id: dropId,
+        folderPath: el.dataset.dropFolder || null,
+        position,
+      };
+    }
+    if (dropKind === "query-folder" && dropId) {
+      return { kind: "query-folder", path: dropId, label: dropLabel };
+    }
+    if (dropKind === "query-root") {
+      return { kind: "query-root" };
+    }
+    return null;
+  }
+
+  if (dragKind === "query-folder") {
+    if (
+      dropKind === "query-folder" &&
+      dropId &&
+      !isQueryFolderDescendant(dragId, dropId)
+    ) {
+      return { kind: "query-folder", path: dropId, label: dropLabel };
+    }
+    if (dropKind === "query-root") {
+      return { kind: "query-root" };
+    }
+    return null;
+  }
+
+  return null;
+}
+
+function formatDropDestination(target: SidebarDropTarget | null): string | null {
+  if (!target) return null;
+  switch (target.kind) {
+    case "conn-folder":
+    case "query-folder":
+      return `→ ${target.label}`;
+    case "conn-root":
+    case "query-root":
+      return "→ Root";
+    case "conn-item":
+    case "query-item":
+      return target.position === "before" ? "↑ Reorder" : "↓ Reorder";
+  }
 }
 
 function SchemaNodeIcon({ kind }: { kind: SchemaNode["kind"] }) {
@@ -359,6 +572,7 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
   const moveConnectionToFolder = useWorkspaceStore(
     (s) => s.moveConnectionToFolder,
   );
+  const moveWorkspaceFolder = useWorkspaceStore((s) => s.moveWorkspaceFolder);
   const createSavedQueryFolder = useWorkspaceStore(
     (s) => s.createSavedQueryFolder,
   );
@@ -401,7 +615,13 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
   const pushToast = useToastStore((s) => s.pushToast);
 
   const [dragConnId, setDragConnId] = useState<string | null>(null);
+  const [dragConnFolderId, setDragConnFolderId] = useState<string | null>(null);
   const [dragQueryId, setDragQueryId] = useState<string | null>(null);
+  const [dragQueryFolderPath, setDragQueryFolderPath] = useState<string | null>(
+    null,
+  );
+  const [activeDrag, setActiveDrag] = useState<ActiveSidebarDrag | null>(null);
+  const [dropTarget, setDropTarget] = useState<SidebarDropTarget | null>(null);
   const [folderModal, setFolderModal] = useState<
     | { kind: "create-conn"; parentId: string | null; parentLabel?: string }
     | { kind: "rename-conn"; folder: ConnectionFolder }
@@ -414,6 +634,14 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
   const widthRef = useRef(sidebarWidth);
   widthRef.current = sidebarWidth;
   const treeScrollRef = useRef<HTMLDivElement>(null);
+  const suppressClickUntilRef = useRef(0);
+  const pointerCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      pointerCleanupRef.current?.();
+    };
+  }, []);
 
   const activeTableTarget =
     activeTab &&
@@ -576,6 +804,186 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
     return next;
   };
 
+  const commitSidebarDrop = async (
+    drag: { kind: SidebarDragKind; id: string },
+    target: SidebarDropTarget | null,
+  ) => {
+    if (!target) return;
+    const state = useWorkspaceStore.getState();
+
+    if (drag.kind === "conn") {
+      if (target.kind === "conn-item") {
+        const sourceConn = state.connections.find((c) => c.id === drag.id);
+        if (sourceConn && (sourceConn.folder_id ?? null) !== target.folderId) {
+          await moveConnectionToFolder(drag.id, target.folderId);
+        }
+        const nextOrder = insertIdRelative(
+          useWorkspaceStore.getState().connections.map((c) => c.id),
+          drag.id,
+          target.id,
+          target.position,
+        );
+        if (nextOrder) {
+          await reorderWorkspaceConnections(nextOrder);
+        }
+      } else if (target.kind === "conn-folder") {
+        await moveConnectionToFolder(drag.id, target.id);
+      } else if (target.kind === "conn-root") {
+        await moveConnectionToFolder(drag.id, null);
+      }
+      return;
+    }
+
+    if (drag.kind === "conn-folder") {
+      if (target.kind === "conn-folder") {
+        if (!isConnFolderDescendant(state.folders, drag.id, target.id)) {
+          await moveWorkspaceFolder(drag.id, target.id);
+        }
+      } else if (target.kind === "conn-root") {
+        await moveWorkspaceFolder(drag.id, null);
+      }
+      return;
+    }
+
+    if (drag.kind === "query") {
+      if (target.kind === "query-item") {
+        const sourceQuery = state.savedQueries.find((q) => q.id === drag.id);
+        const sourceFolder = sourceQuery?.folder_name
+          ? normalizeFolderPath(sourceQuery.folder_name) || null
+          : null;
+        if (sourceQuery && sourceFolder !== target.folderPath) {
+          await moveSavedQueryToFolder(drag.id, target.folderPath);
+        }
+        const nextOrder = insertIdRelative(
+          useWorkspaceStore.getState().savedQueries.map((q) => q.id),
+          drag.id,
+          target.id,
+          target.position,
+        );
+        if (nextOrder) {
+          await reorderWorkspaceQueries(nextOrder);
+        }
+      } else if (target.kind === "query-folder") {
+        await moveSavedQueryToFolder(drag.id, target.path);
+      } else if (target.kind === "query-root") {
+        await moveSavedQueryToFolder(drag.id, null);
+      }
+      return;
+    }
+
+    if (drag.kind === "query-folder") {
+      const leafName = drag.id.split("/").pop() ?? drag.id;
+      if (target.kind === "query-folder") {
+        if (!isQueryFolderDescendant(drag.id, target.path)) {
+          await renameSavedQueryFolder(drag.id, `${target.path}/${leafName}`);
+        }
+      } else if (target.kind === "query-root" && drag.id.includes("/")) {
+        await renameSavedQueryFolder(drag.id, leafName);
+      }
+    }
+  };
+
+  const startPointerDrag = (
+    e: React.PointerEvent<HTMLElement>,
+    kind: SidebarDragKind,
+    id: string,
+    label: string,
+  ) => {
+    if (queryFilter || e.button !== 0) return;
+    if ((e.target as HTMLElement | null)?.closest("[data-no-drag='true']")) {
+      return;
+    }
+
+    pointerCleanupRef.current?.();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let activated = false;
+    let currentTarget: SidebarDropTarget | null = null;
+    const prevUserSelect = document.body.style.userSelect;
+
+    const finish = (commit: boolean) => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKeyDown);
+      pointerCleanupRef.current = null;
+      document.body.style.userSelect = prevUserSelect;
+
+      if (activated) {
+        suppressClickUntilRef.current = performance.now() + 250;
+        const blockTrailingClick = (ev: MouseEvent) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+        };
+        window.addEventListener("click", blockTrailingClick, {
+          capture: true,
+          once: true,
+        });
+        window.setTimeout(() => {
+          window.removeEventListener("click", blockTrailingClick, {
+            capture: true,
+          });
+        }, 100);
+
+        if (commit && currentTarget) {
+          void commitSidebarDrop({ kind, id }, currentTarget);
+        }
+      }
+
+      setActiveDrag(null);
+      setDropTarget(null);
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (!activated) {
+        if (Math.hypot(dx, dy) < 5) return;
+        activated = true;
+        document.body.style.userSelect = "none";
+      }
+      const hitEl = findDropElementAt(
+        treeScrollRef.current,
+        ev.clientX,
+        ev.clientY,
+      );
+      currentTarget = resolveDropTargetFromElement(
+        kind,
+        id,
+        hitEl,
+        ev.clientY,
+        useWorkspaceStore.getState().folders,
+      );
+      setActiveDrag({ kind, id, label, x: ev.clientX, y: ev.clientY });
+      setDropTarget(currentTarget);
+    };
+
+    const onUp = () => finish(true);
+    const onCancel = () => finish(false);
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        finish(false);
+      }
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKeyDown);
+    pointerCleanupRef.current = () => finish(false);
+  };
+
+  const draggingNestedConn =
+    (activeDrag?.kind === "conn" &&
+      Boolean(connections.find((c) => c.id === activeDrag.id)?.folder_id)) ||
+    (activeDrag?.kind === "conn-folder" &&
+      Boolean(folders.find((f) => f.id === activeDrag.id)?.parent_id));
+
+  const draggingNestedQuery =
+    (activeDrag?.kind === "query" &&
+      Boolean(savedQueries.find((q) => q.id === activeDrag.id)?.folder_name)) ||
+    (activeDrag?.kind === "query-folder" && activeDrag.id.includes("/"));
+
   return (
     <aside
       aria-label="Database explorer sidebar"
@@ -619,17 +1027,29 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
         {/* Connections */}
         <section>
           <div
+            data-drop-kind="conn-root"
             onDragOver={(e) => {
-              if (!queryFilter && dragConnId) e.preventDefault();
+              if (!queryFilter && (dragConnId || dragConnFolderId)) {
+                e.preventDefault();
+              }
             }}
             onDrop={(e) => {
               e.preventDefault();
-              if (!queryFilter && dragConnId) {
-                void moveConnectionToFolder(dragConnId, null);
+              if (!queryFilter) {
+                if (dragConnId) {
+                  void moveConnectionToFolder(dragConnId, null);
+                } else if (dragConnFolderId) {
+                  void moveWorkspaceFolder(dragConnFolderId, null);
+                }
               }
               setDragConnId(null);
+              setDragConnFolderId(null);
             }}
-            className="mb-1 flex items-center justify-between px-1.5 text-[0.6875rem] font-medium uppercase tracking-wider text-[var(--text-muted)]"
+            className={`mb-1 flex items-center justify-between rounded-[var(--radius-sm)] px-1.5 py-0.5 text-[0.6875rem] font-medium uppercase tracking-wider text-[var(--text-muted)] ${
+              dropTarget?.kind === "conn-root"
+                ? "bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-inset ring-[var(--accent)]"
+                : ""
+            }`}
           >
             <span>Connections</span>
             <div className="flex items-center gap-1">
@@ -710,6 +1130,12 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
               ) => {
                 const rootKey = `${conn.id}:root`;
                 const isExpanded = Boolean(expandedNodeKeys[rootKey]);
+                const isDraggingThis =
+                  activeDrag?.kind === "conn" && activeDrag.id === conn.id;
+                const connDropPos =
+                  dropTarget?.kind === "conn-item" && dropTarget.id === conn.id
+                    ? dropTarget.position
+                    : null;
                 return (
                   <div
                     key={conn.id}
@@ -717,8 +1143,10 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
                     style={
                       depth > 0 ? { paddingLeft: `${depth * 12}px` } : undefined
                     }
-                    draggable={!queryFilter}
-                    onDragStart={() => setDragConnId(conn.id)}
+                    onDragStart={(e) => {
+                      e.dataTransfer?.setData("text/plain", conn.id);
+                      setDragConnId(conn.id);
+                    }}
                     onDragOver={(e) => {
                       if (!queryFilter && dragConnId && dragConnId !== conn.id) {
                         e.preventDefault();
@@ -727,22 +1155,70 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
                     onDrop={(e) => {
                       e.preventDefault();
                       if (!queryFilter && dragConnId && dragConnId !== conn.id) {
-                        const nextOrder = moveIdOrder(
-                          connections.map((c) => c.id),
-                          dragConnId,
-                          conn.id,
+                        const stateConns = useWorkspaceStore.getState().connections;
+                        const dragged = stateConns.find(
+                          (c) => c.id === dragConnId,
                         );
-                        if (nextOrder) {
-                          void reorderWorkspaceConnections(nextOrder);
+                        if (
+                          dragged &&
+                          (dragged.folder_id ?? null) !== (conn.folder_id ?? null)
+                        ) {
+                          void moveConnectionToFolder(
+                            dragConnId,
+                            conn.folder_id ?? null,
+                          ).then(() => {
+                            const nextOrder = moveIdOrder(
+                              useWorkspaceStore
+                                .getState()
+                                .connections.map((c) => c.id),
+                              dragConnId,
+                              conn.id,
+                            );
+                            if (nextOrder) {
+                              void reorderWorkspaceConnections(nextOrder);
+                            }
+                          });
+                        } else {
+                          const nextOrder = moveIdOrder(
+                            stateConns.map((c) => c.id),
+                            dragConnId,
+                            conn.id,
+                          );
+                          if (nextOrder) {
+                            void reorderWorkspaceConnections(nextOrder);
+                          }
                         }
                       }
                       setDragConnId(null);
                     }}
-                    onDragEnd={() => setDragConnId(null)}
+                    onDragEnd={() => {
+                      setDragConnId(null);
+                      setDragConnFolderId(null);
+                    }}
                   >
-                    <div className="group flex h-7 items-center gap-1 rounded-[var(--radius-sm)] px-1 hover:bg-[var(--bg-elevated)]">
+                    <div
+                      data-drop-kind="conn-item"
+                      data-drop-id={conn.id}
+                      data-drop-folder={conn.folder_id ?? ""}
+                      onPointerDown={(e) =>
+                        startPointerDrag(e, "conn", conn.id, conn.name)
+                      }
+                      className={`group flex h-7 items-center gap-1 rounded-[var(--radius-sm)] px-1 hover:bg-[var(--bg-elevated)] ${
+                        isDraggingThis ? "opacity-45" : ""
+                      } ${
+                        connDropPos === "before"
+                          ? "border-t-2 border-t-[var(--accent)]"
+                          : connDropPos === "after"
+                            ? "border-b-2 border-b-[var(--accent)]"
+                            : ""
+                      }`}
+                    >
+                      {!queryFilter && (
+                        <GripVertical className="h-3 w-3 shrink-0 text-[var(--text-muted)] opacity-0 group-hover:opacity-60 cursor-grab active:cursor-grabbing" />
+                      )}
                       <button
                         type="button"
+                        data-no-drag="true"
                         aria-label={`Expand ${conn.name}`}
                         onClick={() => {
                           void toggleNodeExpanded(
@@ -770,12 +1246,15 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
                       </button>
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          if (performance.now() < suppressClickUntilRef.current) {
+                            return;
+                          }
                           openOrFocusConnectionTab(
                             conn,
                             connectionEditorDrafts[conn.id] ?? null,
-                          )
-                        }
+                          );
+                        }}
                         className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-xs text-[var(--text-primary)] cursor-pointer"
                       >
                         <EngineBadge engine={conn.engine} />
@@ -797,6 +1276,7 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
                       <Tooltip content={`Monitor ${conn.name}`}>
                         <button
                           type="button"
+                          data-no-drag="true"
                           aria-label={`Monitor ${conn.name}`}
                           onClick={() => openMonitorTab(conn)}
                           className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-muted)] opacity-0 group-hover:opacity-100 hover:bg-[var(--bg-surface)] hover:text-[var(--accent)] focus:opacity-100 cursor-pointer"
@@ -807,6 +1287,7 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
                       <Tooltip content={`Edit ${conn.name}`}>
                         <button
                           type="button"
+                          data-no-drag="true"
                           aria-label={`Edit ${conn.name}`}
                           onClick={() => onEditConnection(conn)}
                           className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-muted)] opacity-0 group-hover:opacity-100 hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] focus:opacity-100 cursor-pointer"
@@ -889,21 +1370,80 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
                       data-testid={`sidebar-conn-folder-${folder.id}`}
                     >
                       <div
+                        data-drop-kind="conn-folder"
+                        data-drop-id={folder.id}
+                        data-drop-label={folder.name}
                         style={{ paddingLeft: `${depth * 12 + 4}px` }}
+                        onPointerDown={(e) =>
+                          startPointerDrag(
+                            e,
+                            "conn-folder",
+                            folder.id,
+                            folder.name,
+                          )
+                        }
+                        onDragStart={(e) => {
+                          e.dataTransfer?.setData("text/plain", folder.id);
+                          setDragConnFolderId(folder.id);
+                        }}
                         onDragOver={(e) => {
-                          if (!queryFilter && dragConnId) e.preventDefault();
+                          if (
+                            !queryFilter &&
+                            (dragConnId ||
+                              (dragConnFolderId &&
+                                !isConnFolderDescendant(
+                                  folders,
+                                  dragConnFolderId,
+                                  folder.id,
+                                )))
+                          ) {
+                            e.preventDefault();
+                          }
                         }}
                         onDrop={(e) => {
                           e.preventDefault();
-                          if (!queryFilter && dragConnId) {
-                            void moveConnectionToFolder(dragConnId, folder.id);
+                          if (!queryFilter) {
+                            if (dragConnId) {
+                              void moveConnectionToFolder(dragConnId, folder.id);
+                            } else if (
+                              dragConnFolderId &&
+                              !isConnFolderDescendant(
+                                folders,
+                                dragConnFolderId,
+                                folder.id,
+                              )
+                            ) {
+                              void moveWorkspaceFolder(
+                                dragConnFolderId,
+                                folder.id,
+                              );
+                            }
                           }
                           setDragConnId(null);
+                          setDragConnFolderId(null);
                         }}
-                        className="group flex h-7 items-center gap-1 rounded-[var(--radius-sm)] pr-1 hover:bg-[var(--bg-elevated)]"
+                        onDragEnd={() => {
+                          setDragConnId(null);
+                          setDragConnFolderId(null);
+                        }}
+                        className={`group flex h-7 items-center gap-1 rounded-[var(--radius-sm)] pr-1 hover:bg-[var(--bg-elevated)] ${
+                          activeDrag?.kind === "conn-folder" &&
+                          activeDrag.id === folder.id
+                            ? "opacity-45"
+                            : ""
+                        } ${
+                          dropTarget?.kind === "conn-folder" &&
+                          dropTarget.id === folder.id
+                            ? "bg-[var(--accent-soft)] ring-1 ring-inset ring-[var(--accent)]"
+                            : ""
+                        }`}
                       >
+                        {!queryFilter && (
+                          <GripVertical className="h-3 w-3 shrink-0 text-[var(--text-muted)] opacity-0 group-hover:opacity-60 cursor-grab active:cursor-grabbing" />
+                        )}
                         <button
                           type="button"
+                          data-no-drag="true"
                           aria-label={`Toggle folder ${folder.name}`}
                           onClick={() => toggleFolderExpanded(folderKey)}
                           className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
@@ -916,7 +1456,14 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
                         </button>
                         <button
                           type="button"
-                          onClick={() => toggleFolderExpanded(folderKey)}
+                          onClick={() => {
+                            if (
+                              performance.now() < suppressClickUntilRef.current
+                            ) {
+                              return;
+                            }
+                            toggleFolderExpanded(folderKey);
+                          }}
                           className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
                         >
                           {isFolderOpen ? (
@@ -929,6 +1476,7 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
                         <Tooltip content={`New Subfolder in ${folder.name}`}>
                           <button
                             type="button"
+                            data-no-drag="true"
                             aria-label={`New Subfolder in ${folder.name}`}
                             onClick={() =>
                               openFolderPrompt(
@@ -948,6 +1496,7 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
                         <Tooltip content={`Rename ${folder.name}`}>
                           <button
                             type="button"
+                            data-no-drag="true"
                             aria-label={`Rename ${folder.name}`}
                             onClick={() =>
                               openFolderPrompt(
@@ -963,6 +1512,7 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
                         <Tooltip content={`Delete ${folder.name}`}>
                           <button
                             type="button"
+                            data-no-drag="true"
                             aria-label={`Delete ${folder.name}`}
                             onClick={() => void removeWorkspaceFolder(folder.id)}
                             className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--text-muted)] opacity-0 group-hover:opacity-100 hover:bg-[var(--bg-surface)] hover:text-[var(--status-danger)] focus:opacity-100 cursor-pointer"
@@ -992,6 +1542,19 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
                 </>
               );
             })()}
+            {draggingNestedConn && (
+              <div
+                data-drop-kind="conn-root"
+                data-testid="sidebar-conn-root-dropzone"
+                className={`mt-1 rounded-[var(--radius-sm)] border border-dashed px-2 py-1 text-center text-[0.6875rem] ${
+                  dropTarget?.kind === "conn-root"
+                    ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "border-[var(--border-subtle)] text-[var(--text-muted)]"
+                }`}
+              >
+                Drop here to move to root
+              </div>
+            )}
             {filteredConnections.length === 0 && folders.length === 0 && (
               <p className="px-2 py-1 text-xs text-[var(--text-muted)]">
                 No matching connections.
@@ -1003,17 +1566,34 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
         {/* Saved Queries */}
         <section>
           <div
+            data-drop-kind="query-root"
             onDragOver={(e) => {
-              if (!queryFilter && dragQueryId) e.preventDefault();
+              if (!queryFilter && (dragQueryId || dragQueryFolderPath)) {
+                e.preventDefault();
+              }
             }}
             onDrop={(e) => {
               e.preventDefault();
-              if (!queryFilter && dragQueryId) {
-                void moveSavedQueryToFolder(dragQueryId, null);
+              if (!queryFilter) {
+                if (dragQueryId) {
+                  void moveSavedQueryToFolder(dragQueryId, null);
+                } else if (
+                  dragQueryFolderPath &&
+                  dragQueryFolderPath.includes("/")
+                ) {
+                  const leaf =
+                    dragQueryFolderPath.split("/").pop() ?? dragQueryFolderPath;
+                  void renameSavedQueryFolder(dragQueryFolderPath, leaf);
+                }
               }
               setDragQueryId(null);
+              setDragQueryFolderPath(null);
             }}
-            className="mb-1 flex items-center justify-between px-1.5 text-[0.6875rem] font-medium uppercase tracking-wider text-[var(--text-muted)]"
+            className={`mb-1 flex items-center justify-between rounded-[var(--radius-sm)] px-1.5 py-0.5 text-[0.6875rem] font-medium uppercase tracking-wider text-[var(--text-muted)] ${
+              dropTarget?.kind === "query-root"
+                ? "bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-inset ring-[var(--accent)]"
+                : ""
+            }`}
           >
             <span>Saved Queries</span>
             <div className="flex items-center gap-1">
@@ -1055,15 +1635,32 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
               ) => {
                 const conn =
                   connections.find((c) => c.id === sq.connection_id) ?? null;
+                const normalizedFolder = sq.folder_name
+                  ? normalizeFolderPath(sq.folder_name) || null
+                  : null;
+                const isDraggingThis =
+                  activeDrag?.kind === "query" && activeDrag.id === sq.id;
+                const queryDropPos =
+                  dropTarget?.kind === "query-item" && dropTarget.id === sq.id
+                    ? dropTarget.position
+                    : null;
                 return (
                   <div
                     key={sq.id}
                     data-testid={`sidebar-saved-query-${sq.id}`}
+                    data-drop-kind="query-item"
+                    data-drop-id={sq.id}
+                    data-drop-folder={normalizedFolder ?? ""}
                     style={
                       depth > 0 ? { paddingLeft: `${depth * 12 + 8}px` } : undefined
                     }
-                    draggable={!queryFilter}
-                    onDragStart={() => setDragQueryId(sq.id)}
+                    onPointerDown={(e) =>
+                      startPointerDrag(e, "query", sq.id, sq.title)
+                    }
+                    onDragStart={(e) => {
+                      e.dataTransfer?.setData("text/plain", sq.id);
+                      setDragQueryId(sq.id);
+                    }}
                     onDragOver={(e) => {
                       if (!queryFilter && dragQueryId && dragQueryId !== sq.id) {
                         e.preventDefault();
@@ -1072,22 +1669,62 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
                     onDrop={(e) => {
                       e.preventDefault();
                       if (!queryFilter && dragQueryId && dragQueryId !== sq.id) {
-                        const nextOrder = moveIdOrder(
-                          savedQueries.map((q) => q.id),
-                          dragQueryId,
-                          sq.id,
+                        const stateQueries =
+                          useWorkspaceStore.getState().savedQueries;
+                        const dragged = stateQueries.find(
+                          (q) => q.id === dragQueryId,
                         );
-                        if (nextOrder) {
-                          void reorderWorkspaceQueries(nextOrder);
+                        const draggedFolder = dragged?.folder_name
+                          ? normalizeFolderPath(dragged.folder_name) || null
+                          : null;
+                        if (dragged && draggedFolder !== normalizedFolder) {
+                          void moveSavedQueryToFolder(
+                            dragQueryId,
+                            normalizedFolder,
+                          ).then(() => {
+                            const nextOrder = moveIdOrder(
+                              useWorkspaceStore
+                                .getState()
+                                .savedQueries.map((q) => q.id),
+                              dragQueryId,
+                              sq.id,
+                            );
+                            if (nextOrder) {
+                              void reorderWorkspaceQueries(nextOrder);
+                            }
+                          });
+                        } else {
+                          const nextOrder = moveIdOrder(
+                            stateQueries.map((q) => q.id),
+                            dragQueryId,
+                            sq.id,
+                          );
+                          if (nextOrder) {
+                            void reorderWorkspaceQueries(nextOrder);
+                          }
                         }
                       }
                       setDragQueryId(null);
                     }}
-                    onDragEnd={() => setDragQueryId(null)}
+                    onDragEnd={() => {
+                      setDragQueryId(null);
+                      setDragQueryFolderPath(null);
+                    }}
                     className={`group flex h-7 items-center gap-1 rounded-[var(--radius-sm)] ${
                       depth > 0 ? "pr-2" : "px-2"
-                    } hover:bg-[var(--bg-elevated)]`}
+                    } hover:bg-[var(--bg-elevated)] ${
+                      isDraggingThis ? "opacity-45" : ""
+                    } ${
+                      queryDropPos === "before"
+                        ? "border-t-2 border-t-[var(--accent)]"
+                        : queryDropPos === "after"
+                          ? "border-b-2 border-b-[var(--accent)]"
+                          : ""
+                    }`}
                   >
+                    {!queryFilter && (
+                      <GripVertical className="h-3 w-3 shrink-0 text-[var(--text-muted)] opacity-0 group-hover:opacity-60 cursor-grab active:cursor-grabbing" />
+                    )}
                     <Tooltip
                       side="right"
                       content={
@@ -1110,7 +1747,14 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
                     >
                       <button
                         type="button"
-                        onClick={() => openSavedQueryTab(sq, conn)}
+                        onClick={() => {
+                          if (
+                            performance.now() < suppressClickUntilRef.current
+                          ) {
+                            return;
+                          }
+                          openSavedQueryTab(sq, conn);
+                        }}
                         className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-xs text-[var(--text-secondary)] group-hover:text-[var(--text-primary)] cursor-pointer"
                       >
                         <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
@@ -1125,6 +1769,7 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
                     <Tooltip content={`Delete ${sq.title}`}>
                       <button
                         type="button"
+                        data-no-drag="true"
                         aria-label={`Delete ${sq.title}`}
                         onClick={() => void removeWorkspaceQuery(sq.id)}
                         className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-muted)] opacity-0 group-hover:opacity-100 hover:bg-[var(--bg-surface)] hover:text-[var(--status-danger)] focus:opacity-100 cursor-pointer"
@@ -1151,21 +1796,81 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
                       data-testid={`sidebar-query-folder-${node.path}`}
                     >
                       <div
+                        data-drop-kind="query-folder"
+                        data-drop-id={node.path}
+                        data-drop-label={node.name}
                         style={{ paddingLeft: `${depth * 12 + 4}px` }}
+                        onPointerDown={(e) =>
+                          startPointerDrag(
+                            e,
+                            "query-folder",
+                            node.path,
+                            node.name,
+                          )
+                        }
+                        onDragStart={(e) => {
+                          e.dataTransfer?.setData("text/plain", node.path);
+                          setDragQueryFolderPath(node.path);
+                        }}
                         onDragOver={(e) => {
-                          if (!queryFilter && dragQueryId) e.preventDefault();
+                          if (
+                            !queryFilter &&
+                            (dragQueryId ||
+                              (dragQueryFolderPath &&
+                                !isQueryFolderDescendant(
+                                  dragQueryFolderPath,
+                                  node.path,
+                                )))
+                          ) {
+                            e.preventDefault();
+                          }
                         }}
                         onDrop={(e) => {
                           e.preventDefault();
-                          if (!queryFilter && dragQueryId) {
-                            void moveSavedQueryToFolder(dragQueryId, node.path);
+                          if (!queryFilter) {
+                            if (dragQueryId) {
+                              void moveSavedQueryToFolder(dragQueryId, node.path);
+                            } else if (
+                              dragQueryFolderPath &&
+                              !isQueryFolderDescendant(
+                                dragQueryFolderPath,
+                                node.path,
+                              )
+                            ) {
+                              const leaf =
+                                dragQueryFolderPath.split("/").pop() ??
+                                dragQueryFolderPath;
+                              void renameSavedQueryFolder(
+                                dragQueryFolderPath,
+                                `${node.path}/${leaf}`,
+                              );
+                            }
                           }
                           setDragQueryId(null);
+                          setDragQueryFolderPath(null);
                         }}
-                        className="group flex h-7 items-center gap-1 rounded-[var(--radius-sm)] pr-1 hover:bg-[var(--bg-elevated)]"
+                        onDragEnd={() => {
+                          setDragQueryId(null);
+                          setDragQueryFolderPath(null);
+                        }}
+                        className={`group flex h-7 items-center gap-1 rounded-[var(--radius-sm)] pr-1 hover:bg-[var(--bg-elevated)] ${
+                          activeDrag?.kind === "query-folder" &&
+                          activeDrag.id === node.path
+                            ? "opacity-45"
+                            : ""
+                        } ${
+                          dropTarget?.kind === "query-folder" &&
+                          dropTarget.path === node.path
+                            ? "bg-[var(--accent-soft)] ring-1 ring-inset ring-[var(--accent)]"
+                            : ""
+                        }`}
                       >
+                        {!queryFilter && (
+                          <GripVertical className="h-3 w-3 shrink-0 text-[var(--text-muted)] opacity-0 group-hover:opacity-60 cursor-grab active:cursor-grabbing" />
+                        )}
                         <button
                           type="button"
+                          data-no-drag="true"
                           aria-label={`Toggle query folder ${node.name}`}
                           onClick={() => toggleFolderExpanded(folderKey)}
                           className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
@@ -1178,7 +1883,14 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
                         </button>
                         <button
                           type="button"
-                          onClick={() => toggleFolderExpanded(folderKey)}
+                          onClick={() => {
+                            if (
+                              performance.now() < suppressClickUntilRef.current
+                            ) {
+                              return;
+                            }
+                            toggleFolderExpanded(folderKey);
+                          }}
                           className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
                         >
                           {isFolderOpen ? (
@@ -1191,6 +1903,7 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
                         <Tooltip content={`New Subfolder in ${node.name}`}>
                           <button
                             type="button"
+                            data-no-drag="true"
                             aria-label={`New Subfolder in ${node.name}`}
                             onClick={() =>
                               openFolderPrompt(
@@ -1206,6 +1919,7 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
                         <Tooltip content={`Rename ${node.name}`}>
                           <button
                             type="button"
+                            data-no-drag="true"
                             aria-label={`Rename ${node.name}`}
                             onClick={() =>
                               openFolderPrompt(
@@ -1225,6 +1939,7 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
                         <Tooltip content={`Delete ${node.name}`}>
                           <button
                             type="button"
+                            data-no-drag="true"
                             aria-label={`Delete ${node.name}`}
                             onClick={() =>
                               void removeSavedQueryFolder(node.path)
@@ -1257,6 +1972,19 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
                 </>
               );
             })()}
+            {draggingNestedQuery && (
+              <div
+                data-drop-kind="query-root"
+                data-testid="sidebar-query-root-dropzone"
+                className={`mt-1 rounded-[var(--radius-sm)] border border-dashed px-2 py-1 text-center text-[0.6875rem] ${
+                  dropTarget?.kind === "query-root"
+                    ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "border-[var(--border-subtle)] text-[var(--text-muted)]"
+                }`}
+              >
+                Drop here to move to root
+              </div>
+            )}
           </div>
         </section>
 
@@ -1412,6 +2140,28 @@ export const Sidebar = forwardRef<HTMLInputElement, SidebarProps>(
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
+
+      {/* Floating Pointer Drag Preview */}
+      {activeDrag && (
+        <div
+          data-testid="sidebar-drag-preview"
+          style={{
+            left: `${activeDrag.x + 12}px`,
+            top: `${activeDrag.y + 12}px`,
+          }}
+          className="pointer-events-none fixed z-50 flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--accent)] bg-[var(--bg-elevated)] px-2 py-1 text-xs text-[var(--text-primary)] shadow-lg"
+        >
+          <GripVertical className="h-3 w-3 text-[var(--accent)]" />
+          <span className="max-w-40 truncate font-medium">
+            {activeDrag.label}
+          </span>
+          {formatDropDestination(dropTarget) && (
+            <span className="font-mono text-[0.6875rem] text-[var(--accent)]">
+              {formatDropDestination(dropTarget)}
+            </span>
+          )}
+        </div>
+      )}
     </aside>
   );
 });
