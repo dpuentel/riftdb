@@ -1349,6 +1349,288 @@ impl EngineDriver for MysqlDriver {
         })
     }
 
+    async fn collect_monitor_snapshot(
+        &self,
+        connection_id: &str,
+    ) -> RiftResult<crate::monitor::MonitorSnapshot> {
+        use crate::models::utc_now_rfc3339;
+        use crate::monitor::{
+            compute_cache_hit_ratio, MonitorConnectionsSummary, MonitorDatabaseMetric,
+            MonitorHealthStatus, MonitorMemoryMetrics, MonitorReplicationInfo, MonitorSnapshot,
+            MonitorThroughputMetrics,
+        };
+
+        let started = Instant::now();
+        let mut conn = self.get_conn().await?;
+
+        let version: Option<String> = conn
+            .query_first("SELECT VERSION()")
+            .await
+            .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+        let server_version =
+            version.unwrap_or_else(|| format!("{} (unknown)", self.dialect.label()));
+        let latency_ms = started.elapsed().as_millis() as u64;
+
+        let mut warnings = Vec::new();
+        let mut status_map: HashMap<String, String> = HashMap::new();
+        match conn.query::<(String, String), _>("SHOW GLOBAL STATUS").await {
+            Ok(rows) => {
+                for (k, v) in rows {
+                    status_map.insert(k.to_ascii_lowercase(), v);
+                }
+            }
+            Err(e) => {
+                warnings.push(format!(
+                    "Could not inspect SHOW GLOBAL STATUS: {}",
+                    self.sanitize(&e.to_string())
+                ));
+            }
+        }
+
+        let mut vars_map: HashMap<String, String> = HashMap::new();
+        match conn
+            .query::<(String, String), _>("SHOW GLOBAL VARIABLES")
+            .await
+        {
+            Ok(rows) => {
+                for (k, v) in rows {
+                    vars_map.insert(k.to_ascii_lowercase(), v);
+                }
+            }
+            Err(e) => {
+                warnings.push(format!(
+                    "Could not inspect SHOW GLOBAL VARIABLES: {}",
+                    self.sanitize(&e.to_string())
+                ));
+            }
+        }
+
+        let parse_u64 = |m: &HashMap<String, String>, key: &str| -> Option<u64> {
+            m.get(key).and_then(|v| v.trim().parse::<u64>().ok())
+        };
+
+        let uptime_seconds = parse_u64(&status_map, "uptime");
+        let threads_connected = parse_u64(&status_map, "threads_connected").unwrap_or(0);
+        let threads_running = parse_u64(&status_map, "threads_running").unwrap_or(0);
+        let max_connections = parse_u64(&vars_map, "max_connections");
+        let idle = threads_connected.saturating_sub(threads_running);
+
+        let queries = parse_u64(&status_map, "queries").or_else(|| parse_u64(&status_map, "questions"));
+        let slow_queries = parse_u64(&status_map, "slow_queries");
+        let bytes_in = parse_u64(&status_map, "bytes_received");
+        let bytes_out = parse_u64(&status_map, "bytes_sent");
+        let row_lock_waits = parse_u64(&status_map, "innodb_row_lock_waits");
+
+        let read_requests = parse_u64(&status_map, "innodb_buffer_pool_read_requests").unwrap_or(0);
+        let disk_reads = parse_u64(&status_map, "innodb_buffer_pool_reads").unwrap_or(0);
+        let cache_hit_ratio = compute_cache_hit_ratio(
+            read_requests.saturating_sub(disk_reads),
+            disk_reads,
+        );
+
+        let page_size = parse_u64(&status_map, "innodb_page_size").unwrap_or(16_384);
+        let pages_data = parse_u64(&status_map, "innodb_buffer_pool_pages_data");
+        let used_bytes = pages_data.map(|p| p.saturating_mul(page_size));
+        let max_bytes = parse_u64(&vars_map, "innodb_buffer_pool_size");
+
+        // Databases + information_schema sizes
+        let db_names: Vec<String> = match conn.query("SHOW DATABASES").await {
+            Ok(rows) => rows,
+            Err(e) => {
+                warnings.push(format!(
+                    "Could not list databases: {}",
+                    self.sanitize(&e.to_string())
+                ));
+                Vec::new()
+            }
+        };
+
+        let mut table_stats: HashMap<String, (u64, u64)> = HashMap::new();
+        match conn
+            .query::<(String, u64, u64), _>(
+                "SELECT TABLE_SCHEMA,
+                        CAST(COALESCE(SUM(DATA_LENGTH + INDEX_LENGTH), 0) AS UNSIGNED),
+                        COUNT(*)
+                 FROM information_schema.TABLES
+                 GROUP BY TABLE_SCHEMA",
+            )
+            .await
+        {
+            Ok(rows) => {
+                for (schema, size, count) in rows {
+                    table_stats.insert(schema, (size, count));
+                }
+            }
+            Err(e) => {
+                warnings.push(format!(
+                    "Could not query information_schema.TABLES sizes: {}",
+                    self.sanitize(&e.to_string())
+                ));
+            }
+        }
+
+        let mut databases = Vec::new();
+        for name in &db_names {
+            let (size_bytes, object_count) = table_stats
+                .get(name)
+                .map(|&(s, c)| (Some(s), Some(c)))
+                .unwrap_or((Some(0), Some(0)));
+            databases.push(MonitorDatabaseMetric {
+                name: name.clone(),
+                size_bytes,
+                active_connections: None,
+                object_count,
+                extra: None,
+            });
+        }
+        for (schema, (size, count)) in &table_stats {
+            if !db_names.contains(schema) {
+                databases.push(MonitorDatabaseMetric {
+                    name: schema.clone(),
+                    size_bytes: Some(*size),
+                    active_connections: None,
+                    object_count: Some(*count),
+                    extra: None,
+                });
+            }
+        }
+
+        let available_databases: Vec<String> = databases.iter().map(|d| d.name.clone()).collect();
+
+        // Processlist
+        let activities = match conn.query::<mysql_async::Row, _>("SHOW FULL PROCESSLIST").await {
+            Ok(rows) => {
+                let mut list = Vec::new();
+                for row in rows {
+                    if let Some(entry) = parse_mysql_processlist_row(&row) {
+                        list.push(entry);
+                    }
+                }
+                list
+            }
+            Err(e) => {
+                warnings.push(format!(
+                    "Could not query SHOW FULL PROCESSLIST: {}",
+                    self.sanitize(&e.to_string())
+                ));
+                Vec::new()
+            }
+        };
+
+        // Replication status
+        let replication_row: Option<mysql_async::Row> = match self.dialect {
+            MysqlDialect::MySql8 => match conn.query_first("SHOW REPLICA STATUS").await {
+                Ok(r) => r,
+                Err(_) => conn.query_first("SHOW SLAVE STATUS").await.ok().flatten(),
+            },
+            MysqlDialect::MariaDb => conn.query_first("SHOW SLAVE STATUS").await.ok().flatten(),
+        };
+        let replication = replication_row.map(|row| {
+            let lag = read_mysql_row_str(&row, &["seconds_behind_source", "seconds_behind_master"])
+                .and_then(|s| s.parse::<f64>().ok());
+            let io_running =
+                read_mysql_row_str(&row, &["replica_io_running", "slave_io_running"])
+                    .unwrap_or_else(|| "Unknown".to_string());
+            let sql_running =
+                read_mysql_row_str(&row, &["replica_sql_running", "slave_sql_running"])
+                    .unwrap_or_else(|| "Unknown".to_string());
+            MonitorReplicationInfo {
+                role: "replica".to_string(),
+                replica_count: None,
+                lag_seconds: lag,
+                details: Some(format!("IO: {io_running} · SQL: {sql_running}")),
+            }
+        });
+
+        let status = if let Some(max) = max_connections {
+            if max > 0 && (threads_connected as f64 / max as f64) > 0.9 {
+                MonitorHealthStatus::Degraded
+            } else {
+                MonitorHealthStatus::Online
+            }
+        } else {
+            MonitorHealthStatus::Online
+        };
+
+        Ok(MonitorSnapshot {
+            connection_id: connection_id.to_string(),
+            engine: self.dialect.engine(),
+            collected_at: utc_now_rfc3339(),
+            status,
+            latency_ms,
+            server_version,
+            uptime_seconds,
+            tls_active: self.profile.tls.mode != TlsMode::Disable,
+            ssh_tunnel_active: self.profile.ssh.enabled,
+            connections: MonitorConnectionsSummary {
+                active: threads_running,
+                total: threads_connected,
+                max: max_connections,
+                idle: Some(idle),
+                waiting: None,
+            },
+            memory: MonitorMemoryMetrics {
+                used_bytes,
+                max_bytes,
+                rss_bytes: None,
+                cache_hit_ratio,
+                fragmentation_ratio: None,
+                evicted_keys: None,
+                label: Some("InnoDB Buffer Pool".to_string()),
+            },
+            throughput: MonitorThroughputMetrics {
+                total_commands_or_queries: queries,
+                instantaneous_ops_per_sec: None,
+                commits: parse_u64(&status_map, "com_commit"),
+                rollbacks: parse_u64(&status_map, "com_rollback"),
+                slow_queries,
+                deadlocks: row_lock_waits,
+                bytes_in,
+                bytes_out,
+            },
+            replication,
+            available_databases,
+            excluded_databases: Vec::new(),
+            databases,
+            activities,
+            locks: Vec::new(),
+            warnings,
+        })
+    }
+
+    async fn terminate_activity(
+        &self,
+        activity_id: &str,
+        mode: crate::monitor::MonitorTerminateMode,
+    ) -> RiftResult<crate::monitor::MonitorTerminateResponse> {
+        let thread_id = activity_id
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| RiftError::Validation(format!("Invalid thread ID '{activity_id}'.")))?;
+        let mut conn = self.get_conn().await?;
+        let sql = match mode {
+            crate::monitor::MonitorTerminateMode::Cancel => format!("KILL QUERY {thread_id}"),
+            crate::monitor::MonitorTerminateMode::Terminate => {
+                format!("KILL CONNECTION {thread_id}")
+            }
+        };
+        conn.query_drop(sql)
+            .await
+            .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+        let action_word = match mode {
+            crate::monitor::MonitorTerminateMode::Cancel => "cancelled query on",
+            crate::monitor::MonitorTerminateMode::Terminate => "terminated connection",
+        };
+        Ok(crate::monitor::MonitorTerminateResponse {
+            connection_id: self.profile.id.clone(),
+            activity_id: thread_id.to_string(),
+            mode,
+            succeeded: true,
+            message: format!("Successfully {action_word} {} thread {thread_id}.", self.dialect.label()),
+        })
+    }
+
     async fn close(&self) -> RiftResult<()> {
         self.pool
             .clone()
@@ -1632,6 +1914,74 @@ pub(crate) fn escape_mysql_string_literal(value: &str) -> String {
         }
     }
     out
+}
+
+fn mysql_val_to_string(val: mysql_async::Value) -> Option<String> {
+    match val {
+        mysql_async::Value::NULL => None,
+        mysql_async::Value::Bytes(b) => Some(String::from_utf8_lossy(&b).into_owned()),
+        mysql_async::Value::Int(i) => Some(i.to_string()),
+        mysql_async::Value::UInt(u) => Some(u.to_string()),
+        mysql_async::Value::Float(f) => Some(f.to_string()),
+        mysql_async::Value::Double(d) => Some(d.to_string()),
+        _ => None,
+    }
+}
+
+fn read_mysql_row_str(row: &mysql_async::Row, candidate_names: &[&str]) -> Option<String> {
+    for (idx, col) in row.columns_ref().iter().enumerate() {
+        let name = col.name_str();
+        if candidate_names
+            .iter()
+            .any(|cand| name.eq_ignore_ascii_case(cand))
+        {
+            if let Some(val) = row.get::<mysql_async::Value, usize>(idx) {
+                return mysql_val_to_string(val);
+            }
+        }
+    }
+    None
+}
+
+fn parse_mysql_processlist_row(row: &mysql_async::Row) -> Option<crate::monitor::MonitorActivityEntry> {
+    let id = read_mysql_row_str(row, &["id"])?;
+    let user = read_mysql_row_str(row, &["user"]);
+    let client_addr = read_mysql_row_str(row, &["host"]);
+    let database = read_mysql_row_str(row, &["db"]);
+    let cmd_type = read_mysql_row_str(row, &["command"]).unwrap_or_default();
+    let time_secs = read_mysql_row_str(row, &["time"]).and_then(|s| s.parse::<u64>().ok());
+    let state_raw = read_mysql_row_str(row, &["state"]).unwrap_or_default();
+    let info = read_mysql_row_str(row, &["info"]).unwrap_or_default();
+
+    let state = if !state_raw.is_empty() {
+        state_raw
+    } else if !cmd_type.is_empty() {
+        cmd_type.clone()
+    } else {
+        "active".to_string()
+    };
+
+    let command_text = if !info.trim().is_empty() {
+        let clipped: String = info.chars().take(2000).collect();
+        clipped
+    } else if !cmd_type.is_empty() {
+        cmd_type
+    } else {
+        "Sleep".to_string()
+    };
+
+    Some(crate::monitor::MonitorActivityEntry {
+        id,
+        user,
+        database,
+        client_addr,
+        state,
+        duration_ms: time_secs.map(|s| s.saturating_mul(1000)),
+        wait_event: None,
+        command: command_text,
+        cancellable: true,
+        terminable: true,
+    })
 }
 
 #[cfg(test)]

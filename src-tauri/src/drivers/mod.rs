@@ -111,6 +111,25 @@ pub trait EngineDriver: Send + Sync {
             self.engine()
         )))
     }
+    async fn collect_monitor_snapshot(
+        &self,
+        _connection_id: &str,
+    ) -> RiftResult<crate::monitor::MonitorSnapshot> {
+        Err(RiftError::Unsupported(format!(
+            "Database monitoring is not supported on {:?}.",
+            self.engine()
+        )))
+    }
+    async fn terminate_activity(
+        &self,
+        _activity_id: &str,
+        _mode: crate::monitor::MonitorTerminateMode,
+    ) -> RiftResult<crate::monitor::MonitorTerminateResponse> {
+        Err(RiftError::Unsupported(format!(
+            "Session cancellation/termination is not supported on {:?}.",
+            self.engine()
+        )))
+    }
     async fn close(&self) -> RiftResult<()>;
 }
 
@@ -369,6 +388,44 @@ impl ConnectionManager {
             }
             Err(err) => Err(err),
         }
+    }
+
+    pub async fn collect_monitor_snapshot(
+        &self,
+        profile: &ConnectionProfile,
+        secrets: Option<&SecretBundle>,
+        excluded_databases: &[String],
+    ) -> RiftResult<crate::monitor::MonitorSnapshot> {
+        let driver = self.get_or_connect(profile, secrets, None).await?;
+        let mut snapshot = match driver.collect_monitor_snapshot(&profile.id).await {
+            Ok(snap) => snap,
+            Err(err) if is_transport_closed_error(&err) => {
+                let _ = self.disconnect(&profile.id).await;
+                let fresh = self.get_or_connect(profile, secrets, None).await?;
+                fresh.collect_monitor_snapshot(&profile.id).await?
+            }
+            Err(err) => return Err(err),
+        };
+        crate::monitor::filter_monitor_snapshot(&mut snapshot, excluded_databases);
+        Ok(snapshot)
+    }
+
+    pub async fn terminate_activity(
+        &self,
+        profile: &ConnectionProfile,
+        secrets: Option<&SecretBundle>,
+        request: &crate::monitor::MonitorTerminateRequest,
+    ) -> RiftResult<crate::monitor::MonitorTerminateResponse> {
+        crate::monitor::enforce_monitor_terminate_safety(
+            profile,
+            &request.activity_id,
+            request.mode,
+            request.confirmed_destructive_hash.as_deref(),
+        )?;
+        let driver = self.get_or_connect(profile, secrets, None).await?;
+        driver
+            .terminate_activity(request.activity_id.trim(), request.mode)
+            .await
     }
 }
 

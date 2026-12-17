@@ -1018,6 +1018,139 @@ impl EngineDriver for RedisDriver {
         Ok(applied)
     }
 
+    async fn collect_monitor_snapshot(
+        &self,
+        connection_id: &str,
+    ) -> RiftResult<crate::monitor::MonitorSnapshot> {
+        use crate::monitor::{
+            build_redis_monitor_from_info, parse_redis_client_list, MonitorActivityEntry,
+        };
+
+        let started = Instant::now();
+        let mut guard = self.state.lock().await;
+
+        let raw_info: String = redis::cmd("INFO")
+            .arg("ALL")
+            .query_async(&mut guard.conn)
+            .await
+            .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+        let latency_ms = started.elapsed().as_millis() as u64;
+
+        let mut snapshot = build_redis_monitor_from_info(
+            connection_id,
+            &raw_info,
+            latency_ms,
+            self.tls_active,
+            self.ssh_tunnel_active,
+            self.default_db,
+        );
+
+        let mut activities = Vec::new();
+        match redis::cmd("CLIENT")
+            .arg("LIST")
+            .query_async::<String>(&mut guard.conn)
+            .await
+        {
+            Ok(client_raw) => {
+                activities.extend(parse_redis_client_list(&client_raw));
+            }
+            Err(e) => {
+                snapshot.warnings.push(format!(
+                    "Could not read CLIENT LIST: {}",
+                    self.sanitize(&e.to_string())
+                ));
+            }
+        }
+
+        match redis::cmd("SLOWLOG")
+            .arg("GET")
+            .arg(25)
+            .query_async::<redis::Value>(&mut guard.conn)
+            .await
+        {
+            Ok(redis::Value::Array(items)) => {
+                for item in items {
+                    if let redis::Value::Array(fields) = item {
+                        if fields.len() >= 4 {
+                            let slow_id = resp_value_to_string(&fields[0]);
+                            let duration_us = match fields[2] {
+                                redis::Value::Int(us) => u64::try_from(us).ok(),
+                                _ => None,
+                            };
+                            let cmd_text = match &fields[3] {
+                                redis::Value::Array(args) => args
+                                    .iter()
+                                    .map(resp_value_to_string)
+                                    .collect::<Vec<_>>()
+                                    .join(" "),
+                                other => resp_value_to_string(other),
+                            };
+                            let addr = fields.get(4).map(resp_value_to_string);
+                            let client_name = fields
+                                .get(5)
+                                .map(resp_value_to_string)
+                                .filter(|s| !s.is_empty() && s != "(nil)");
+                            activities.push(MonitorActivityEntry {
+                                id: format!("slowlog-{slow_id}"),
+                                user: client_name,
+                                database: None,
+                                client_addr: addr,
+                                state: "slowlog".to_string(),
+                                duration_ms: duration_us.map(|us| us / 1000),
+                                wait_event: duration_us.map(|us| format!("{us} µs")),
+                                command: cmd_text,
+                                cancellable: false,
+                                terminable: false,
+                            });
+                        }
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(e) => {
+                snapshot.warnings.push(format!(
+                    "Could not read SLOWLOG: {}",
+                    self.sanitize(&e.to_string())
+                ));
+            }
+        }
+
+        snapshot.activities = activities;
+        Ok(snapshot)
+    }
+
+    async fn terminate_activity(
+        &self,
+        activity_id: &str,
+        mode: crate::monitor::MonitorTerminateMode,
+    ) -> RiftResult<crate::monitor::MonitorTerminateResponse> {
+        let client_id = activity_id
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| RiftError::Validation(format!("Invalid Redis client ID '{activity_id}'.")))?;
+        let mut guard = self.state.lock().await;
+        let killed: usize = redis::cmd("CLIENT")
+            .arg("KILL")
+            .arg("ID")
+            .arg(client_id)
+            .query_async(&mut guard.conn)
+            .await
+            .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+        let succeeded = killed > 0;
+        Ok(crate::monitor::MonitorTerminateResponse {
+            connection_id: format!("db{}", self.default_db),
+            activity_id: client_id.to_string(),
+            mode,
+            succeeded,
+            message: if succeeded {
+                format!("Closed Redis client connection ID {client_id}.")
+            } else {
+                format!("Redis client ID {client_id} was not found (already disconnected).")
+            },
+        })
+    }
+
     async fn close(&self) -> RiftResult<()> {
         Ok(())
     }

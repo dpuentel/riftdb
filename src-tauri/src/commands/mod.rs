@@ -1,6 +1,7 @@
 pub mod dump;
 pub mod export;
 pub mod import;
+pub mod monitor;
 pub mod net;
 pub mod query;
 pub mod schema_tools;

@@ -1325,6 +1325,365 @@ impl EngineDriver for MongoDriver {
         })
     }
 
+    async fn collect_monitor_snapshot(
+        &self,
+        connection_id: &str,
+    ) -> RiftResult<crate::monitor::MonitorSnapshot> {
+        use crate::models::utc_now_rfc3339;
+        use crate::monitor::{
+            MonitorActivityEntry, MonitorConnectionsSummary, MonitorDatabaseMetric,
+            MonitorHealthStatus, MonitorMemoryMetrics, MonitorReplicationInfo, MonitorSnapshot,
+            MonitorThroughputMetrics,
+        };
+
+        let started = Instant::now();
+        let admin = self.client.database("admin");
+        let mut warnings = Vec::new();
+
+        let server_status = admin.run_command(doc! { "serverStatus": 1 }).await;
+        let latency_ms = started.elapsed().as_millis() as u64;
+
+        let (server_version, uptime_seconds, connections, memory, throughput, mut status) =
+            match server_status {
+                Ok(doc_status) => {
+                    let ver = doc_status
+                        .get_str("version")
+                        .map(|v| format!("MongoDB {v}"))
+                        .unwrap_or_else(|_| "MongoDB".to_string());
+                    let uptime = doc_status.get("uptime").and_then(bson_as_u64);
+
+                    let conn_doc = doc_status.get_document("connections").ok();
+                    let active_conns = conn_doc
+                        .and_then(|c| c.get("active").or_else(|| c.get("current")))
+                        .and_then(bson_as_u64)
+                        .unwrap_or(0);
+                    let current_conns = conn_doc
+                        .and_then(|c| c.get("current"))
+                        .and_then(bson_as_u64)
+                        .unwrap_or(active_conns);
+                    let avail_conns = conn_doc
+                        .and_then(|c| c.get("available"))
+                        .and_then(bson_as_u64);
+                    let max_conns = avail_conns.map(|a| current_conns.saturating_add(a));
+
+                    let global_lock_waiting = doc_status
+                        .get_document("globalLock")
+                        .ok()
+                        .and_then(|g| g.get_document("currentQueue").ok())
+                        .map(|q| {
+                            let r = q.get("readers").and_then(bson_as_u64).unwrap_or(0);
+                            let w = q.get("writers").and_then(bson_as_u64).unwrap_or(0);
+                            r.saturating_add(w)
+                        });
+
+                    let mem_doc = doc_status.get_document("mem").ok();
+                    let rss_bytes = mem_doc
+                        .and_then(|m| m.get("resident"))
+                        .and_then(bson_as_u64)
+                        .map(|mb| mb.saturating_mul(1024 * 1024));
+
+                    let wt_cache = doc_status
+                        .get_document("wiredTiger")
+                        .ok()
+                        .and_then(|wt| wt.get_document("cache").ok());
+                    let wt_used = wt_cache
+                        .and_then(|c| c.get("bytes currently in the cache"))
+                        .and_then(bson_as_u64);
+                    let wt_max = wt_cache
+                        .and_then(|c| c.get("maximum bytes configured"))
+                        .and_then(bson_as_u64);
+                    let wt_read_into = wt_cache
+                        .and_then(|c| c.get("bytes read into cache"))
+                        .and_then(bson_as_u64)
+                        .unwrap_or(0);
+                    let wt_evicted = wt_cache
+                        .and_then(|c| c.get("pages evicted by application threads"))
+                        .and_then(bson_as_u64);
+                    let wt_requests = wt_cache
+                        .and_then(|c| c.get("pages requested from the cache"))
+                        .and_then(bson_as_u64)
+                        .unwrap_or(0);
+                    let cache_hit = if wt_requests > 0 {
+                        let misses_approx = wt_read_into / 8192;
+                        let hits = wt_requests.saturating_sub(misses_approx);
+                        crate::monitor::compute_cache_hit_ratio(hits, misses_approx)
+                    } else {
+                        None
+                    };
+
+                    let opcounters = doc_status.get_document("opcounters").ok();
+                    let total_ops = opcounters.map(|o| {
+                        ["insert", "query", "update", "delete", "getmore", "command"]
+                            .iter()
+                            .filter_map(|k| o.get(*k).and_then(bson_as_u64))
+                            .fold(0u64, u64::saturating_add)
+                    });
+                    let net_doc = doc_status.get_document("network").ok();
+                    let bytes_in = net_doc.and_then(|n| n.get("bytesIn")).and_then(bson_as_u64);
+                    let bytes_out = net_doc.and_then(|n| n.get("bytesOut")).and_then(bson_as_u64);
+
+                    let health = if max_conns
+                        .is_some_and(|m| m > 0 && (current_conns as f64 / m as f64) > 0.9)
+                    {
+                        MonitorHealthStatus::Degraded
+                    } else {
+                        MonitorHealthStatus::Online
+                    };
+
+                    (
+                        ver,
+                        uptime,
+                        MonitorConnectionsSummary {
+                            active: active_conns,
+                            total: current_conns,
+                            max: max_conns,
+                            idle: Some(current_conns.saturating_sub(active_conns)),
+                            waiting: global_lock_waiting,
+                        },
+                        MonitorMemoryMetrics {
+                            used_bytes: wt_used.or(rss_bytes),
+                            max_bytes: wt_max,
+                            rss_bytes,
+                            cache_hit_ratio: cache_hit,
+                            fragmentation_ratio: None,
+                            evicted_keys: wt_evicted,
+                            label: Some(if wt_used.is_some() {
+                                "WiredTiger Cache".to_string()
+                            } else {
+                                "Resident Memory".to_string()
+                            }),
+                        },
+                        MonitorThroughputMetrics {
+                            total_commands_or_queries: total_ops,
+                            instantaneous_ops_per_sec: None,
+                            commits: None,
+                            rollbacks: None,
+                            slow_queries: None,
+                            deadlocks: None,
+                            bytes_in,
+                            bytes_out,
+                        },
+                        health,
+                    )
+                }
+                Err(e) => {
+                    warnings.push(format!(
+                        "serverStatus unavailable (check clusterMonitor role): {}",
+                        self.sanitize(&e.to_string())
+                    ));
+                    let info = self.test_connection().await?;
+                    (
+                        info.server_version,
+                        None,
+                        MonitorConnectionsSummary::default(),
+                        MonitorMemoryMetrics::default(),
+                        MonitorThroughputMetrics::default(),
+                        MonitorHealthStatus::Degraded,
+                    )
+                }
+            };
+
+        // Databases list & sizes
+        let mut databases = Vec::new();
+        match admin.run_command(doc! { "listDatabases": 1 }).await {
+            Ok(res) => {
+                if let Ok(db_arr) = res.get_array("databases") {
+                    for entry in db_arr {
+                        if let Some(d) = entry.as_document() {
+                            let name = d.get_str("name").unwrap_or("").to_string();
+                            if name.is_empty() {
+                                continue;
+                            }
+                            let size_bytes = d.get("sizeOnDisk").and_then(bson_as_u64);
+                            let empty = d.get_bool("empty").unwrap_or(false);
+                            databases.push(MonitorDatabaseMetric {
+                                name,
+                                size_bytes,
+                                active_connections: None,
+                                object_count: None,
+                                extra: if empty { Some("empty".to_string()) } else { None },
+                            });
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                warnings.push(format!(
+                    "Could not list MongoDB databases: {}",
+                    self.sanitize(&e.to_string())
+                ));
+            }
+        }
+        databases.sort_by(|a, b| a.name.cmp(&b.name));
+        let available_databases: Vec<String> = databases.iter().map(|d| d.name.clone()).collect();
+
+        // Active operations (currentOp)
+        let activities = match admin.run_command(doc! { "currentOp": 1, "active": true }).await {
+            Ok(res) => {
+                let mut entries = Vec::new();
+                if let Ok(inprog) = res.get_array("inprog") {
+                    for item in inprog {
+                        let Some(op_doc) = item.as_document() else {
+                            continue;
+                        };
+                        if op_doc
+                            .get_document("command")
+                            .ok()
+                            .is_some_and(|c| c.contains_key("currentOp"))
+                        {
+                            continue;
+                        }
+                        let Some(opid) = op_doc.get("opid").and_then(bson_as_i64) else {
+                            continue;
+                        };
+                        let ns = op_doc.get_str("ns").ok().map(|s| s.to_string());
+                        let db_name = ns
+                            .as_deref()
+                            .and_then(|s| s.split('.').next())
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.to_string());
+                        let op_kind = op_doc.get_str("op").unwrap_or("command").to_string();
+                        let duration_ms = op_doc
+                            .get("microsecs_running")
+                            .and_then(bson_as_u64)
+                            .map(|us| us / 1000)
+                            .or_else(|| {
+                                op_doc
+                                    .get("secs_running")
+                                    .and_then(bson_as_u64)
+                                    .map(|s| s.saturating_mul(1000))
+                            });
+                        let client_addr = op_doc.get_str("client").ok().map(|s| s.to_string());
+                        let waiting = op_doc.get_bool("waitingForLock").unwrap_or(false);
+                        let cmd_preview = op_doc
+                            .get_document("command")
+                            .map(|c| {
+                                let json = serde_json::to_string(c).unwrap_or_default();
+                                if json.chars().count() > 2000 {
+                                    let head: String = json.chars().take(2000).collect();
+                                    format!("{head}...")
+                                } else {
+                                    json
+                                }
+                            })
+                            .unwrap_or_else(|_| op_kind.clone());
+
+                        entries.push(MonitorActivityEntry {
+                            id: opid.to_string(),
+                            user: op_doc
+                                .get_str("effectiveUsers")
+                                .ok()
+                                .map(|s| s.to_string()),
+                            database: db_name,
+                            client_addr,
+                            state: if waiting {
+                                "waitingForLock".to_string()
+                            } else {
+                                "active".to_string()
+                            },
+                            duration_ms,
+                            wait_event: ns,
+                            command: cmd_preview,
+                            cancellable: false,
+                            terminable: true,
+                        });
+                    }
+                }
+                entries
+            }
+            Err(e) => {
+                warnings.push(format!(
+                    "Could not inspect currentOp: {}",
+                    self.sanitize(&e.to_string())
+                ));
+                Vec::new()
+            }
+        };
+
+        // Replica set status
+        let replication = match admin.run_command(doc! { "replSetGetStatus": 1 }).await {
+            Ok(rs_doc) => {
+                let set_name = rs_doc.get_str("set").unwrap_or("replicaSet");
+                let members = rs_doc.get_array("members").ok();
+                let member_count = members.map(|m| m.len() as u64);
+                let my_role = members
+                    .and_then(|arr| {
+                        arr.iter().find_map(|m| {
+                            let d = m.as_document()?;
+                            if d.get_bool("self").unwrap_or(false) {
+                                d.get_str("stateStr").ok().map(|s| s.to_ascii_lowercase())
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                    .unwrap_or_else(|| "replica".to_string());
+                Some(MonitorReplicationInfo {
+                    role: my_role,
+                    replica_count: member_count,
+                    lag_seconds: None,
+                    details: Some(format!("Replica Set: {set_name}")),
+                })
+            }
+            Err(_) => Some(MonitorReplicationInfo {
+                role: "standalone".to_string(),
+                replica_count: None,
+                lag_seconds: None,
+                details: None,
+            }),
+        };
+
+        if status == MonitorHealthStatus::Online && !warnings.is_empty() && uptime_seconds.is_none() {
+            status = MonitorHealthStatus::Degraded;
+        }
+
+        Ok(MonitorSnapshot {
+            connection_id: connection_id.to_string(),
+            engine: EngineKind::Mongo,
+            collected_at: utc_now_rfc3339(),
+            status,
+            latency_ms,
+            server_version,
+            uptime_seconds,
+            tls_active: self.profile.tls.mode != TlsMode::Disable,
+            ssh_tunnel_active: self.profile.ssh.enabled,
+            connections,
+            memory,
+            throughput,
+            replication,
+            available_databases,
+            excluded_databases: Vec::new(),
+            databases,
+            activities,
+            locks: Vec::new(),
+            warnings,
+        })
+    }
+
+    async fn terminate_activity(
+        &self,
+        activity_id: &str,
+        mode: crate::monitor::MonitorTerminateMode,
+    ) -> RiftResult<crate::monitor::MonitorTerminateResponse> {
+        let opid = activity_id
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| RiftError::Validation(format!("Invalid MongoDB opid '{activity_id}'.")))?;
+        let admin = self.client.database("admin");
+        admin
+            .run_command(doc! { "killOp": 1, "op": opid })
+            .await
+            .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+        Ok(crate::monitor::MonitorTerminateResponse {
+            connection_id: self.profile.id.clone(),
+            activity_id: opid.to_string(),
+            mode,
+            succeeded: true,
+            message: format!("Sent killOp for MongoDB operation {opid}."),
+        })
+    }
+
     async fn close(&self) -> RiftResult<()> {
         Ok(())
     }
@@ -1389,6 +1748,24 @@ fn delete_summary_result(deleted_count: u64, started: Instant) -> QueryResult {
         duration_ms: started.elapsed().as_millis() as u64,
         truncated: false,
         notices: Vec::new(),
+    }
+}
+
+fn bson_as_u64(val: &Bson) -> Option<u64> {
+    match val {
+        Bson::Int32(n) => u64::try_from(*n).ok(),
+        Bson::Int64(n) => u64::try_from(*n).ok(),
+        Bson::Double(f) if *f >= 0.0 && f.is_finite() => Some(*f as u64),
+        _ => None,
+    }
+}
+
+fn bson_as_i64(val: &Bson) -> Option<i64> {
+    match val {
+        Bson::Int32(n) => Some(i64::from(*n)),
+        Bson::Int64(n) => Some(*n),
+        Bson::Double(f) if f.is_finite() => Some(*f as i64),
+        _ => None,
     }
 }
 

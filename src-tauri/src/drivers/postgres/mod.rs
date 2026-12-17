@@ -1092,6 +1092,434 @@ impl EngineDriver for PostgresDriver {
         })
     }
 
+    async fn collect_monitor_snapshot(
+        &self,
+        connection_id: &str,
+    ) -> RiftResult<crate::monitor::MonitorSnapshot> {
+        use crate::monitor::{
+            compute_cache_hit_ratio, MonitorActivityEntry, MonitorConnectionsSummary,
+            MonitorDatabaseMetric, MonitorHealthStatus, MonitorLockEntry, MonitorMemoryMetrics,
+            MonitorReplicationInfo, MonitorSnapshot, MonitorThroughputMetrics,
+        };
+        use crate::models::utc_now_rfc3339;
+
+        let started = Instant::now();
+        let client = self.get_client().await?;
+
+        let meta_row = client
+            .query_one(
+                "SELECT version(),
+                        EXTRACT(EPOCH FROM (now() - pg_postmaster_start_time()))::bigint,
+                        pg_is_in_recovery(),
+                        current_setting('max_connections')",
+                &[],
+            )
+            .await
+            .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+
+        let server_version: String = meta_row.get(0);
+        let uptime_seconds = meta_row
+            .try_get::<_, i64>(1)
+            .ok()
+            .and_then(|v| u64::try_from(v).ok());
+        let is_replica = meta_row.try_get::<_, bool>(2).unwrap_or(false);
+        let max_connections = meta_row
+            .try_get::<_, String>(3)
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        let latency_ms = started.elapsed().as_millis() as u64;
+
+        let mut warnings = Vec::new();
+
+        // Connection counts summary
+        let conn_counts = client
+            .query_one(
+                "SELECT COUNT(*)::bigint,
+                        COUNT(*) FILTER (WHERE state = 'active')::bigint,
+                        COUNT(*) FILTER (WHERE state LIKE 'idle%')::bigint,
+                        COUNT(*) FILTER (WHERE wait_event IS NOT NULL AND state = 'active')::bigint
+                 FROM pg_stat_activity",
+                &[],
+            )
+            .await;
+
+        let connections = match conn_counts {
+            Ok(row) => {
+                let total = row
+                    .try_get::<_, i64>(0)
+                    .ok()
+                    .and_then(|v| u64::try_from(v).ok())
+                    .unwrap_or(0);
+                let active = row
+                    .try_get::<_, i64>(1)
+                    .ok()
+                    .and_then(|v| u64::try_from(v).ok())
+                    .unwrap_or(0);
+                let idle = row
+                    .try_get::<_, i64>(2)
+                    .ok()
+                    .and_then(|v| u64::try_from(v).ok());
+                let waiting = row
+                    .try_get::<_, i64>(3)
+                    .ok()
+                    .and_then(|v| u64::try_from(v).ok());
+                MonitorConnectionsSummary {
+                    active,
+                    total,
+                    max: max_connections,
+                    idle,
+                    waiting,
+                }
+            }
+            Err(e) => {
+                warnings.push(format!(
+                    "Could not inspect pg_stat_activity summary: {}",
+                    self.sanitize(&e.to_string())
+                ));
+                MonitorConnectionsSummary {
+                    max: max_connections,
+                    ..Default::default()
+                }
+            }
+        };
+
+        // Per-database stats + sizes
+        let mut size_by_db: HashMap<String, Option<u64>> = HashMap::new();
+        match client
+            .query(
+                "SELECT datname,
+                        CASE WHEN has_database_privilege(datname, 'CONNECT')
+                             THEN pg_database_size(datname)::bigint
+                             ELSE NULL
+                        END
+                 FROM pg_database
+                 ORDER BY datname ASC",
+                &[],
+            )
+            .await
+        {
+            Ok(rows) => {
+                for row in rows {
+                    let name: String = row.get(0);
+                    let size = row
+                        .try_get::<_, Option<i64>>(1)
+                        .ok()
+                        .flatten()
+                        .and_then(|v| u64::try_from(v).ok());
+                    size_by_db.insert(name, size);
+                }
+            }
+            Err(e) => {
+                warnings.push(format!(
+                    "Could not query pg_database sizes: {}",
+                    self.sanitize(&e.to_string())
+                ));
+            }
+        }
+
+        let mut databases = Vec::new();
+        let mut available_databases: Vec<String> = size_by_db.keys().cloned().collect();
+        let mut total_commits: u64 = 0;
+        let mut total_rollbacks: u64 = 0;
+        let mut total_blks_hit: u64 = 0;
+        let mut total_blks_read: u64 = 0;
+        let mut total_deadlocks: u64 = 0;
+
+        match client
+            .query(
+                "SELECT datname,
+                        COALESCE(xact_commit, 0)::bigint,
+                        COALESCE(xact_rollback, 0)::bigint,
+                        COALESCE(blks_hit, 0)::bigint,
+                        COALESCE(blks_read, 0)::bigint,
+                        COALESCE(deadlocks, 0)::bigint,
+                        COALESCE(numbackends, 0)::bigint
+                 FROM pg_stat_database
+                 WHERE datname IS NOT NULL
+                 ORDER BY datname ASC",
+                &[],
+            )
+            .await
+        {
+            Ok(rows) => {
+                for row in rows {
+                    let name: String = row.get(0);
+                    let commits = u64::try_from(row.try_get::<_, i64>(1).unwrap_or(0)).unwrap_or(0);
+                    let rollbacks =
+                        u64::try_from(row.try_get::<_, i64>(2).unwrap_or(0)).unwrap_or(0);
+                    let hits = u64::try_from(row.try_get::<_, i64>(3).unwrap_or(0)).unwrap_or(0);
+                    let reads = u64::try_from(row.try_get::<_, i64>(4).unwrap_or(0)).unwrap_or(0);
+                    let deadlocks =
+                        u64::try_from(row.try_get::<_, i64>(5).unwrap_or(0)).unwrap_or(0);
+                    let backends =
+                        u64::try_from(row.try_get::<_, i64>(6).unwrap_or(0)).ok();
+
+                    total_commits = total_commits.saturating_add(commits);
+                    total_rollbacks = total_rollbacks.saturating_add(rollbacks);
+                    total_blks_hit = total_blks_hit.saturating_add(hits);
+                    total_blks_read = total_blks_read.saturating_add(reads);
+                    total_deadlocks = total_deadlocks.saturating_add(deadlocks);
+
+                    if !available_databases.contains(&name) {
+                        available_databases.push(name.clone());
+                    }
+
+                    let hit_str = compute_cache_hit_ratio(hits, reads)
+                        .map(|r| format!("hit {r:.1}%"))
+                        .unwrap_or_else(|| "hit n/a".to_string());
+
+                    databases.push(MonitorDatabaseMetric {
+                        size_bytes: size_by_db.get(&name).copied().flatten(),
+                        active_connections: backends,
+                        object_count: None,
+                        extra: Some(format!(
+                            "{commits} commits · {rollbacks} rollbacks · {hit_str}"
+                        )),
+                        name,
+                    });
+                }
+            }
+            Err(e) => {
+                warnings.push(format!(
+                    "Could not query pg_stat_database: {}",
+                    self.sanitize(&e.to_string())
+                ));
+            }
+        }
+
+        // Active & idle sessions
+        let activities = match client
+            .query(
+                "SELECT pid::text,
+                        usename,
+                        datname,
+                        host(client_addr),
+                        COALESCE(state, 'active'),
+                        (EXTRACT(EPOCH FROM (now() - COALESCE(query_start, state_change, backend_start))) * 1000)::bigint,
+                        wait_event,
+                        LEFT(COALESCE(query, ''), 2000)
+                 FROM pg_stat_activity
+                 WHERE pid <> pg_backend_pid()
+                 ORDER BY (state = 'active') DESC,
+                          EXTRACT(EPOCH FROM (now() - COALESCE(query_start, state_change, backend_start))) DESC NULLS LAST
+                 LIMIT 200",
+                &[],
+            )
+            .await
+        {
+            Ok(rows) => rows
+                .into_iter()
+                .map(|row| {
+                    let id: String = row.get(0);
+                    let user: Option<String> = row.try_get(1).ok();
+                    let database: Option<String> = row.try_get(2).ok();
+                    let client_addr: Option<String> = row.try_get(3).ok();
+                    let state: String = row.get(4);
+                    let duration_ms = row
+                        .try_get::<_, Option<i64>>(5)
+                        .ok()
+                        .flatten()
+                        .and_then(|v| u64::try_from(v).ok());
+                    let wait_event: Option<String> = row.try_get(6).ok();
+                    let command: String = row.get(7);
+                    MonitorActivityEntry {
+                        id,
+                        user,
+                        database,
+                        client_addr,
+                        state,
+                        duration_ms,
+                        wait_event,
+                        command,
+                        cancellable: true,
+                        terminable: true,
+                    }
+                })
+                .collect(),
+            Err(e) => {
+                warnings.push(format!(
+                    "Could not query pg_stat_activity: {}",
+                    self.sanitize(&e.to_string())
+                ));
+                Vec::new()
+            }
+        };
+
+        // Waiting locks
+        let locks = match client
+            .query(
+                "SELECT l.pid::text,
+                        NULLIF(array_to_string(pg_blocking_pids(l.pid), ', '), ''),
+                        d.datname,
+                        COALESCE(c.relname, l.locktype),
+                        l.mode,
+                        (EXTRACT(EPOCH FROM (now() - COALESCE(a.query_start, a.state_change))) * 1000)::bigint
+                 FROM pg_locks l
+                 LEFT JOIN pg_database d ON d.oid = l.database
+                 LEFT JOIN pg_class c ON c.oid = l.relation
+                 LEFT JOIN pg_stat_activity a ON a.pid = l.pid
+                 WHERE NOT l.granted
+                 ORDER BY 6 DESC NULLS LAST
+                 LIMIT 50",
+                &[],
+            )
+            .await
+        {
+            Ok(rows) => rows
+                .into_iter()
+                .map(|row| MonitorLockEntry {
+                    blocked_pid: row.get(0),
+                    blocking_pid: row.try_get(1).ok(),
+                    database: row.try_get(2).ok(),
+                    relation: row.try_get(3).ok(),
+                    mode: row.get(4),
+                    wait_duration_ms: row
+                        .try_get::<_, Option<i64>>(5)
+                        .ok()
+                        .flatten()
+                        .and_then(|v| u64::try_from(v).ok()),
+                })
+                .collect(),
+            Err(e) => {
+                warnings.push(format!(
+                    "Could not inspect pg_locks: {}",
+                    self.sanitize(&e.to_string())
+                ));
+                Vec::new()
+            }
+        };
+
+        // Replication info
+        let replication = if is_replica {
+            Some(MonitorReplicationInfo {
+                role: "replica".to_string(),
+                replica_count: None,
+                lag_seconds: None,
+                details: Some("Server is in recovery (standby)".to_string()),
+            })
+        } else {
+            match client
+                .query_one(
+                    "SELECT COUNT(*)::bigint,
+                            MAX(EXTRACT(EPOCH FROM replay_lag))::double precision
+                     FROM pg_stat_replication",
+                    &[],
+                )
+                .await
+            {
+                Ok(row) => {
+                    let count = u64::try_from(row.try_get::<_, i64>(0).unwrap_or(0)).ok();
+                    let lag = row.try_get::<_, Option<f64>>(1).ok().flatten();
+                    Some(MonitorReplicationInfo {
+                        role: "primary".to_string(),
+                        replica_count: count,
+                        lag_seconds: lag,
+                        details: count.map(|c| {
+                            if c == 0 {
+                                "Standalone primary (0 replicas)".to_string()
+                            } else {
+                                format!("{c} connected replica(s)")
+                            }
+                        }),
+                    })
+                }
+                Err(_) => Some(MonitorReplicationInfo {
+                    role: "primary".to_string(),
+                    replica_count: None,
+                    lag_seconds: None,
+                    details: None,
+                }),
+            }
+        };
+
+        let cache_hit_ratio = compute_cache_hit_ratio(total_blks_hit, total_blks_read);
+        let high_conn_usage = max_connections
+            .is_some_and(|max| max > 0 && (connections.total as f64 / max as f64) > 0.9);
+        let status = if high_conn_usage
+            || !locks.is_empty()
+            || cache_hit_ratio.is_some_and(|r| r < 80.0)
+        {
+            MonitorHealthStatus::Degraded
+        } else {
+            MonitorHealthStatus::Online
+        };
+
+        Ok(MonitorSnapshot {
+            connection_id: connection_id.to_string(),
+            engine: EngineKind::Postgres,
+            collected_at: utc_now_rfc3339(),
+            status,
+            latency_ms,
+            server_version,
+            uptime_seconds,
+            tls_active: self.profile.tls.mode != TlsMode::Disable,
+            ssh_tunnel_active: self.profile.ssh.enabled,
+            connections,
+            memory: MonitorMemoryMetrics {
+                used_bytes: None,
+                max_bytes: None,
+                rss_bytes: None,
+                cache_hit_ratio,
+                fragmentation_ratio: None,
+                evicted_keys: None,
+                label: Some("Shared Buffers Hit Ratio".to_string()),
+            },
+            throughput: MonitorThroughputMetrics {
+                total_commands_or_queries: Some(total_commits.saturating_add(total_rollbacks)),
+                instantaneous_ops_per_sec: None,
+                commits: Some(total_commits),
+                rollbacks: Some(total_rollbacks),
+                slow_queries: None,
+                deadlocks: Some(total_deadlocks),
+                bytes_in: None,
+                bytes_out: None,
+            },
+            replication,
+            available_databases,
+            excluded_databases: Vec::new(),
+            databases,
+            activities,
+            locks,
+            warnings,
+        })
+    }
+
+    async fn terminate_activity(
+        &self,
+        activity_id: &str,
+        mode: crate::monitor::MonitorTerminateMode,
+    ) -> RiftResult<crate::monitor::MonitorTerminateResponse> {
+        let pid = activity_id
+            .trim()
+            .parse::<i32>()
+            .map_err(|_| RiftError::Validation(format!("Invalid PostgreSQL PID '{activity_id}'.")))?;
+        let client = self.get_client().await?;
+        let sql = match mode {
+            crate::monitor::MonitorTerminateMode::Cancel => "SELECT pg_cancel_backend($1)",
+            crate::monitor::MonitorTerminateMode::Terminate => "SELECT pg_terminate_backend($1)",
+        };
+        let row = client
+            .query_one(sql, &[&pid])
+            .await
+            .map_err(|e| RiftError::QueryExecution(self.sanitize(&e.to_string())))?;
+        let succeeded: bool = row.try_get(0).unwrap_or(false);
+        let action_word = match mode {
+            crate::monitor::MonitorTerminateMode::Cancel => "cancel",
+            crate::monitor::MonitorTerminateMode::Terminate => "terminate",
+        };
+        Ok(crate::monitor::MonitorTerminateResponse {
+            connection_id: self.profile.id.clone(),
+            activity_id: pid.to_string(),
+            mode,
+            succeeded,
+            message: if succeeded {
+                format!("Sent {action_word} signal to PostgreSQL PID {pid}.")
+            } else {
+                format!("PostgreSQL could not {action_word} PID {pid} (already exited or insufficient privileges).")
+            },
+        })
+    }
+
     async fn close(&self) -> RiftResult<()> {
         self.pool.close();
         Ok(())

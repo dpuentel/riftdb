@@ -7,6 +7,7 @@ pub mod export;
 pub mod import;
 pub mod linux_desktop;
 pub mod models;
+pub mod monitor;
 pub mod net;
 pub mod safety;
 pub mod schema_tools;
@@ -23,11 +24,14 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            if let (Some(window), Some(icon)) = (
-                app.get_webview_window("main"),
-                app.default_window_icon(),
-            ) {
-                let _ = window.set_icon(icon.clone());
+            if let Some(window) = app.get_webview_window("main") {
+                if let Some(icon) = app.default_window_icon() {
+                    let _ = window.set_icon(icon.clone());
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    let _ = window.set_decorations(false);
+                }
             }
 
             #[cfg(target_os = "linux")]
@@ -121,6 +125,9 @@ pub fn run() {
             commands::dump::inspect_dump_file,
             commands::dump::restore_dump,
             commands::dump::cancel_restore,
+            commands::monitor::collect_monitor_snapshot,
+            commands::monitor::terminate_monitor_activity,
+            commands::monitor::probe_connections_health,
             commands::schema_tools::introspect_schema_graph,
             commands::schema_tools::compare_schemas,
             commands::schema_tools::write_diagram_export,
