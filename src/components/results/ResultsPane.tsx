@@ -184,7 +184,7 @@ export function ResultsPane({
   return (
     <section
       aria-label="Results pane"
-      className="flex min-h-0 flex-1 flex-col bg-[var(--bg-surface)]"
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)]"
     >
       {/* MultiResultBar + Telemetry Toolbar */}
       <div className="flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-1 text-xs">
@@ -354,7 +354,7 @@ export function ResultsPane({
       </div>
 
       {/* Main content area: Grid + Optional Slide-Over Cell Inspector */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         {error ? (
           <div className="flex-1 overflow-auto p-3">
             <div className="rounded-[var(--radius-md)] border border-[var(--status-danger)] bg-[var(--status-danger-soft)] p-3 font-mono text-xs text-[var(--status-danger)]">

@@ -66,7 +66,7 @@ export function StructureView({
     <section
       aria-label="Table structure and DDL"
       data-testid="structure-view"
-      className="flex min-h-0 flex-1 flex-col bg-[var(--bg-surface)]"
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)]"
     >
       {/* Header */}
       <div className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-base)] px-3">

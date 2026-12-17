@@ -354,7 +354,7 @@ export function MongoViewer({
   const activeTabButtonId = `${tabIdPrefix}-tab-${viewMode}`;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)]">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)]">
       {/* Collection Explorer Quick Bar (Filter / Projection / Sort / Limit) */}
       {quickBar && (
         <form
@@ -520,7 +520,7 @@ export function MongoViewer({
         role="tabpanel"
         aria-labelledby={activeTabButtonId}
         tabIndex={0}
-        className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       >
         {viewMode === "table" && (
           <DataGrid

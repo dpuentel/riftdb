@@ -32,6 +32,7 @@ import {
   useState,
   type KeyboardEvent,
   type MouseEvent,
+  type WheelEvent,
 } from "react";
 import {
   cellToPlainJsValue,
@@ -310,6 +311,12 @@ export function DataGrid({
     return map;
   }, [result.columns]);
 
+  const columnsSignature = useMemo(
+    () => result.columns.map((c) => `${c.name}:${c.data_type}`).join("\u0000"),
+    [result.columns],
+  );
+  const prevColumnsSignatureRef = useRef(columnsSignature);
+
   const columns = useMemo(
     () =>
       result.columns.map((col, idx) =>
@@ -365,10 +372,22 @@ export function DataGrid({
       if (!col) return 160;
       return columnSizing[col.id] ?? col.getSize();
     },
+    paddingStart: ROW_GUTTER_WIDTH,
     overscan: 4,
     initialRect: FALLBACK_VIEWPORT,
     observeElementRect: observeViewportRect,
   });
+
+  useEffect(() => {
+    if (prevColumnsSignatureRef.current !== columnsSignature) {
+      prevColumnsSignatureRef.current = columnsSignature;
+      table.setColumnSizing(defaultSizing);
+      if (scrollContainerRef.current) {
+        scrollContainerRef.current.scrollLeft = 0;
+      }
+      colVirtualizer.measure();
+    }
+  }, [colVirtualizer, columnsSignature, defaultSizing, table]);
 
   useEffect(() => {
     colVirtualizer.measure();
@@ -690,6 +709,17 @@ export function DataGrid({
     colVirtualizer.scrollToIndex(nextCol, { align: "auto" });
   };
 
+  const handleGridWheel = (ev: WheelEvent<HTMLDivElement>) => {
+    const scroller = scrollContainerRef.current;
+    if (!scroller) return;
+    if (ev.shiftKey && ev.deltaX === 0 && ev.deltaY !== 0) {
+      if (scroller.scrollWidth > scroller.clientWidth) {
+        scroller.scrollLeft += ev.deltaY;
+        ev.preventDefault();
+      }
+    }
+  };
+
   if (result.columns.length === 0) {
     return (
       <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--text-secondary)]">
@@ -703,13 +733,17 @@ export function DataGrid({
 
   const virtualRows = rowVirtualizer.getVirtualItems();
   const virtualCols = colVirtualizer.getVirtualItems();
-  const totalColsWidth = colVirtualizer.getTotalSize();
-  const totalTableWidth = ROW_GUTTER_WIDTH + totalColsWidth;
+  const totalTableWidth = Math.max(
+    ROW_GUTTER_WIDTH,
+    colVirtualizer.getTotalSize(),
+  );
   const firstVirtualCol = virtualCols[0];
   const lastVirtualCol = virtualCols[virtualCols.length - 1];
-  const leftPadding = firstVirtualCol ? firstVirtualCol.start : 0;
+  const leftPadding = firstVirtualCol
+    ? Math.max(0, firstVirtualCol.start - ROW_GUTTER_WIDTH)
+    : 0;
   const rightPadding = lastVirtualCol
-    ? Math.max(0, totalColsWidth - lastVirtualCol.end)
+    ? Math.max(0, totalTableWidth - lastVirtualCol.end)
     : 0;
 
   const headerGroups = table.getHeaderGroups();
@@ -747,7 +781,7 @@ export function DataGrid({
     contextRowKey !== null && stagedLookups.deletes.has(contextRowKey);
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <div
         role="status"
         aria-live="polite"
@@ -763,8 +797,9 @@ export function DataGrid({
         aria-label="Query results data grid"
         tabIndex={0}
         onKeyDown={handleGridKeyDown}
+        onWheel={handleGridWheel}
         data-testid="datagrid-scroll-container"
-        className="min-h-0 flex-1 overflow-auto bg-[var(--bg-surface)] focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)]"
+        className="rift-scroll min-h-0 min-w-0 w-full flex-1 overflow-auto bg-[var(--bg-surface)] focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)]"
       >
         <table
           style={{ width: `${totalTableWidth}px`, tableLayout: "fixed" }}

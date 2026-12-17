@@ -310,4 +310,72 @@ describe("DataGrid, ResultsPane, CellInspector & StructureView", () => {
     fireEvent.click(screen.getByRole("button", { name: /Copy DDL/i }));
     expect(writeText).toHaveBeenCalledWith(structure.ddl);
   });
+
+  it("constrains ResultsPane flex width and supports horizontal scrolling across wide tables", () => {
+    const wideColumns: ColumnMeta[] = Array.from({ length: 30 }, (_, idx) => ({
+      name: `col_${idx}`,
+      data_type: "varchar(255)",
+      nullable: true,
+      is_primary_key: idx === 0,
+      is_foreign_key: false,
+      default_value: null,
+    }));
+    const wideResult: QueryResult = {
+      statement_index: 0,
+      columns: wideColumns,
+      rows: [
+        wideColumns.map((_, idx) => ({
+          kind: "string" as const,
+          value: `val_${idx}`,
+        })),
+      ],
+      affected_rows: null,
+      duration_ms: 8,
+      truncated: false,
+      notices: [],
+    };
+
+    render(<ResultsPane results={[wideResult]} activeResultIndex={0} />);
+
+    const resultsPane = screen.getByRole("region", { name: "Results pane" });
+    expect(resultsPane).toHaveClass("min-w-0", "overflow-hidden");
+
+    const scroller = screen.getByTestId("datagrid-scroll-container");
+    expect(scroller).toHaveClass("min-w-0", "overflow-auto");
+
+    const tableEl = scroller.querySelector("table") as HTMLTableElement;
+    expect(tableEl).not.toBeNull();
+    const totalTableWidth = Number.parseFloat(tableEl.style.width);
+    expect(totalTableWidth).toBeGreaterThan(3600);
+
+    // Initially renders leftmost columns and virtualizes far-right columns away
+    expect(screen.getByText("col_0")).toBeInTheDocument();
+    expect(screen.queryByText("col_29")).not.toBeInTheDocument();
+
+    // Mock viewport & scroll dimensions in jsdom, then scroll to the right edge
+    Object.defineProperty(scroller, "clientWidth", {
+      value: 1200,
+      configurable: true,
+    });
+    Object.defineProperty(scroller, "scrollWidth", {
+      value: totalTableWidth,
+      configurable: true,
+    });
+    Object.defineProperty(scroller, "scrollLeft", {
+      value: totalTableWidth - 1200,
+      writable: true,
+      configurable: true,
+    });
+    fireEvent.scroll(scroller);
+
+    expect(screen.getByText("col_29")).toBeInTheDocument();
+    expect(
+      document.querySelector('td[data-row-index="0"][data-col-index="29"]'),
+    ).toHaveTextContent("val_29");
+
+    // Shift + vertical wheel translates to horizontal scroll when horizontally overflowing
+    scroller.scrollLeft = 0;
+    fireEvent.wheel(scroller, { deltaY: 120, deltaX: 0, shiftKey: true });
+    expect(scroller.scrollLeft).toBe(120);
+  });
 });
