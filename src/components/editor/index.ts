@@ -1,6 +1,7 @@
 export { HistoryDrawer, type HistoryDrawerProps } from "./HistoryDrawer";
 export {
   buildMongoCatalogFromNodes,
+  cleanFieldType,
   createMongoAutocompleteSource,
   getMongoCompletionsAt,
   type MongoCollectionSuggestion,
@@ -13,6 +14,11 @@ export {
   type QueryEditorProps,
 } from "./QueryEditor";
 export {
+  TablePicker,
+  type TablePickerOption,
+  type TablePickerProps,
+} from "./TablePicker";
+export {
   createRedisAutocompleteSource,
   getRedisCompletionsAt,
   REDIS_COMMANDS,
@@ -21,8 +27,10 @@ export {
 export {
   buildSchemaCatalogFromNodes,
   createSqlAutocompleteSource,
+  extractColumnType,
   extractStatementAtCursor,
   extractTableAliases,
+  findTablesNeedingColumns,
   getSqlCompletionsAt,
   type SqlColumnSuggestion,
   type SqlSchemaCatalog,

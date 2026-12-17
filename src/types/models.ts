@@ -265,6 +265,7 @@ export interface SavedQuery {
   workspace_id: string;
   connection_id: string | null;
   folder_name: string | null;
+  target_table?: string | null;
   title: string;
   engine: EngineKind;
   body: string;

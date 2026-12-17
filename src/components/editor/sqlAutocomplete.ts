@@ -1,4 +1,9 @@
-import type { Completion, CompletionContext, CompletionSource } from "@codemirror/autocomplete";
+import type {
+  Completion,
+  CompletionContext,
+  CompletionResult,
+  CompletionSource,
+} from "@codemirror/autocomplete";
 import type { SchemaNode } from "@/types";
 
 export interface SqlColumnSuggestion {
@@ -7,6 +12,7 @@ export interface SqlColumnSuggestion {
 }
 
 export interface SqlTableSuggestion {
+  nodeId?: string;
   schema?: string;
   name: string;
   kind: "table" | "view";
@@ -136,7 +142,7 @@ function parseSchemaAndTable(node: SchemaNode): {
   return { name: node.name };
 }
 
-function extractColumnType(detail: string | null): string {
+export function extractColumnType(detail: string | null): string {
   if (!detail) return "column";
   const [rawType] = detail.split("·");
   return rawType?.trim() || detail;
@@ -177,11 +183,15 @@ export function buildSchemaCatalogFromNodes(
 
       const existing = tableMap.get(mapKey);
       if (existing) {
+        if (!existing.nodeId) {
+          existing.nodeId = node.id;
+        }
         if (columns.length > 0 && existing.columns.length === 0) {
           existing.columns = columns;
         }
       } else {
         tableMap.set(mapKey, {
+          nodeId: node.id,
           schema,
           name,
           kind: node.kind === "table" ? "table" : "view",
@@ -246,33 +256,124 @@ function findMatchingTable(
   });
 }
 
+const DOT_ACCESS_REGEX =
+  /(?:^|[\s,(=<>!+\-*/])([A-Za-z_"`][A-Za-z0-9_"`$.]*)\.([A-Za-z0-9_]*)$/;
+const TABLE_POSITION_REGEX =
+  /\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+([A-Za-z0-9_."`]*)$/i;
+
+function getScopedAliases(
+  sqlText: string,
+  pos: number,
+): Map<string, TableReference> {
+  const stmt = extractStatementAtCursor(sqlText, pos, pos, pos);
+  const stmtAliases = extractTableAliases(stmt);
+  if (stmtAliases.size > 0) {
+    return stmtAliases;
+  }
+  return extractTableAliases(sqlText);
+}
+
+function resolveTableForDotPrefix(
+  rawPrefix: string,
+  aliases: Map<string, TableReference>,
+  catalog: SqlSchemaCatalog,
+): SqlTableSuggestion | undefined {
+  const resolvedRef = aliases.get(rawPrefix);
+  if (resolvedRef) {
+    return findMatchingTable(catalog, resolvedRef);
+  }
+  if (rawPrefix.includes(".")) {
+    const dotIdx = rawPrefix.indexOf(".");
+    const schema = rawPrefix.slice(0, dotIdx);
+    const table = rawPrefix.slice(dotIdx + 1);
+    if (table) {
+      return findMatchingTable(catalog, { schema, table });
+    }
+  }
+  return findMatchingTable(catalog, { table: rawPrefix });
+}
+
+function parseTargetTableRef(targetTable?: string | null): TableReference | null {
+  const trimmed = targetTable?.trim();
+  if (!trimmed) return null;
+  const cleaned = trimmed.replace(/["`]/g, "");
+  const dotIdx = cleaned.indexOf(".");
+  if (dotIdx > 0) {
+    return {
+      schema: cleaned.slice(0, dotIdx).trim() || undefined,
+      table: cleaned.slice(dotIdx + 1).trim(),
+    };
+  }
+  return { table: cleaned };
+}
+
+export function findTablesNeedingColumns(
+  sqlText: string,
+  pos: number,
+  catalog: SqlSchemaCatalog,
+  targetTable?: string | null,
+): SqlTableSuggestion[] {
+  const before = sqlText.slice(0, pos);
+  const dotMatch = DOT_ACCESS_REGEX.exec(before);
+  if (dotMatch) {
+    const rawPrefix = (dotMatch[1] ?? "").replace(/["`]/g, "").toLowerCase();
+    const aliases = getScopedAliases(sqlText, pos);
+    const table = resolveTableForDotPrefix(rawPrefix, aliases, catalog);
+    if (table && table.columns.length === 0 && table.nodeId) {
+      return [table];
+    }
+    return [];
+  }
+
+  if (TABLE_POSITION_REGEX.test(before)) {
+    return [];
+  }
+
+  const referencedRefs = new Map(getScopedAliases(sqlText, pos));
+  const fallbackRef = parseTargetTableRef(targetTable);
+  if (fallbackRef && fallbackRef.table) {
+    referencedRefs.set("__target_table__", fallbackRef);
+  }
+
+  const seenNodeIds = new Set<string>();
+  const missing: SqlTableSuggestion[] = [];
+  for (const ref of referencedRefs.values()) {
+    const table = findMatchingTable(catalog, ref);
+    if (
+      table &&
+      table.columns.length === 0 &&
+      table.nodeId &&
+      !seenNodeIds.has(table.nodeId)
+    ) {
+      seenNodeIds.add(table.nodeId);
+      missing.push(table);
+    }
+  }
+  return missing;
+}
+
 export function getSqlCompletionsAt(
   sqlText: string,
   pos: number,
   catalog: SqlSchemaCatalog,
+  targetTable?: string | null,
 ): Completion[] {
   const before = sqlText.slice(0, pos);
 
-  // 1. Dot-qualified completion: "u." or "public.users."
-  const dotMatch =
-    /(?:^|[\s,(=(])([A-Za-z_"`][A-Za-z0-9_"`$.]*)\.([A-Za-z0-9_]*)$/.exec(
-      before,
-    );
+  // 1. Dot-qualified completion: "u.", "users.", or "public.users."
+  const dotMatch = DOT_ACCESS_REGEX.exec(before);
   if (dotMatch) {
     const rawPrefix = (dotMatch[1] ?? "").replace(/["`]/g, "").toLowerCase();
-    const aliases = extractTableAliases(sqlText);
-    const resolvedRef = aliases.get(rawPrefix);
+    const aliases = getScopedAliases(sqlText, pos);
+    const table = resolveTableForDotPrefix(rawPrefix, aliases, catalog);
 
-    if (resolvedRef) {
-      const table = findMatchingTable(catalog, resolvedRef);
-      if (table && table.columns.length > 0) {
-        return table.columns.map((col) => ({
-          label: col.name,
-          type: "property",
-          detail: col.dataType,
-          boost: 25,
-        }));
-      }
+    if (table && table.columns.length > 0) {
+      return table.columns.map((col) => ({
+        label: col.name,
+        type: "property",
+        detail: col.dataType,
+        boost: 25,
+      }));
     }
 
     // Also support schema prefix completion: "public."
@@ -290,9 +391,7 @@ export function getSqlCompletionsAt(
   }
 
   // 2. Table reference position: "FROM ..." / "JOIN ..." / "UPDATE ..."
-  const tablePosMatch = /\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+([A-Za-z0-9_."`]*)$/i.exec(
-    before,
-  );
+  const tablePosMatch = TABLE_POSITION_REGEX.exec(before);
   if (tablePosMatch) {
     const out: Completion[] = [];
     for (const t of catalog.tables) {
@@ -316,7 +415,11 @@ export function getSqlCompletionsAt(
 
   // 3. General expression/clause context
   const completions: Completion[] = [];
-  const referencedRefs = extractTableAliases(sqlText);
+  const referencedRefs = new Map(getScopedAliases(sqlText, pos));
+  const fallbackRef = parseTargetTableRef(targetTable);
+  if (fallbackRef && fallbackRef.table) {
+    referencedRefs.set("__target_table__", fallbackRef);
+  }
   const seenCols = new Set<string>();
 
   for (const ref of referencedRefs.values()) {
@@ -356,10 +459,16 @@ export function getSqlCompletionsAt(
 
 export function createSqlAutocompleteSource(
   catalogRef: { current: SqlSchemaCatalog },
+  onLoadTableColumnsRef?: {
+    current?: (table: SqlTableSuggestion) => Promise<SqlColumnSuggestion[]>;
+  },
+  targetTableRef?: { current: string | null | undefined },
 ): CompletionSource {
-  return (context: CompletionContext) => {
+  return (
+    context: CompletionContext,
+  ): CompletionResult | null | Promise<CompletionResult | null> => {
     const word = context.matchBefore(/[A-Za-z_][A-Za-z0-9_]*/);
-    const dotBefore = context.matchBefore(/[A-Za-z0-9_"`$]+\.[A-Za-z0-9_]*/);
+    const dotBefore = context.matchBefore(/[A-Za-z0-9_"`$.]+\.[A-Za-z0-9_]*/);
 
     if (!dotBefore && !word && !context.explicit) {
       return null;
@@ -369,10 +478,69 @@ export function createSqlAutocompleteSource(
       ? dotBefore.to - (dotBefore.text.split(".").pop()?.length ?? 0)
       : (word?.from ?? context.pos);
 
+    const docText = context.state.doc.toString();
+    const activeTargetTable = targetTableRef?.current ?? null;
+    const loader = onLoadTableColumnsRef?.current;
+    const missingTables = loader
+      ? findTablesNeedingColumns(
+          docText,
+          context.pos,
+          catalogRef.current,
+          activeTargetTable,
+        )
+      : [];
+
+    if (loader && missingTables.length > 0) {
+      return (async (): Promise<CompletionResult | null> => {
+        const loadedEntries = await Promise.all(
+          missingTables.map(async (table) => ({
+            nodeId: table.nodeId!,
+            columns: await loader(table).catch(() => [] as SqlColumnSuggestion[]),
+          })),
+        );
+        if (context.aborted) {
+          return null;
+        }
+        const loadedByNodeId = new Map<string, SqlColumnSuggestion[]>();
+        for (const entry of loadedEntries) {
+          if (entry.columns.length > 0) {
+            loadedByNodeId.set(entry.nodeId, entry.columns);
+          }
+        }
+        const latestCatalog = catalogRef.current;
+        const effectiveCatalog: SqlSchemaCatalog =
+          loadedByNodeId.size > 0
+            ? {
+                tables: latestCatalog.tables.map((t) =>
+                  t.nodeId && t.columns.length === 0 && loadedByNodeId.has(t.nodeId)
+                    ? { ...t, columns: loadedByNodeId.get(t.nodeId)! }
+                    : t,
+                ),
+              }
+            : latestCatalog;
+
+        const options = getSqlCompletionsAt(
+          docText,
+          context.pos,
+          effectiveCatalog,
+          activeTargetTable,
+        );
+        if (options.length === 0) {
+          return null;
+        }
+        return {
+          from,
+          options,
+          validFor: /^[A-Za-z0-9_]*$/,
+        };
+      })();
+    }
+
     const options = getSqlCompletionsAt(
-      context.state.doc.toString(),
+      docText,
       context.pos,
       catalogRef.current,
+      activeTargetTable,
     );
     if (options.length === 0) {
       return null;

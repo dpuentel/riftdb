@@ -32,6 +32,7 @@ export interface WorkspaceTab {
   engine: EngineKind | null;
   environment: EnvironmentTag | null;
   database: string | null;
+  targetTable: string | null;
   query: string;
   dirty: boolean;
   stagedCount: number;
@@ -110,11 +111,14 @@ interface TabsState {
   ) => void;
   updateTabQuery: (id: string, query: string) => void;
   setTabConnection: (id: string, connection: ConnectionProfile | null) => void;
+  setTabTargetTable: (id: string, targetTable: string | null) => void;
   setTabExecutionState: (
     id: string,
     patch: Partial<
       Pick<
         WorkspaceTab,
+        | "savedQueryId"
+        | "targetTable"
         | "running"
         | "activeQueryId"
         | "lastResponse"
@@ -172,6 +176,7 @@ interface PersistedSessionTab {
   engine: EngineKind | null;
   environment: EnvironmentTag | null;
   database: string | null;
+  targetTable?: string | null;
   query: string;
   dirty: boolean;
   objectId: string | null;
@@ -204,6 +209,7 @@ function serializeSessionTabs(
       engine: t.engine,
       environment: t.environment,
       database: t.database,
+      targetTable: t.targetTable,
       query: t.query,
       dirty: t.dirty,
       objectId: t.objectId,
@@ -275,6 +281,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       engine: connection.engine,
       environment: connection.environment,
       database: connection.database_name ?? null,
+      targetTable: null,
       query: hasDraft ? savedDraft : defaultQueryForEngine(connection.engine),
       dirty: false,
       stagedCount: 0,
@@ -321,6 +328,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       engine: connection?.engine ?? null,
       environment: connection?.environment ?? null,
       database: connection?.database_name ?? null,
+      targetTable: null,
       query: defaultQueryForEngine(connection?.engine ?? null),
       dirty: false,
       stagedCount: 0,
@@ -367,6 +375,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       engine: connection?.engine ?? savedQuery.engine,
       environment: connection?.environment ?? null,
       database: connection?.database_name ?? null,
+      targetTable: savedQuery.target_table ?? null,
       query: savedQuery.body,
       dirty: false,
       stagedCount: 0,
@@ -435,6 +444,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       engine: connection.engine,
       environment: connection.environment,
       database: connection.database_name,
+      targetTable: null,
       query: "",
       dirty: false,
       stagedCount: 0,
@@ -493,6 +503,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       engine: connection.engine,
       environment: connection.environment,
       database: `db${db}`,
+      targetTable: null,
       query: "",
       dirty: false,
       stagedCount: 0,
@@ -547,6 +558,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       engine: sourceConnection?.engine ?? null,
       environment: sourceConnection?.environment ?? null,
       database: sourceConnection?.database_name ?? null,
+      targetTable: null,
       query: "",
       dirty: false,
       stagedCount: 0,
@@ -611,6 +623,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       engine: connection.engine,
       environment: connection.environment,
       database: connection.database_name ?? null,
+      targetTable: null,
       query: "",
       dirty: false,
       stagedCount: 0,
@@ -666,6 +679,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       engine: connection?.engine ?? null,
       environment: connection?.environment ?? null,
       database: connection?.database_name ?? null,
+      targetTable: null,
       query: "",
       dirty: false,
       stagedCount: 0,
@@ -840,6 +854,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
           engine: conn?.engine ?? item.engine ?? null,
           environment: conn?.environment ?? item.environment ?? null,
           database: conn?.database_name ?? item.database ?? null,
+          targetTable: sq?.target_table ?? item.targetTable ?? null,
           query: typeof item.query === "string" ? item.query : "",
           dirty: Boolean(item.dirty),
           stagedCount: 0,
@@ -915,6 +930,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
             next = {
               ...next,
               title: sq.title,
+              targetTable: sq.target_table ?? null,
               query: next.dirty ? next.query : sq.body,
             };
           } else {
@@ -958,11 +974,35 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     scheduleSessionPersist(get);
   },
 
+  setTabTargetTable: (id, targetTable) => {
+    const normalized = targetTable?.trim() || null;
+    set((state) => ({
+      tabs: state.tabs.map((t) =>
+        t.id === id
+          ? {
+              ...t,
+              targetTable: normalized,
+              dirty:
+                t.savedQueryId !== null && t.targetTable !== normalized
+                  ? true
+                  : t.dirty,
+            }
+          : t,
+      ),
+    }));
+    scheduleSessionPersist(get);
+  },
+
   setTabExecutionState: (id, patch) => {
     set((state) => ({
       tabs: state.tabs.map((t) => (t.id === id ? { ...t, ...patch } : t)),
     }));
-    if ("dirty" in patch || "title" in patch) {
+    if (
+      "dirty" in patch ||
+      "title" in patch ||
+      "savedQueryId" in patch ||
+      "targetTable" in patch
+    ) {
       scheduleSessionPersist(get);
     }
   },

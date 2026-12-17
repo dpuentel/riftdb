@@ -185,6 +185,7 @@ interface MockSyncSnapshot {
       id: string;
       connection_id: string | null;
       folder_name: string | null;
+      target_table?: string | null;
       title: string;
       engine: EngineKind;
       body: string;
@@ -623,6 +624,7 @@ function createInitialMockState(): MockState {
         workspace_id: defaultWorkspaceId,
         connection_id: "conn-pg-local",
         folder_name: "Diagnostics",
+        target_table: "public.ledger",
         title: "Recent Ledger Entries",
         engine: "postgres",
         body: "SELECT id, account_id, amount, created_at FROM public.ledger ORDER BY id DESC LIMIT 100;",
@@ -1465,9 +1467,20 @@ export async function deleteFolder(folderId: string): Promise<void> {
       statement_hash: null,
     });
   }
-  mockState.folders = mockState.folders.filter((f) => f.id !== folderId);
+  const toDelete = new Set<string>([folderId]);
+  let added = true;
+  while (added) {
+    added = false;
+    for (const f of mockState.folders) {
+      if (f.parent_id && toDelete.has(f.parent_id) && !toDelete.has(f.id)) {
+        toDelete.add(f.id);
+        added = true;
+      }
+    }
+  }
+  mockState.folders = mockState.folders.filter((f) => !toDelete.has(f.id));
   mockState.connections = mockState.connections.map((c) =>
-    c.folder_id === folderId ? { ...c, folder_id: null } : c,
+    c.folder_id && toDelete.has(c.folder_id) ? { ...c, folder_id: null } : c,
   );
 }
 
@@ -2992,6 +3005,8 @@ export async function saveQuery(query: SavedQuery): Promise<SavedQuery> {
   const saved: SavedQuery = {
     ...structuredClone(query),
     id: query.id || `sq-${mockState.savedQueries.length + 1}`,
+    folder_name: query.folder_name?.trim() || null,
+    target_table: query.target_table?.trim() || null,
     title: trimmed,
     sort_order: query.sort_order ?? 0,
     created_at: query.created_at || NOW,
@@ -3972,6 +3987,7 @@ export async function exportWorkspaceBundle(
       id: q.id,
       connection_id: q.connection_id,
       folder_name: q.folder_name,
+      target_table: q.target_table ?? null,
       title: q.title,
       engine: q.engine,
       body: q.body,
@@ -4046,6 +4062,7 @@ export async function importWorkspaceBundle(params: {
       id: string;
       connection_id: string | null;
       folder_name: string | null;
+      target_table?: string | null;
       title: string;
       engine: EngineKind;
       body: string;
@@ -4164,6 +4181,7 @@ export async function importWorkspaceBundle(params: {
         ? (connIdMap.get(sq.connection_id) ?? null)
         : null,
       folder_name: sq.folder_name,
+      target_table: sq.target_table ?? null,
       title: sq.title,
       engine: sq.engine,
       body: sq.body,
@@ -4566,6 +4584,7 @@ function snapshotFromMockWorkspace(workspaceId: string): MockSyncSnapshot {
         id: q.id,
         connection_id: q.connection_id,
         folder_name: q.folder_name,
+        target_table: q.target_table ?? null,
         title: q.title,
         engine: q.engine,
         body: q.body.replace(/\r\n/g, "\n").replace(/\n+$/, ""),
@@ -4656,6 +4675,7 @@ function applyMockSyncSnapshotToWorkspace(
             ? sq.connection_id
             : null,
         folder_name: sq.folder_name,
+        target_table: sq.target_table ?? null,
         title: sq.title,
         engine: sq.engine,
         body: sq.body,

@@ -34,13 +34,17 @@ import {
 import type { EngineKind } from "@/types";
 import {
   createMongoAutocompleteSource,
+  type MongoCollectionSuggestion,
+  type MongoFieldSuggestion,
   type MongoSchemaCatalog,
 } from "./mongoAutocomplete";
 import { createRedisAutocompleteSource } from "./redisAutocomplete";
 import {
   createSqlAutocompleteSource,
   extractStatementAtCursor,
+  type SqlColumnSuggestion,
   type SqlSchemaCatalog,
+  type SqlTableSuggestion,
 } from "./sqlAutocomplete";
 
 export interface QueryEditorHandle {
@@ -53,6 +57,11 @@ export interface QueryEditorProps {
   engine: EngineKind | null;
   catalog: SqlSchemaCatalog;
   mongoCatalog?: MongoSchemaCatalog;
+  targetTable?: string | null;
+  onLoadTableColumns?: (table: SqlTableSuggestion) => Promise<SqlColumnSuggestion[]>;
+  onLoadCollectionFields?: (
+    collection: MongoCollectionSuggestion,
+  ) => Promise<MongoFieldSuggestion[]>;
   placeholderText?: string;
   onChange: (value: string) => void;
   onRun?: (sqlText: string) => void;
@@ -161,6 +170,9 @@ export const QueryEditor = forwardRef<QueryEditorHandle, QueryEditorProps>(
       engine,
       catalog,
       mongoCatalog = { collections: [] },
+      targetTable = null,
+      onLoadTableColumns,
+      onLoadCollectionFields,
       placeholderText = "Write SQL, MongoDB MQL, or Redis commands...",
       onChange,
       onRun,
@@ -179,6 +191,12 @@ export const QueryEditor = forwardRef<QueryEditorHandle, QueryEditorProps>(
     catalogRef.current = catalog;
     const mongoCatalogRef = useRef<MongoSchemaCatalog>(mongoCatalog);
     mongoCatalogRef.current = mongoCatalog;
+    const onLoadTableColumnsRef = useRef(onLoadTableColumns);
+    onLoadTableColumnsRef.current = onLoadTableColumns;
+    const onLoadCollectionFieldsRef = useRef(onLoadCollectionFields);
+    onLoadCollectionFieldsRef.current = onLoadCollectionFields;
+    const targetTableRef = useRef(targetTable);
+    targetTableRef.current = targetTable;
 
     const callbacksRef = useRef({
       onChange,
@@ -221,7 +239,13 @@ export const QueryEditor = forwardRef<QueryEditorHandle, QueryEditorProps>(
         if (targetEngine === "mongo") {
           return [
             EditorState.languageData.of(() => [
-              { autocomplete: createMongoAutocompleteSource(mongoCatalogRef) },
+              {
+                autocomplete: createMongoAutocompleteSource(
+                  mongoCatalogRef,
+                  onLoadCollectionFieldsRef,
+                  targetTableRef,
+                ),
+              },
             ]),
           ];
         }
@@ -234,7 +258,11 @@ export const QueryEditor = forwardRef<QueryEditorHandle, QueryEditorProps>(
         }
         const lang = sql({ dialect: getSqlDialect(targetEngine) });
         const customOverride = lang.language.data.of({
-          autocomplete: createSqlAutocompleteSource(catalogRef),
+          autocomplete: createSqlAutocompleteSource(
+            catalogRef,
+            onLoadTableColumnsRef,
+            targetTableRef,
+          ),
         });
         return [lang, customOverride];
       },

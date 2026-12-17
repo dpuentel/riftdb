@@ -1,6 +1,7 @@
 import type {
   Completion,
   CompletionContext,
+  CompletionResult,
   CompletionSource,
 } from "@codemirror/autocomplete";
 import type { SchemaNode } from "@/types";
@@ -11,6 +12,7 @@ export interface MongoFieldSuggestion {
 }
 
 export interface MongoCollectionSuggestion {
+  nodeId?: string;
   database?: string;
   name: string;
   fields: MongoFieldSuggestion[];
@@ -126,7 +128,7 @@ function parseMongoNodeName(node: SchemaNode): { database?: string; name: string
   return { name: node.name };
 }
 
-function cleanFieldType(detail: string | null): string {
+export function cleanFieldType(detail: string | null): string {
   if (!detail) return "field";
   const [raw] = detail.split("·");
   return raw?.trim() || detail;
@@ -160,11 +162,14 @@ export function buildMongoCatalogFromNodes(
 
       const existing = collectionMap.get(mapKey);
       if (existing) {
+        if (!existing.nodeId) {
+          existing.nodeId = node.id;
+        }
         if (fields.length > 0 && existing.fields.length === 0) {
           existing.fields = fields;
         }
       } else {
-        collectionMap.set(mapKey, { database, name, fields });
+        collectionMap.set(mapKey, { nodeId: node.id, database, name, fields });
       }
     }
   }
@@ -191,6 +196,7 @@ export function getMongoCompletionsAt(
   mqlText: string,
   pos: number,
   catalog: MongoSchemaCatalog,
+  targetCollection?: string | null,
 ): Completion[] {
   const before = mqlText.slice(0, pos);
 
@@ -256,7 +262,10 @@ export function getMongoCompletionsAt(
 
   // 5. Inside document/pipeline args: suggest sampled fields + `$` operators + EJSON helpers
   const out: Completion[] = [];
-  const activeColName = extractTargetCollectionName(mqlText);
+  const activeColName =
+    extractTargetCollectionName(mqlText) ??
+    targetCollection?.split(".").pop()?.trim() ??
+    null;
   const matchedCol = activeColName
     ? catalog.collections.find(
         (c) => c.name.toLowerCase() === activeColName.toLowerCase(),
@@ -304,8 +313,16 @@ export function getMongoCompletionsAt(
 
 export function createMongoAutocompleteSource(
   catalogRef: { current: MongoSchemaCatalog },
+  onLoadCollectionFieldsRef?: {
+    current?: (
+      collection: MongoCollectionSuggestion,
+    ) => Promise<MongoFieldSuggestion[]>;
+  },
+  targetTableRef?: { current: string | null | undefined },
 ): CompletionSource {
-  return (context: CompletionContext) => {
+  return (
+    context: CompletionContext,
+  ): CompletionResult | null | Promise<CompletionResult | null> => {
     const opMatch = context.matchBefore(/\$[A-Za-z0-9_]*/);
     const wordMatch = context.matchBefore(/[A-Za-z_][A-Za-z0-9_.]*/);
     const dotMatch = context.matchBefore(/\.[A-Za-z0-9_]*/);
@@ -324,10 +341,68 @@ export function createMongoAutocompleteSource(
       from = wordMatch.to - (parts[parts.length - 1]?.length ?? 0);
     }
 
+    const docText = context.state.doc.toString();
+    const activeTargetTable = targetTableRef?.current ?? null;
+    const loader = onLoadCollectionFieldsRef?.current;
+    const activeColName =
+      extractTargetCollectionName(docText) ??
+      activeTargetTable?.split(".").pop()?.trim() ??
+      null;
+    const targetCol = activeColName
+      ? catalogRef.current.collections.find(
+          (c) => c.name.toLowerCase() === activeColName.toLowerCase(),
+        )
+      : undefined;
+
+    if (
+      loader &&
+      targetCol &&
+      targetCol.fields.length === 0 &&
+      targetCol.nodeId &&
+      !opMatch &&
+      !dotMatch
+    ) {
+      return (async (): Promise<CompletionResult | null> => {
+        const fields = await loader(targetCol).catch(
+          () => [] as MongoFieldSuggestion[],
+        );
+        if (context.aborted) {
+          return null;
+        }
+        const latestCatalog = catalogRef.current;
+        const effectiveCatalog: MongoSchemaCatalog =
+          fields.length > 0
+            ? {
+                collections: latestCatalog.collections.map((c) =>
+                  c.nodeId === targetCol.nodeId && c.fields.length === 0
+                    ? { ...c, fields }
+                    : c,
+                ),
+              }
+            : latestCatalog;
+
+        const options = getMongoCompletionsAt(
+          docText,
+          context.pos,
+          effectiveCatalog,
+          activeTargetTable,
+        );
+        if (options.length === 0) {
+          return null;
+        }
+        return {
+          from,
+          options,
+          validFor: /^[$A-Za-z0-9_]*$/,
+        };
+      })();
+    }
+
     const options = getMongoCompletionsAt(
-      context.state.doc.toString(),
+      docText,
       context.pos,
       catalogRef.current,
+      activeTargetTable,
     );
     if (options.length === 0) {
       return null;

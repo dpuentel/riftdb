@@ -1,12 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { CompletionContext } from "@codemirror/autocomplete";
+import { EditorState } from "@codemirror/state";
+import { describe, expect, it, vi } from "vitest";
 import {
   buildSchemaCatalogFromNodes,
+  createSqlAutocompleteSource,
   extractStatementAtCursor,
   extractTableAliases,
   getSqlCompletionsAt,
+  type SqlColumnSuggestion,
   type SqlSchemaCatalog,
+  type SqlTableSuggestion,
 } from "./sqlAutocomplete";
 import { formatSqlQuery } from "@/lib/formatters";
+import {
+  buildTemplateQueryForTable,
+  inferPrimaryTableFromQuery,
+} from "@/lib/tableTarget";
 import type { SchemaNode } from "@/types";
 
 const SAMPLE_CATALOG: SqlSchemaCatalog = {
@@ -105,6 +114,7 @@ describe("sqlAutocomplete & SQL formatting helpers", () => {
     const catalog = buildSchemaCatalogFromNodes("conn-1", nodes);
     expect(catalog.tables).toHaveLength(1);
     expect(catalog.tables[0]).toEqual({
+      nodeId: "table:public.ledger",
       schema: "public",
       name: "ledger",
       kind: "table",
@@ -141,5 +151,159 @@ describe("sqlAutocomplete & SQL formatting helpers", () => {
     );
     expect(formattedMysql).toContain("SELECT");
     expect(formattedMysql).toContain("`app`.`orders`");
+  });
+
+  it("suggests columns for direct table. and schema.table. prefixes, operators, WHERE, SET, and INSERT INTO", () => {
+    const directQuery = "SELECT users.";
+    const directCompletions = getSqlCompletionsAt(
+      directQuery,
+      directQuery.length,
+      SAMPLE_CATALOG,
+    );
+    expect(directCompletions.map((c) => c.label)).toEqual([
+      "id",
+      "email",
+      "created_at",
+    ]);
+
+    const schemaTableQuery = "SELECT public.orders.";
+    const schemaTableCompletions = getSqlCompletionsAt(
+      schemaTableQuery,
+      schemaTableQuery.length,
+      SAMPLE_CATALOG,
+    );
+    expect(schemaTableCompletions.map((c) => c.label)).toEqual([
+      "id",
+      "user_id",
+      "total",
+    ]);
+
+    const operatorQuery =
+      "SELECT * FROM orders o JOIN users u ON o.user_id=u.";
+    const opCompletions = getSqlCompletionsAt(
+      operatorQuery,
+      operatorQuery.length,
+      SAMPLE_CATALOG,
+    );
+    expect(opCompletions.map((c) => c.label)).toContain("email");
+
+    const whereQuery = "SELECT * FROM users WHERE ";
+    const whereCompletions = getSqlCompletionsAt(
+      whereQuery,
+      whereQuery.length,
+      SAMPLE_CATALOG,
+    );
+    expect(
+      whereCompletions.filter((c) => c.type === "property").map((c) => c.label),
+    ).toEqual(["id", "email", "created_at"]);
+
+    const updateQuery = "UPDATE users SET ";
+    const updateCompletions = getSqlCompletionsAt(
+      updateQuery,
+      updateQuery.length,
+      SAMPLE_CATALOG,
+    );
+    expect(
+      updateCompletions
+        .filter((c) => c.type === "property")
+        .map((c) => c.label),
+    ).toEqual(["id", "email", "created_at"]);
+
+    const insertQuery = "INSERT INTO orders (";
+    const insertCompletions = getSqlCompletionsAt(
+      insertQuery,
+      insertQuery.length,
+      SAMPLE_CATALOG,
+    );
+    expect(
+      insertCompletions
+        .filter((c) => c.type === "property")
+        .map((c) => c.label),
+    ).toEqual(["id", "user_id", "total"]);
+  });
+
+  it("lazily loads table columns on demand via createSqlAutocompleteSource when columns are initially empty", async () => {
+    const unloadedCatalog: SqlSchemaCatalog = {
+      tables: [
+        {
+          nodeId: "table:public.ledger",
+          schema: "public",
+          name: "ledger",
+          kind: "table",
+          columns: [],
+        },
+      ],
+    };
+
+    const loadColumns = vi.fn(
+      async (table: SqlTableSuggestion): Promise<SqlColumnSuggestion[]> => {
+        if (table.nodeId === "table:public.ledger") {
+          return [
+            { name: "id", dataType: "bigint" },
+            { name: "amount", dataType: "numeric(12,2)" },
+            { name: "currency", dataType: "text" },
+          ];
+        }
+        return [];
+      },
+    );
+
+    const source = createSqlAutocompleteSource(
+      { current: unloadedCatalog },
+      { current: loadColumns },
+    );
+
+    const dotDoc = "SELECT l. FROM public.ledger l";
+    const dotContext = new CompletionContext(
+      EditorState.create({ doc: dotDoc }),
+      dotDoc.indexOf("l.") + 2,
+      false,
+    );
+    const dotResult = await source(dotContext);
+    expect(loadColumns).toHaveBeenCalledTimes(1);
+    expect(dotResult?.options.map((o) => o.label)).toEqual([
+      "id",
+      "amount",
+      "currency",
+    ]);
+
+    const whereDoc = "SELECT * FROM ledger WHERE am";
+    const whereContext = new CompletionContext(
+      EditorState.create({ doc: whereDoc }),
+      whereDoc.length,
+      false,
+    );
+    const whereResult = await source(whereContext);
+    expect(whereResult?.options.map((o) => o.label)).toContain("amount");
+  });
+
+  it("includes targetTable columns before FROM is written and infers/templates primary tables", () => {
+    const completions = getSqlCompletionsAt(
+      "SELECT ",
+      7,
+      SAMPLE_CATALOG,
+      "public.orders",
+    );
+    expect(
+      completions.filter((c) => c.type === "property").map((c) => c.label),
+    ).toEqual(["id", "user_id", "total"]);
+
+    expect(
+      inferPrimaryTableFromQuery(
+        "SELECT id, amount FROM public.ledger WHERE id > 1;",
+        "postgres",
+      ),
+    ).toBe("public.ledger");
+    expect(
+      inferPrimaryTableFromQuery('db.events.find({ active: true })', "mongo"),
+    ).toBe("events");
+    expect(inferPrimaryTableFromQuery("GET user:1", "redis")).toBeNull();
+
+    expect(buildTemplateQueryForTable("public.ledger", "postgres", 50)).toBe(
+      "SELECT *\nFROM public.ledger\nLIMIT 50;",
+    );
+    expect(buildTemplateQueryForTable("events", "mongo", 25)).toBe(
+      "db.events.find({}).limit(25)",
+    );
   });
 });
