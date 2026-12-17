@@ -1,3 +1,4 @@
+import { transform } from "sucrase";
 import { formatCellValue } from "@/lib/cellFormat";
 import { formatJsonPretty } from "@/lib/formatters";
 import type {
@@ -195,54 +196,361 @@ export function decodeBuiltIn(
 }
 
 /**
- * Strips common TypeScript-only constructs (`interface`, `type` aliases, parameter/return
- * type annotations, simple variable type annotations, and `as Type` assertions) so user-authored
- * TS decoder scripts execute cleanly without external compiler bloat.
+ * Transforms TypeScript decoder scripts into standard JavaScript using `sucrase`
+ * so complex type aliases, index signatures, generics, and unions work reliably
+ * without corrupting string literals or comments.
  */
 export function stripTypeScriptForDecoder(code: string): string {
-  let out = code
-    .replace(/^\s*(?:export\s+)?interface\s+\w+[^{]*\{[^}]*\}\s*;?/gm, "")
-    .replace(/^\s*(?:export\s+)?type\s+\w+\s*=\s*[^;\n]+;?/gm, "");
-
-  // Parameter type annotations: `(a: string, b?: number) =>` or `function decode(a: string)`
-  out = out.replace(
-    /(\b[A-Za-z_$][\w$]*)\s*\??\s*:\s*(?:Record<[^)>]+>|Array<[^)>]+>|Promise<[^)>]+>|[A-Za-z_$][\w$.[\]| &\s<>]*?)(?=\s*[,)=])/g,
-    "$1",
-  );
-
-  // Arrow/function return type annotations before `{` or `=>`
-  out = out.replace(
-    /\)\s*:\s*(?:Record<[^=>{]+>|Array<[^=>{]+>|[A-Za-z_$][\w$.[\]| &\s<>]*?)(?=\s*(?:=>|\{))/g,
-    ") ",
-  );
-
-  // `const x: Type = ...` or `let x: Type = ...`
-  out = out.replace(
-    /\b(const|let|var)\s+([A-Za-z_$][\w$]*)\s*:\s*[^=;\n]+=/g,
-    "$1 $2 =",
-  );
-
-  // Non-null / `as Type` assertions
-  out = out.replace(/\s+as\s+(?:const|[A-Za-z_$][\w$.[\]<>| &]*)/g, "");
-  return out.trim();
+  const result = transform(code, {
+    transforms: ["typescript"],
+    disableESTransforms: true,
+  });
+  return result.code.trim();
 }
 
-function buildDecoderBody(transpiledCode: string): string {
-  const trimmed = transpiledCode.trim();
-  if (
-    /^\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/.test(
-      trimmed,
-    )
-  ) {
+function skipWsAndComments(
+  code: string,
+  startPos: number,
+  skipSemis = false,
+): number {
+  let i = startPos;
+  while (i < code.length) {
+    const ch = code[i]!;
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      i += 1;
+      continue;
+    }
+    if (skipSemis && ch === ";") {
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && code[i + 1] === "/") {
+      i += 2;
+      while (i < code.length && code[i] !== "\n") {
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "/" && code[i + 1] === "*") {
+      i += 2;
+      while (
+        i < code.length &&
+        !(code[i] === "*" && code[i + 1] === "/")
+      ) {
+        i += 1;
+      }
+      i = i < code.length ? i + 2 : code.length;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
+function skipQuotedLiteral(code: string, startPos: number): number {
+  const quote = code[startPos]!;
+  let i = startPos + 1;
+  while (i < code.length) {
+    const ch = code[i]!;
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (quote === "`" && ch === "$" && code[i + 1] === "{") {
+      const innerEnd = scanBalancedPair(code, i + 1, "{", "}");
+      i = innerEnd > i + 1 ? innerEnd : i + 2;
+      continue;
+    }
+    if (ch === quote) {
+      return i + 1;
+    }
+    i += 1;
+  }
+  return code.length;
+}
+
+function skipRegexLiteral(code: string, startPos: number): number {
+  let i = startPos + 1;
+  let inClass = false;
+  while (i < code.length) {
+    const ch = code[i]!;
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (ch === "[" && !inClass) {
+      inClass = true;
+      i += 1;
+      continue;
+    }
+    if (ch === "]" && inClass) {
+      inClass = false;
+      i += 1;
+      continue;
+    }
+    if (ch === "\n" || ch === "\r") {
+      return startPos + 1;
+    }
+    if (ch === "/" && !inClass) {
+      i += 1;
+      while (i < code.length && /[A-Za-z]/.test(code[i]!)) {
+        i += 1;
+      }
+      return i;
+    }
+    i += 1;
+  }
+  return code.length;
+}
+
+function canSlashStartRegex(prevChar: string | null, prevWord: string): boolean {
+  if (prevWord === "return" || prevWord === "throw" || prevWord === "typeof") {
+    return true;
+  }
+  if (!prevChar) return true;
+  return "(=[,:;!?&|+-*%^~{}<>".includes(prevChar);
+}
+
+function scanBalancedPair(
+  code: string,
+  openPos: number,
+  openChar: "(" | "{",
+  closeChar: ")" | "}",
+): number {
+  let depth = 0;
+  let i = openPos;
+  let prevNonWs: string | null = null;
+  let prevWord = "";
+
+  while (i < code.length) {
+    const ch = code[i]!;
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && (code[i + 1] === "/" || code[i + 1] === "*")) {
+      i = skipWsAndComments(code, i);
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      i = skipQuotedLiteral(code, i);
+      prevNonWs = ch;
+      prevWord = "";
+      continue;
+    }
+    if (ch === "/" && canSlashStartRegex(prevNonWs, prevWord)) {
+      i = skipRegexLiteral(code, i);
+      prevNonWs = "/";
+      prevWord = "";
+      continue;
+    }
+
+    if (ch === openChar) {
+      depth += 1;
+      prevNonWs = ch;
+      prevWord = "";
+      i += 1;
+      continue;
+    }
+    if (ch === closeChar) {
+      depth -= 1;
+      prevNonWs = ch;
+      prevWord = "";
+      i += 1;
+      if (depth === 0) {
+        return i;
+      }
+      continue;
+    }
+
+    if (/[A-Za-z_$]/.test(ch)) {
+      let end = i + 1;
+      while (end < code.length && /[\w$]/.test(code[end]!)) {
+        end += 1;
+      }
+      prevWord = code.slice(i, end);
+      prevNonWs = prevWord[prevWord.length - 1] ?? null;
+      i = end;
+      continue;
+    }
+
+    prevNonWs = ch;
+    prevWord = "";
+    i += 1;
+  }
+
+  return -1;
+}
+
+function scanConciseArrowEnd(code: string, exprStart: number): number {
+  let parenDepth = 0;
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  let i = exprStart;
+  let prevNonWs: string | null = null;
+  let prevWord = "";
+
+  while (i < code.length) {
+    const ch = code[i]!;
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && (code[i + 1] === "/" || code[i + 1] === "*")) {
+      const afterComment = skipWsAndComments(code, i);
+      if (parenDepth === 0 && braceDepth === 0 && bracketDepth === 0) {
+        // Trim trailing comment once expression ends if followed only by ws/semis/comments
+        const tailCheck = skipWsAndComments(code, afterComment, true);
+        if (tailCheck >= code.length) {
+          return i;
+        }
+      }
+      i = afterComment;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      i = skipQuotedLiteral(code, i);
+      prevNonWs = ch;
+      prevWord = "";
+      continue;
+    }
+    if (ch === "/" && canSlashStartRegex(prevNonWs, prevWord)) {
+      i = skipRegexLiteral(code, i);
+      prevNonWs = "/";
+      prevWord = "";
+      continue;
+    }
+
+    if (ch === "(") parenDepth += 1;
+    else if (ch === ")" && parenDepth > 0) parenDepth -= 1;
+    else if (ch === "{") braceDepth += 1;
+    else if (ch === "}" && braceDepth > 0) braceDepth -= 1;
+    else if (ch === "[") bracketDepth += 1;
+    else if (ch === "]" && bracketDepth > 0) bracketDepth -= 1;
+    else if (
+      ch === ";" &&
+      parenDepth === 0 &&
+      braceDepth === 0 &&
+      bracketDepth === 0
+    ) {
+      return i;
+    }
+
+    if (/[A-Za-z_$]/.test(ch)) {
+      let end = i + 1;
+      while (end < code.length && /[\w$]/.test(code[end]!)) {
+        end += 1;
+      }
+      prevWord = code.slice(i, end);
+      prevNonWs = prevWord[prevWord.length - 1] ?? null;
+      i = end;
+      continue;
+    }
+
+    prevNonWs = ch;
+    prevWord = "";
+    i += 1;
+  }
+
+  return code.length;
+}
+
+function extractSingleDecoderFunction(code: string): string | null {
+  let start = skipWsAndComments(code, 0, true);
+  if (start >= code.length) return null;
+
+  const exportMatch = /^export\s+default\s+/.exec(code.slice(start));
+  if (exportMatch) {
+    start = skipWsAndComments(code, start + exportMatch[0].length, true);
+  }
+  if (start >= code.length) return null;
+
+  let cursor = start;
+  const asyncMatch = /^async\s+/.exec(code.slice(cursor));
+  if (asyncMatch) {
+    cursor = skipWsAndComments(code, cursor + asyncMatch[0].length);
+  }
+
+  // Case 1: function / async function declaration or expression
+  const fnKw = /^function\b/.exec(code.slice(cursor));
+  if (fnKw) {
+    let scan = cursor + fnKw[0].length;
+    scan = skipWsAndComments(code, scan);
+    if (code[scan] === "*") {
+      scan = skipWsAndComments(code, scan + 1);
+    }
+    const nameMatch = /^[A-Za-z_$][\w$]*/.exec(code.slice(scan));
+    if (nameMatch) {
+      scan = skipWsAndComments(code, scan + nameMatch[0].length);
+    }
+    if (code[scan] !== "(") return null;
+    const afterParams = scanBalancedPair(code, scan, "(", ")");
+    if (afterParams < 0) return null;
+    const braceStart = skipWsAndComments(code, afterParams);
+    if (code[braceStart] !== "{") return null;
+    const afterBody = scanBalancedPair(code, braceStart, "{", "}");
+    if (afterBody < 0) return null;
+    const tail = skipWsAndComments(code, afterBody, true);
+    if (tail < code.length) return null;
+    return code.slice(start, afterBody).trimEnd();
+  }
+
+  // Case 2: parenthesized arrow function `(params) => body`
+  if (code[cursor] === "(") {
+    const afterParams = scanBalancedPair(code, cursor, "(", ")");
+    if (afterParams < 0) return null;
+    const arrowPos = skipWsAndComments(code, afterParams);
+    if (code.slice(arrowPos, arrowPos + 2) !== "=>") return null;
+    const bodyStart = skipWsAndComments(code, arrowPos + 2);
+    if (code[bodyStart] === "{") {
+      const afterBody = scanBalancedPair(code, bodyStart, "{", "}");
+      if (afterBody < 0) return null;
+      const tail = skipWsAndComments(code, afterBody, true);
+      if (tail < code.length) return null;
+      return code.slice(start, afterBody).trimEnd();
+    }
+    const exprEnd = scanConciseArrowEnd(code, bodyStart);
+    const tail = skipWsAndComments(code, exprEnd, true);
+    if (tail < code.length) return null;
+    return code.slice(start, exprEnd).trimEnd();
+  }
+
+  // Case 3: single-ident arrow function `value => body`
+  const identMatch = /^[A-Za-z_$][\w$]*/.exec(code.slice(cursor));
+  if (identMatch) {
+    const arrowPos = skipWsAndComments(code, cursor + identMatch[0].length);
+    if (code.slice(arrowPos, arrowPos + 2) !== "=>") return null;
+    const bodyStart = skipWsAndComments(code, arrowPos + 2);
+    if (code[bodyStart] === "{") {
+      const afterBody = scanBalancedPair(code, bodyStart, "{", "}");
+      if (afterBody < 0) return null;
+      const tail = skipWsAndComments(code, afterBody, true);
+      if (tail < code.length) return null;
+      return code.slice(start, afterBody).trimEnd();
+    }
+    const exprEnd = scanConciseArrowEnd(code, bodyStart);
+    const tail = skipWsAndComments(code, exprEnd, true);
+    if (tail < code.length) return null;
+    return code.slice(start, exprEnd).trimEnd();
+  }
+
+  return null;
+}
+
+export function buildDecoderBody(transpiledCode: string): string {
+  const singleFn = extractSingleDecoderFunction(transpiledCode);
+  if (singleFn) {
     return `
-      const __decodeFn = (${trimmed});
+      const __decodeFn = (
+${singleFn}
+      );
       if (typeof __decodeFn !== "function") {
         throw new Error("Decoder script must evaluate to a function (value, row, column) => result.");
       }
       return __decodeFn(value, row, column);
     `;
   }
-  return trimmed;
+  return transpiledCode.trim();
 }
 
 const DEFAULT_DECODER_TEMPLATE = `// Return decoded string or JSON object
@@ -321,14 +629,14 @@ export function evaluateCustomDecoderSync(
     };
   }
 
-  const transpiled =
-    script.language === "ts"
-      ? stripTypeScriptForDecoder(script.code)
-      : script.code;
-  const body = buildDecoderBody(transpiled);
   const inputVal = cellToPlainJsValue(cell);
 
   try {
+    const transpiled =
+      script.language === "ts"
+        ? stripTypeScriptForDecoder(script.code)
+        : script.code;
+    const body = buildDecoderBody(transpiled);
     // Freeze passed row object to avoid mutating grid state
     const safeRow = Object.freeze({ ...rowObj });
     const argNames = [
@@ -410,52 +718,82 @@ export async function evaluateCustomDecoderIsolated(
   columnName: string,
   timeoutMs = 250,
 ): Promise<DecoderExecutionResult> {
+  const activeLabel = `Script: ${script.name}`;
+  if (cell.kind === "null") {
+    return {
+      ok: true,
+      decoded: "NULL",
+      isJson: false,
+      error: null,
+      activeLabel,
+    };
+  }
+
   if (typeof Worker === "undefined" || typeof Blob === "undefined") {
     return evaluateCustomDecoderSync(script, cell, rowObj, columnName);
   }
 
-  const transpiled =
-    script.language === "ts"
-      ? stripTypeScriptForDecoder(script.code)
-      : script.code;
-  const body = buildDecoderBody(transpiled);
-  const workerSource = `
-    self.onmessage = function (ev) {
-      var data = ev.data;
-      try {
-        var decodeBase64 = function (s) {
-          var std = String(s || "").replace(/\\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
-          while (std.length % 4) std += "=";
-          var bin = atob(std);
-          var bytes = new Uint8Array(bin.length);
-          for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-          return new TextDecoder("utf-8").decode(bytes);
-        };
-        var fn = new Function(
-          "value", "row", "column", "decodeBase64",
-          "window", "document", "self", "globalThis", "fetch", "XMLHttpRequest",
-          "WebSocket", "EventSource", "importScripts", "indexedDB", "caches",
-          "navigator", "localStorage", "sessionStorage",
-          '"use strict";\\n' + data.body
-        );
-        var res = fn(data.value, data.row, data.column, decodeBase64);
-        self.postMessage({ ok: true, result: res });
-      } catch (err) {
-        self.postMessage({ ok: false, error: err && err.message ? err.message : String(err) });
-      }
-    };
-  `;
+  let blobUrl: string | null = null;
+  let worker: Worker;
+  try {
+    const transpiled =
+      script.language === "ts"
+        ? stripTypeScriptForDecoder(script.code)
+        : script.code;
+    const body = buildDecoderBody(transpiled);
+    const blockedArgsList = BLOCKED_GLOBALS.join(", ");
+    const workerSource = `
+      self.onmessage = function (ev) {
+        var data = ev.data;
+        try {
+          var decodeBase64 = function (s) {
+            var std = String(s || "").replace(/\\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+            while (std.length % 4) std += "=";
+            var bin = atob(std);
+            var bytes = new Uint8Array(bin.length);
+            for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            return new TextDecoder("utf-8").decode(bytes);
+          };
+          var __runDecoder = function (
+            value, row, column, decodeBase64, atob, btoa, TextDecoder, TextEncoder,
+            ${blockedArgsList}
+          ) {
+            "use strict";
+            ${body}
+          };
+          var res = __runDecoder(
+            data.value, data.row, data.column, decodeBase64, atob, btoa, TextDecoder, TextEncoder
+          );
+          self.postMessage({ ok: true, result: res });
+        } catch (err) {
+          self.postMessage({ ok: false, error: err && err.message ? err.message : String(err) });
+        }
+      };
+    `;
 
-  const blobUrl = URL.createObjectURL(
-    new Blob([workerSource], { type: "application/javascript" }),
-  );
-  const worker = new Worker(blobUrl);
-  const activeLabel = `Script: ${script.name}`;
+    blobUrl = URL.createObjectURL(
+      new Blob([workerSource], { type: "application/javascript" }),
+    );
+    worker = new Worker(blobUrl);
+  } catch (err) {
+    if (blobUrl) {
+      URL.revokeObjectURL(blobUrl);
+    }
+    return {
+      ok: false,
+      decoded: formatCellValue(cell),
+      isJson: false,
+      error: err instanceof Error ? err.message : String(err),
+      activeLabel,
+    };
+  }
+
+  const createdBlobUrl = blobUrl;
 
   return new Promise<DecoderExecutionResult>((resolve) => {
     const timer = setTimeout(() => {
       worker.terminate();
-      URL.revokeObjectURL(blobUrl);
+      URL.revokeObjectURL(createdBlobUrl);
       resolve({
         ok: false,
         decoded: formatCellValue(cell),
@@ -468,7 +806,7 @@ export async function evaluateCustomDecoderIsolated(
     worker.onmessage = (ev) => {
       clearTimeout(timer);
       worker.terminate();
-      URL.revokeObjectURL(blobUrl);
+      URL.revokeObjectURL(createdBlobUrl);
       const payload = ev.data as
         | { ok: true; result: unknown }
         | { ok: false; error: string };
@@ -515,7 +853,7 @@ export async function evaluateCustomDecoderIsolated(
     worker.onerror = (ev) => {
       clearTimeout(timer);
       worker.terminate();
-      URL.revokeObjectURL(blobUrl);
+      URL.revokeObjectURL(createdBlobUrl);
       resolve({
         ok: false,
         decoded: formatCellValue(cell),
@@ -526,7 +864,6 @@ export async function evaluateCustomDecoderIsolated(
     };
 
     worker.postMessage({
-      body,
       value: cellToPlainJsValue(cell),
       row: rowObj,
       column: columnName,
