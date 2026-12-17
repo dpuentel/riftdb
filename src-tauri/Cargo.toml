@@ -1,6 +1,6 @@
 [package]
 name = "riftdb"
-version = "0.6.0"
+version = "0.7.0"
 description = "Local-first, cross-platform desktop database workbench"
 authors = ["David Puente"]
 edition = "2021"
