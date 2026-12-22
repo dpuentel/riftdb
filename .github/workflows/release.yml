@@ -103,14 +103,15 @@ jobs:
             artifact_name: windows-x64
             rust_target: ""
             args: ""
-          - platform: macos-latest
-            artifact_name: macos-arm64
-            rust_target: aarch64-apple-darwin
-            args: "--target aarch64-apple-darwin"
-          - platform: macos-latest
-            artifact_name: macos-x64
-            rust_target: x86_64-apple-darwin
-            args: "--target x86_64-apple-darwin"
+          # Temporarily disabled: macOS builds
+          # - platform: macos-latest
+          #   artifact_name: macos-arm64
+          #   rust_target: aarch64-apple-darwin
+          #   args: "--target aarch64-apple-darwin"
+          # - platform: macos-latest
+          #   artifact_name: macos-x64
+          #   rust_target: x86_64-apple-darwin
+          #   args: "--target x86_64-apple-darwin"
 
     runs-on: ${{ matrix.platform }}
     steps:
