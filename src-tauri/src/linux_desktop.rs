@@ -4,8 +4,34 @@ use std::path::{Path, PathBuf};
 
 pub const APP_ID: &str = "com.riftdb.app";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DesktopIntegrationOutcome {
+    pub icon_written: bool,
+    pub desktop_written: bool,
+}
+
 fn escape_desktop_exec(path: &str) -> String {
     path.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn write_file_atomically(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing file name"))?
+        .to_string_lossy();
+    let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{}", std::process::id()));
+
+    if let Err(err) = fs::write(&tmp_path, contents) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    Ok(())
 }
 
 /// Writes an XDG desktop entry and hicolor PNG icon for AppImage launches so Ubuntu/GNOME docks
@@ -14,7 +40,7 @@ pub fn write_appimage_desktop_entry(
     data_home: &Path,
     appimage_path: &str,
     icon_png: &[u8],
-) -> io::Result<()> {
+) -> io::Result<DesktopIntegrationOutcome> {
     let icon_dir = data_home
         .join("icons")
         .join("hicolor")
@@ -30,7 +56,7 @@ pub fn write_appimage_desktop_entry(
         Err(_) => true,
     };
     if write_icon {
-        fs::write(&icon_path, icon_png)?;
+        write_file_atomically(&icon_path, icon_png)?;
     }
 
     let desktop_path = apps_dir.join(format!("{APP_ID}.desktop"));
@@ -49,15 +75,51 @@ pub fn write_appimage_desktop_entry(
         icon_path.to_string_lossy()
     );
 
-    let write_desktop = match fs::read_to_string(&desktop_path) {
-        Ok(existing) => existing != desktop_content,
-        Err(_) => true,
-    };
+    let write_desktop = write_icon
+        || match fs::read_to_string(&desktop_path) {
+            Ok(existing) => existing != desktop_content,
+            Err(_) => true,
+        };
     if write_desktop {
-        fs::write(&desktop_path, desktop_content)?;
+        write_file_atomically(&desktop_path, desktop_content.as_bytes())?;
     }
 
-    Ok(())
+    Ok(DesktopIntegrationOutcome {
+        icon_written: write_icon,
+        desktop_written: write_desktop,
+    })
+}
+
+/// Refreshes local XDG desktop/icon caches in the background without blocking startup.
+#[cfg(target_os = "linux")]
+fn refresh_linux_desktop_caches(data_home: PathBuf, outcome: DesktopIntegrationOutcome) {
+    if !outcome.icon_written && !outcome.desktop_written {
+        return;
+    }
+
+    std::thread::spawn(move || {
+        use std::process::{Command, Stdio};
+
+        if outcome.icon_written {
+            let hicolor_dir = data_home.join("icons").join("hicolor");
+            if hicolor_dir.join("icon-theme.cache").exists() {
+                let _ = Command::new("gtk-update-icon-cache")
+                    .args(["-f", "-t"])
+                    .arg(&hicolor_dir)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+
+        let _ = Command::new("update-desktop-database")
+            .arg(data_home.join("applications"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    });
 }
 
 /// When running from an AppImage (`APPIMAGE` env var set on Linux), ensure a user `.desktop` entry
@@ -83,13 +145,27 @@ pub fn ensure_appimage_desktop_integration() {
 
     if let Some(dir) = data_home {
         let icon_bytes = include_bytes!("../icons/128x128@2x.png");
-        let _ = write_appimage_desktop_entry(&dir, trimmed, icon_bytes);
+        if let Ok(outcome) = write_appimage_desktop_entry(&dir, trimmed, icon_bytes) {
+            refresh_linux_desktop_caches(dir, outcome);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_no_temp_files(dir: &Path) {
+        for entry in fs::read_dir(dir).expect("read directory") {
+            let name = entry.expect("dir entry").file_name();
+            let name = name.to_string_lossy();
+            assert!(
+                !name.contains(".tmp."),
+                "unexpected leftover temp file in {}: {name}",
+                dir.display()
+            );
+        }
+    }
 
     #[test]
     fn writes_xdg_desktop_entry_and_icon_idempotently() {
@@ -102,17 +178,27 @@ mod tests {
         let icon_bytes = b"png-icon-placeholder";
         let appimage_path = "/home/user/Applications/RiftDB \"Dev\".AppImage";
 
-        write_appimage_desktop_entry(&temp_root, appimage_path, icon_bytes)
+        let first = write_appimage_desktop_entry(&temp_root, appimage_path, icon_bytes)
             .expect("first write succeeds");
+        assert_eq!(
+            first,
+            DesktopIntegrationOutcome {
+                icon_written: true,
+                desktop_written: true,
+            }
+        );
 
-        let expected_icon = temp_root
+        let icon_dir = temp_root
             .join("icons")
             .join("hicolor")
             .join("256x256")
-            .join("apps")
-            .join("com.riftdb.app.png");
-        let expected_desktop = temp_root.join("applications").join("com.riftdb.app.desktop");
+            .join("apps");
+        let apps_dir = temp_root.join("applications");
+        let expected_icon = icon_dir.join("com.riftdb.app.png");
+        let expected_desktop = apps_dir.join("com.riftdb.app.desktop");
         assert_eq!(fs::read(&expected_icon).expect("read icon"), icon_bytes);
+        assert_no_temp_files(&icon_dir);
+        assert_no_temp_files(&apps_dir);
 
         let content = fs::read_to_string(&expected_desktop).expect("read desktop file");
         assert!(content.contains("Name=RiftDB\n"));
@@ -123,9 +209,78 @@ mod tests {
         ));
         assert!(content.contains(&format!("Icon={}\n", expected_icon.to_string_lossy())));
 
-        // Second invocation is idempotent without errors
-        write_appimage_desktop_entry(&temp_root, appimage_path, icon_bytes)
+        // Second invocation is idempotent without rewriting files
+        let second = write_appimage_desktop_entry(&temp_root, appimage_path, icon_bytes)
             .expect("idempotent write succeeds");
+        assert_eq!(
+            second,
+            DesktopIntegrationOutcome {
+                icon_written: false,
+                desktop_written: false,
+            }
+        );
+
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn rewrites_desktop_entry_when_icon_changes_and_updates_exec_when_path_changes() {
+        let temp_root = std::env::temp_dir().join(format!(
+            "riftdb-linux-desktop-update-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&temp_root);
+
+        let initial_icon = b"old-icon-bytes";
+        let updated_icon = b"new-icon-bytes";
+        let initial_path = "/home/user/apps/riftdb/RiftDB_amd64.AppImage";
+        let updated_path = "/home/user/Applications/RiftDB-0.7.3.AppImage";
+
+        write_appimage_desktop_entry(&temp_root, initial_path, initial_icon)
+            .expect("initial write succeeds");
+
+        let icon_dir = temp_root
+            .join("icons")
+            .join("hicolor")
+            .join("256x256")
+            .join("apps");
+        let apps_dir = temp_root.join("applications");
+        let icon_path = icon_dir.join("com.riftdb.app.png");
+        let desktop_path = apps_dir.join("com.riftdb.app.desktop");
+
+        // Changing only the icon also rewrites the .desktop entry to trigger desktop cache reload
+        let icon_update = write_appimage_desktop_entry(&temp_root, initial_path, updated_icon)
+            .expect("icon update succeeds");
+        assert_eq!(
+            icon_update,
+            DesktopIntegrationOutcome {
+                icon_written: true,
+                desktop_written: true,
+            }
+        );
+        assert_eq!(fs::read(&icon_path).expect("read updated icon"), updated_icon);
+        let content = fs::read_to_string(&desktop_path).expect("read desktop file after icon update");
+        assert!(content.contains(&format!("Exec=\"{initial_path}\" %U\n")));
+        assert!(content.contains(&format!("Icon={}\n", icon_path.to_string_lossy())));
+        assert_no_temp_files(&icon_dir);
+        assert_no_temp_files(&apps_dir);
+
+        // Changing only the AppImage path rewrites only the .desktop entry
+        let path_update = write_appimage_desktop_entry(&temp_root, updated_path, updated_icon)
+            .expect("path update succeeds");
+        assert_eq!(
+            path_update,
+            DesktopIntegrationOutcome {
+                icon_written: false,
+                desktop_written: true,
+            }
+        );
+        let updated_content =
+            fs::read_to_string(&desktop_path).expect("read desktop file after path update");
+        assert!(updated_content.contains(&format!("Exec=\"{updated_path}\" %U\n")));
+        assert!(updated_content.contains(&format!("TryExec={updated_path}\n")));
+        assert_no_temp_files(&icon_dir);
+        assert_no_temp_files(&apps_dir);
 
         let _ = fs::remove_dir_all(&temp_root);
     }
