@@ -5,37 +5,51 @@
 - **Product Name:** RiftDB
 - **Bundle Identifier:** `com.riftdb.app`
 - **Category:** Local-first, zero-bloat, cross-platform desktop database client (PostgreSQL, MySQL, MariaDB, Redis, MongoDB).
-- **Sibling Relationship:** RiftDB is the database counterpart to **RiftQL** (API client). Both products share the same core engineering DNA:
+- **Sibling Relationship:** RiftDB is the database counterpart to **RiftQL** (API client, Violet `#8B5CF6` / `#7C3AED`) and **RiftMX** (email client, Electric Blue `#3B82F6` / `#2563EB`). All three share the same core engineering DNA:
   - Native desktop speed without Electron overhead (Tauri v2 + Rust).
   - Local-first persistence with strict credential isolation.
   - *"Quiet Chrome, Loud Data"* — disciplined restraint inspired by Linear, Raycast, and Vercel.
-  - Keyboard-first IDE ergonomics and identical dark/light slate foundations so users switching between RiftQL and RiftDB feel immediately at home while distinguishing each app at a glance.
+  - Keyboard-first IDE ergonomics and identical dark/light slate foundations so users switching between RiftQL, RiftMX, and RiftDB feel immediately at home while distinguishing each app at a glance.
 
 ---
 
 ## 2. Logo & App Icon Specification
 
-### Concept: "The Split Strata Monogram"
-The RiftDB mark pairs two crisp, offset slate geometric plates (evoking structured data strata / database tables) separated by a sharp diagonal fracture ("the rift") illuminated by the brand's **Electric Cyan** accent.
+### Concept: "The Stratified Database Rift"
+The RiftDB monogram mirrors RiftQL's and RiftMX's edge-to-edge clipped architectural tile: three tiered dark slate planes (`#18181B`, `#202024`, `#27272A`) fractured cleanly by two curved **Electric Cyan** rift beams evoking stacked database cylinder strata.
 
-- **Grid & Proportions:** `32x32` viewBox (scales cleanly to `16px`, `32px`, `128px`, `256px`, `512px`, `1024px`).
-- **Stroke / Corner Discipline:** `2px` minimum gap across the rift so the silhouette never collapses at `16px` taskbar/favicon sizes. Outer rounded square container (`rx="7"`) for app icon targets; unboxed mark for inline top-bar/about placement.
-- **Variants:**
-  - **Primary App Icon (Dark):** `#121316` rounded square plate, `#27272A` 1px rim, `#F4F4F5` / `#A1A1AA` strata geometry, `#22D3EE` rift line.
-  - **Primary App Icon (Light):** `#FFFFFF` / `#F4F4F5` strata geometry, `#0891B2` rift line.
-  - **Monochrome Template (macOS / Linux tray):** Pure single-color vector silhouette (`currentColor`) with negative-space rift cutout.
+- **Grid & Proportions:** `512×512` canonical SVG (`48,48,416,416 rx="96"` clipped squircle tile with `4px` `#27272A` rim, aligning horizontally with RiftMX's `y=138` rift line; scales cleanly from `16×16` taskbar/favicon to `512×512` app icon).
+- **Primary Dark Accent:** `#22D3EE` (Electric Cyan, gradient `#67E8F9 → #22D3EE → #0891B2`).
+- **Primary Light Accent:** `#0891B2` (Deep Cyan).
+- **Icon Assets:** `public/riftdb.svg`, `website/public/favicon.svg`, `website/src/assets/riftdb-logo.svg`, and `src-tauri/icons/{32x32.png,64x64.png,128x128.png,128x128@2x.png,icon.png,icon.ico,icon.icns,Square*Logo.png,StoreLogo.png}`.
 
 ### Reference SVG Geometry
 ```svg
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
-  <rect x="2" y="2" width="28" height="28" rx="7" fill="#121316" stroke="#27272A" stroke-width="1.25"/>
-  <!-- Upper-left data stratum -->
-  <path d="M8 9.5C8 8.67 8.67 8 9.5 8H20.5L15.2 14.5H8V9.5Z" fill="#F4F4F5"/>
-  <path d="M8 16.5H13.6L11.2 19.5H8V16.5Z" fill="#A1A1AA"/>
-  <!-- Lower-right data stratum -->
-  <path d="M18.4 14.5L24 14.5V22.5C24 23.33 23.33 24 22.5 24H12.5L18.4 14.5Z" fill="#F4F4F5"/>
-  <!-- Electric Cyan Rift Fracture -->
-  <path d="M21.5 7.5L10.5 24.5" stroke="#22D3EE" stroke-width="2" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <linearGradient id="riftDbGlow" x1="64" y1="138" x2="448" y2="350" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#67E8F9" />
+      <stop offset="50%" stop-color="#22D3EE" />
+      <stop offset="100%" stop-color="#0891B2" />
+    </linearGradient>
+    <clipPath id="roundedSquare">
+      <rect x="48" y="48" width="416" height="416" rx="96" />
+    </clipPath>
+  </defs>
+  <rect x="48" y="48" width="416" height="416" rx="96" fill="#09090B" />
+  <g clip-path="url(#roundedSquare)">
+    <!-- Upper slate cap stratum -->
+    <path d="M48 48 H464 V142 Q256 208 48 142 Z" fill="#18181B" />
+    <!-- Middle slate storage stratum -->
+    <path d="M48 190 Q256 256 464 190 V268 Q256 334 48 268 Z" fill="#202024" />
+    <!-- Lower slate base stratum -->
+    <path d="M48 316 Q256 382 464 316 V464 H48 Z" fill="#27272A" />
+    <!-- Upper Electric Cyan database rift beam -->
+    <path d="M48 138 Q256 204 464 138 V192 Q256 258 48 192 Z" fill="url(#riftDbGlow)" />
+    <!-- Lower Electric Cyan database rift beam -->
+    <path d="M48 264 Q256 330 464 264 V318 Q256 384 48 318 Z" fill="url(#riftDbGlow)" />
+  </g>
+  <rect x="49" y="49" width="414" height="414" rx="95" stroke="#27272A" stroke-width="4" />
 </svg>
 ```
 
